@@ -72,6 +72,15 @@ abstract class DistributedDataModel<Value : Any>(
     protected abstract val currentMessage: String
     protected abstract val updatedMessage: String
 
+    /** Shown when a check finds a newer revision. */
+    protected open val updateAvailableMessage: String? get() = null
+
+    /** Shown instead of the storage error when the saved data cannot be read at all. */
+    protected open val openFailureMessage: String? get() = null
+
+    /** Adds to the text of an error, for example that the saved data stays in use. */
+    protected open fun failureMessage(text: String): String = text
+
     protected abstract fun installation(value: Value): Installation
 
     /** Throws when a saved value cannot be used. */
@@ -101,13 +110,16 @@ abstract class DistributedDataModel<Value : Any>(
     private var generation = Any()
 
     /** Starts reading the saved value. A failed read is retried by the next call. */
-    fun loadIfNeeded() {
+    open fun loadIfNeeded() {
         if (state.value.ready || retired || loading?.isActive == true) return
         val operation = generation
         loading = scope.launch {
             val result = withContext(storage) { runCatching { read() } }
             if (operation !== generation) return@launch
-            result.onSuccess(::publish).onFailure { report(storageError()) }
+            result.onSuccess(::publish).onFailure {
+                val message = openFailureMessage
+                if (message == null) report(storageError()) else mutableState.update { it.copy(failed = true, message = message) }
+            }
         }
     }
 
@@ -139,7 +151,10 @@ abstract class DistributedDataModel<Value : Any>(
         return Snapshot(saved, confirmation, invalid = false)
     }
 
-    override suspend fun revision(): MappingRevisionResult = onOwnThread {
+    override suspend fun revision(): MappingRevisionResult = revision(force = true)
+
+    /** Without [force], a check of the last five minutes is used again. */
+    protected suspend fun revision(force: Boolean): MappingRevisionResult = onOwnThread {
         val operation = generation
         if (!state.value.ready) {
             loadIfNeeded()
@@ -148,7 +163,7 @@ abstract class DistributedDataModel<Value : Any>(
         if (operation !== generation || retired) throw CancellationException("Data was dropped")
         if (!state.value.ready) throw storageError()
         val inspected = current?.let(::installation)
-        revisions.value(inspected?.revision, force = true) { requestRevision(operation, inspected) }
+        revisions.value(inspected?.revision, force) { requestRevision(operation, inspected) }
     }
 
     private suspend fun requestRevision(operation: Any, inspected: Installation?): MappingRevisionResult {
@@ -170,7 +185,7 @@ abstract class DistributedDataModel<Value : Any>(
                     message = when {
                         storedReadFailed -> readWarning
                         result == MappingRevisionResult.Unchanged -> currentMessage
-                        else -> null
+                        else -> updateAvailableMessage
                     },
                 )
             }
@@ -244,7 +259,8 @@ abstract class DistributedDataModel<Value : Any>(
 
     private fun report(error: Throwable, checkingRevision: Boolean) {
         if (error is CancellationException) return
-        val text = (error as? BoundedHTTPResponse.Failure)?.errorDescription ?: description(error, checkingRevision)
+        val cause = (error as? BoundedHTTPResponse.Failure)?.errorDescription ?: description(error, checkingRevision)
+        val text = failureMessage(cause)
         val message = if (storedReadFailed) tr("%1$@\n%2$@", readWarning, text) else text
         mutableState.update { it.copy(failed = true, message = message) }
     }

@@ -41,14 +41,15 @@ class MappingModel(
 
     override fun storageError() = MappingError.Storage()
 
-    override fun description(error: Throwable, checkingRevision: Boolean): String {
-        val text = if (checkingRevision) {
+    override fun description(error: Throwable, checkingRevision: Boolean): String =
+        if (checkingRevision) {
             tr("名称データの更新を確認できませんでした。")
         } else {
             (error as? MappingError ?: MappingError.Unavailable()).message
         }
-        return if (current == null) text else tr("%@保存済みの対応表を使用します。", text)
-    }
+
+    override fun failureMessage(text: String): String =
+        if (current == null) text else tr("%@保存済みの対応表を使用します。", text)
 
     /** Once per start, after the saved data was read. */
     fun checkAtStartup() {
