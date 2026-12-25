@@ -9,6 +9,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPageTree
 import java.io.File
 import java.io.IOException
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.materials.MaterialPDFReader
 import jp.n624.takupoke.core.pdf.PDF239DisplayTransform
 import jp.n624.takupoke.core.pdf.PDFDiagnosticRecorder
 import jp.n624.takupoke.core.pdf.PDFDiagnosticSnapshot.Step
@@ -22,11 +23,11 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Stage
  * Reads the characters and rules of a saved PDF with PDFBox. Scripts, links, embedded files and
  * actions of a PDF are never executed.
  */
-object PDFKitReader {
+object PDFKitReader : MaterialPDFReader {
     private const val maximumBytes = 50L * 1024 * 1024
     private const val maximumMemory = 64L * 1024 * 1024
 
-    fun read(file: File, kind: MaterialKind, check: () -> Unit): List<PDFPageLayout> {
+    override fun read(file: File, kind: MaterialKind, check: () -> Unit): List<PDFPageLayout> {
         if (kind != MaterialKind.timetable) return readSpecial(file, check)
         val recorder = PDFDiagnosticRecorder()
         try {
@@ -37,7 +38,7 @@ object PDFKitReader {
     }
 
     /** Exam and return schedules contain marked content and clipping, which a timetable must not. */
-    fun readSpecial(file: File, check: () -> Unit): List<PDFPageLayout> =
+    override fun readSpecial(file: File, check: () -> Unit): List<PDFPageLayout> =
         Reading(file, timetable = false, forRecovery = false, null, check).pages()
 
     /**
