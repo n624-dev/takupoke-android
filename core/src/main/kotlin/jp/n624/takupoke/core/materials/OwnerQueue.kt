@@ -28,8 +28,9 @@ internal object BackgroundWork {
         Thread(task, "takupoke-file-timers").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
 
+    /** The work is a call to a file provider or its cancellation; its failure must not end the app. */
     fun async(work: () -> Unit) {
-        threads.execute(work)
+        threads.execute { runCatching(work) }
     }
 
     fun repeating(afterSeconds: Double, everySeconds: Double, work: () -> Unit): Future<*> =

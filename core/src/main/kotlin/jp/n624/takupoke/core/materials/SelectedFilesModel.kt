@@ -5,6 +5,7 @@ import java.util.UUID
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
+import jp.n624.takupoke.core.recovery.RecoveryAdoptionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -409,20 +410,47 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         if (fileRefreshQueue.suspended || operation.busy || retired) return@withContext false
         val check = backgroundCheck()
         val blocked = fileMonitor.blockedSources
+        performAndWait(check.success) { worker, control -> check.refresh(worker, check.granted(worker) - blocked, control) }
+    }
+
+    /** On the main thread. */
+    protected suspend fun performAndWait(success: String?, work: (Worker, AcquisitionControl) -> Unit): Boolean {
         val finished = CompletableDeferred<Boolean>()
-        perform(check.success, completion = { finished.complete(it) }) { worker, control ->
+        val started = !operation.busy && !retired
+        perform(success, completion = { finished.complete(it) }) { worker, control ->
             control.check()
-            check.refresh(worker, check.granted(worker) - blocked, control)
+            work(worker, control)
         }
-        val id = currentOperationID
+        val own = control.takeIf { started }
         try {
-            finished.await()
+            return finished.await()
         } catch (error: CancellationException) {
-            if (id != null && currentOperationID == id) control?.cancel()
+            own?.cancel()
             withContext(NonCancellable) { finished.await() }
             throw error
         }
     }
+
+    /** Saves a result the user accepted. The outcome says whether trying again can help. */
+    protected suspend fun adopt(verify: (Worker, () -> Unit) -> Unit, save: (Worker) -> Unit): RecoveryAdoptionResult =
+        withContext(files.main) {
+            var failed = false
+            val saved = performAndWait(tr("復旧結果を採用しました。")) { worker, control ->
+                verify(worker, control::check)
+                control.check()
+                try {
+                    save(worker)
+                } catch (error: Exception) {
+                    failed = true
+                    throw error
+                }
+            }
+            when {
+                saved -> RecoveryAdoptionResult.saved
+                failed -> RecoveryAdoptionResult.retryableFailure
+                else -> RecoveryAdoptionResult.invalidated
+            }
+        }
 
     /** Closes the saved files, so that those of the old period can be deleted. */
     suspend fun closeForRetention() {

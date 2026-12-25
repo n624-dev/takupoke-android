@@ -50,6 +50,8 @@ class SelectedFileStorage<Document : Any>(
     }
 
     private fun open() {
+        // Left by a process that ended while saving.
+        root.listFiles().orEmpty().filter { it.isFile && it.extension == "tmp" }.forEach { it.delete() }
         val existing = keys.filter { document(it).exists() }
         if (marker.exists()) {
             if (marker.readText() != MARKER) throw MaterialError(MaterialError.Code.invalidState)
