@@ -3,13 +3,16 @@ package jp.n624.takupoke.android.shell
 import android.content.Context
 import android.util.Log
 import androidx.datastore.core.CorruptionException
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import jp.n624.takupoke.core.common.LegacySettings
 import jp.n624.takupoke.core.common.MainColor
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
@@ -30,7 +33,7 @@ import kotlinx.serialization.json.jsonObject
  * Other areas can read further keys with `preferences.string("key")`.
  */
 class AppPreferences internal constructor(private val store: DataStore<JsonObject>) : PreferenceStore() {
-    constructor(context: Context) : this(dataStore(File(context.noBackupFilesDir, "preferences.json")))
+    constructor(context: Context) : this(dataStore(context.noBackupFilesDir))
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var values: Map<String, JsonElement> = runBlocking(Dispatchers.IO) { store.data.first() }
@@ -91,13 +94,34 @@ class AppPreferences internal constructor(private val store: DataStore<JsonObjec
     }
 
     private companion object {
-        fun dataStore(file: File): DataStore<JsonObject> = DataStoreFactory.create(
+        fun dataStore(directory: File): DataStore<JsonObject> {
+            val file = File(directory, "preferences.json")
+            // The settings of 0.1.1 are taken over once; the old file is kept until that succeeded.
+            val legacy = File(directory, "settings.json")
+            val migration = object : DataMigration<JsonObject> {
+                override suspend fun shouldMigrate(currentData: JsonObject) = legacy.exists()
+                override suspend fun migrate(currentData: JsonObject) = try {
+                    JsonObject(LegacySettings.decode(legacy.readBytes()).preferences() + currentData)
+                } catch (error: IllegalArgumentException) {
+                    Log.w("Preferences", "Unreadable settings of the earlier version", error)
+                    legacy.copyTo(File(legacy.path + ".damaged"), overwrite = true)
+                    currentData
+                }
+                override suspend fun cleanUp() {
+                    legacy.delete()
+                }
+            }
+            return create(file, listOf(migration))
+        }
+
+        private fun create(file: File, migrations: List<DataMigration<JsonObject>>) = DataStoreFactory.create(
             serializer = JsonSerializer,
-            corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+            corruptionHandler = ReplaceFileCorruptionHandler {
                 // Keep the unreadable file for inspection; start with the defaults.
                 file.takeIf(File::exists)?.copyTo(File(file.path + ".damaged"), overwrite = true)
                 JsonObject(emptyMap())
             },
+            migrations = migrations,
             produceFile = { file },
         )
     }
