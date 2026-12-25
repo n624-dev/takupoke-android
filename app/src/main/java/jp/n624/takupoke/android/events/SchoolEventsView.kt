@@ -1,6 +1,5 @@
 package jp.n624.takupoke.android.events
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +26,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.Instant
 import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.InlineWarning
@@ -49,6 +47,7 @@ import jp.n624.takupoke.core.events.SchoolEventsPayload
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.events.eventSourceWarnings
 import jp.n624.takupoke.core.events.eventsCheckResult
+import jp.n624.takupoke.core.events.eventsPresentation
 import jp.n624.takupoke.core.events.selectedEventsYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.status.ReferenceTimetableNotice
@@ -230,26 +229,24 @@ private fun EventRow(event: SchoolEventsPayload.Event) = ListRow(Modifier.semant
     Caption(event.tag)
 }
 
-/** Warnings above the timetable. A failed read of saved data is independent from a year that was never fetched. */
+/** Warning rows for the inside of a `Section`. A failed read of saved data is independent from a year that was never fetched. */
 @Composable
-fun SchoolEventsWarnings(model: SchoolEventsModel, modifier: Modifier = Modifier) {
+fun SchoolEventsWarnings(model: SchoolEventsModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val services by LocalApplicationData.current.serviceStatus.state.collectAsStateWithLifecycle()
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!state.ready) {
-            if (state.failed && !state.busy) {
-                InlineWarning(ReferenceTimetableNotice.unavailable(ReferenceTimetableNotice.Source.schoolEvents))
-                ButtonRow(tr("学校行事を再読み込み")) { model.loadIfNeeded() }
-            } else {
-                LoadingRow(tr("学校行事を読み込み中⋯"))
-                Caption(ReferenceTimetableNotice.checking(ReferenceTimetableNotice.Source.schoolEvents))
-            }
-            return@Column
+    if (!state.ready) {
+        if (state.failed && !state.busy) {
+            ListRow { InlineWarning(ReferenceTimetableNotice.unavailable(ReferenceTimetableNotice.Source.schoolEvents)) }
+            ButtonRow(tr("学校行事を再読み込み")) { model.loadIfNeeded() }
+        } else {
+            LoadingRow(tr("学校行事を読み込み中⋯"))
+            ListRow { Caption(ReferenceTimetableNotice.checking(ReferenceTimetableNotice.Source.schoolEvents)) }
         }
-        model.cacheWarning?.let { InlineWarning(it) }
-        val warnings = services.eventSourceWarnings(model, Instant.now())
-        if (warnings.isNotEmpty()) {
-            InlineWarning(warnings.joinToString("\n") { tr("%@年度：%@", it.year.toString(), it.message) })
-        }
+        return
+    }
+    model.cacheWarning?.let { ListRow { InlineWarning(it) } }
+    val warnings = services.eventSourceWarnings(model)
+    if (warnings.isNotEmpty()) {
+        ListRow { InlineWarning(warnings.joinToString("\n") { tr("%@年度：%@", it.year.toString(), it.message) }) }
     }
 }

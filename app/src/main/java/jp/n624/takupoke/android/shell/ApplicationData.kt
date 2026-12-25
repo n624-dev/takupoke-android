@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
+import jp.n624.takupoke.core.status.ServiceStatusModel
 import jp.n624.takupoke.core.syllabus.SyllabusModel
 import jp.n624.takupoke.core.times.TimetableTimesModel
 import kotlinx.coroutines.CoroutineScope
@@ -32,9 +33,10 @@ class ApplicationData(
     val times = TimetableTimesModel(database.school, scope, network)
     val links = LinksModel(database.school, preferences, scope, network)
     val syllabus = SyllabusModel(database.school, scope, network)
-    val events = SchoolEventsModel(
+    val schoolEvents = SchoolEventsModel(
         context.noBackupFilesDir.toPath(), network, scope, legacy = legacySchoolEvents(context),
     )
+    val serviceStatus = ServiceStatusModel(network, preferences, scope)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 }
 

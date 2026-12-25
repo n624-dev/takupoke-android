@@ -5,6 +5,14 @@ import jp.n624.takupoke.core.status.ServiceStatusState
 import jp.n624.takupoke.core.status.StatusPresentation
 import java.time.Instant
 
+/** The source state of a saved year, together with what the service status knows about the published version. */
+fun ServiceStatusState.eventsPresentation(
+    events: SchoolEventsModel, year: Int, at: Instant = Instant.now(),
+): SchoolEventsSourcePresentation? {
+    val format = events.saved[year]?.payload?.format ?: SchoolEventsFormat.v2
+    return eventsPresentation(year, format.name, events.sourcePresentation(year), at)
+}
+
 data class SchoolEventsWarning(val year: Int, val message: String, val updateWaiting: Boolean)
 
 fun ServiceStatusState.eventSourceWarnings(events: SchoolEventsModel, at: Instant = Instant.now()): List<SchoolEventsWarning> =
