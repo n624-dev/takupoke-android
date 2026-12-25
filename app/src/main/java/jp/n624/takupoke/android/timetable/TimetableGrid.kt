@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import jp.n624.takupoke.android.personal.PersonalEventBoxes
 import jp.n624.takupoke.android.personal.PersonalEventHeader
+import jp.n624.takupoke.core.changes.changeKind
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.l10n.tr

@@ -3,6 +3,7 @@ package jp.n624.takupoke.android.timetable
 import androidx.compose.ui.text.font.FontWeight
 import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.changeKind
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.personal.PersonalEventDay
