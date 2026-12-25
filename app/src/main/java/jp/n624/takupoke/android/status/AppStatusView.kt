@@ -115,9 +115,9 @@ fun AppStatusView() {
 @Composable
 private fun RefreshDistributedData(application: ApplicationData) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val device by application.appStatus.device.collectAsStateWithLifecycle()
+    val state by application.state.collectAsStateWithLifecycle()
     val busy by application.account.busy.collectAsStateWithLifecycle()
-    val allowed = device.readyForCurrentPeriod && !busy
+    val allowed = state.readyForCurrentPeriod && !busy
     LaunchedEffect(allowed, lifecycle) {
         if (!allowed) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
