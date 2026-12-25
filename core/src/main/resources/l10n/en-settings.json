@@ -1,1 +1,21 @@
-{}
+{
+ "1. 「設定」→「通知」で、受け取りたい種類がオンか確認します。": "1. In Settings → Notifications, check that the types you want are on.",
+ "2. Androidの「設定」→「アプリ」→「たくポケ」で、通知を許可し、バックグラウンドの使用を制限していないことを確認します。": "2. In Android Settings → Apps → Takupoke, allow notifications and make sure background use isn’t restricted.",
+ "2. OneDriveアプリで対象ファイルを一度開き、たくポケへ戻ります。": "2. Open the file once in the OneDrive app, then return to Takupoke.",
+ "Androidの「設定」→「アプリ」→「OneDrive」→「バッテリー」で、バックグラウンドの使用を制限していないことを確認します。項目名は端末によって異なります。バッテリーセーバーの使用中は更新が遅れます。": "In Android Settings → Apps → OneDrive → Battery, make sure background use isn’t restricted. Names vary by device. Updates are delayed while Battery Saver is on.",
+ "「設定」→「このアプリについて」の「アプリの更新を確認」で、新しいバージョンがあるか調べます。": "Go to Settings → About This App and tap Check for App Updates to see whether a new version is available.",
+ "「配布ページを開く」からAPKファイルをダウンロードし、開いてインストールします。確認が出たら、ダウンロードに使ったアプリからのインストールを許可します。": "Tap Open Download Page, download the APK file, then open it to install. If asked, allow installs from the app you used to download it.",
+ "そのまま上書きでインストールします。先にアンインストールすると、端末内のデータと設定が消えます。": "Install it over the current version. Uninstalling first deletes the data and settings on this device.",
+ "アプリの更新": "App Updates",
+ "アプリの更新を確認": "Check for App Updates",
+ "アプリの更新を確認できませんでした。通信状態を確認して再試行してください。": "Couldn’t check for app updates. Check your connection and try again.",
+ "アプリを開いていない間も更新を確認します。実行時期はAndroidが決めます。通信できないときや電池残量が少ないときは、確認が遅れます。": "The app checks for updates in the background. Android decides when these checks run. They are delayed when the device is offline or its battery is low.",
+ "ファイルの選択画面では、左上のメニューからOneDriveを選べます。表示されない場合は、OneDriveアプリを入れてサインインしてください。": "In the file picker, choose OneDrive from the menu at the top left. If it isn’t listed, install the OneDrive app and sign in.",
+ "新しいバージョン%@があります。配布ページからAPKをダウンロードしてください。": "Version %@ is available. Download the APK from the download page.",
+ "最新のバージョンです。": "You have the latest version.",
+ "通知が届かない": "Notifications Don’t Arrive",
+ "配布ページのURLを共有": "Share Download Page URL",
+ "配布ページを開く": "Open Download Page",
+ "配布中のバージョンはまだありません。": "No version has been published yet.",
+ "開けるアプリが見つかりませんでした。": "No app can open this link."
+}
