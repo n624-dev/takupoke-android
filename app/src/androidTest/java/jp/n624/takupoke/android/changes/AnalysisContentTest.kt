@@ -1,0 +1,97 @@
+package jp.n624.takupoke.android.changes
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import java.time.Instant
+import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
+import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.mapping.ChangePresentation
+import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.pdf.PDFAnalysis
+import jp.n624.takupoke.core.pdf.PDFLesson
+import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.special.SpecialScheduleLesson
+import jp.n624.takupoke.core.special.SpecialScheduleSource
+import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.status.StatusPresentation
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+
+private val status = StatusPresentation.network(null)
+
+class AnalysisContentTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun show(content: @Composable () -> Unit) = compose.setContent { TakupokeTheme(content = content) }
+    private fun reveal(text: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasText(text)) }
+    private fun revealTag(tag: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasTestTag(tag)) }
+
+    @Test fun partialChangesListTheirPendingTargets() {
+        val scope = ChangeUnresolvedTargets.Scope(2032, listOf("1"), ChangeUnresolvedTargets.Scope.Reason.undefinedSchoolYear)
+        val pending = ChangeUnresolvedTargets(5, "2032-04-05", "1", scope, emptyList(), original = "架空の記載", readableOriginal = "架空の記載")
+        val analysis = ChangeAnalysis(
+            sourceDigest = "fictional", sourceName = "架空資料.xlsx", defaultYear = 2032, parsedAt = Instant.EPOCH,
+            records = emptyList(), unresolvedTargets = listOf(pending),
+        )
+        val state = ChangeAnalysisState(MaterialLibraryState(changeAnalysis = analysis), status, currentSchoolYear = 2032, defaultYear = 2032)
+        show { ChangeAnalysisContent(state, ChangeAnalysisActions(), FileCheckParts(), ChangePresentation::source) {} }
+        // Without a selected file there is nothing to analyze, but the last result stays visible.
+        compose.onNodeWithTag("material-analyze").assertIsNotEnabled()
+        reveal(tr("確認が残る行"))
+        reveal(pending.summary)
+        compose.onNodeWithText(pending.summary).assertIsDisplayed()
+    }
+
+    @Test fun timetableFailureKeepsThePreviousLessonsAndFilters() {
+        fun lesson(name: String, weekday: Int, subject: String) = PDFLesson(name, weekday, 1, TimetableLessonNames(subject), "", 1)
+        val analysis = PDFAnalysis(
+            kind = MaterialKind.timetable, sourceDigest = "fictional", sourceName = "fictional.pdf", parsedAt = Instant.EPOCH,
+            schoolYear = 2032, lessons = listOf(lesson("1_ZZ", 1, "架空科目A"), lesson("2_ZZ", 2, "架空科目B")),
+            events = emptyList(), notices = emptyList(),
+        )
+        val library = MaterialLibraryState(pdfAnalyses = mapOf(MaterialKind.timetable.rawValue to analysis))
+        val failure = PDFParseError(PDFParseError.Code.cancelled)
+        val opened = mutableListOf<PDFLesson>()
+        val state = PDFAnalysisState(library, status, failure = failure, selectedClass = "1_ZZ")
+        show { PDFAnalysisContent(state, PDFAnalysisActions(openLesson = { opened += it }), FileCheckParts()) {} }
+        revealTag("pdf-failure-message")
+        reveal("架空科目A")
+        compose.onAllNodesWithText("架空科目B").assertCountEquals(0)
+        compose.onNodeWithText("架空科目A").performClick()
+        assertEquals(listOf(analysis.lessons.first()), opened)
+    }
+
+    @Test fun specialSelectionIsRemovedAfterConfirmation() {
+        var removed = 0
+        val source = SpecialScheduleSource(SpecialScheduleKind.exam, "fictional.pdf", "fictional", 10, "fictional", Instant.EPOCH)
+        val state = SpecialAnalysisState(SpecialScheduleKind.exam, source, null, status, canRemoveSelection = true)
+        show { SpecialScheduleAnalysisContent(state, SpecialAnalysisActions(removeSelection = { removed += 1 }), FileCheckParts()) {} }
+        revealTag("special-remove-selection")
+        compose.onNodeWithTag("special-remove-selection").performClick()
+        assertEquals(0, removed)
+        compose.onNodeWithTag("special-remove-confirm").performClick()
+        assertEquals(1, removed)
+    }
+
+    @Test fun specialLessonShowsMissingFields() {
+        val lesson = SpecialScheduleLesson("2032-04-05", "1_ZZ", 2, 2, 2, null, listOf("架空科目A"), 1)
+        show { SpecialLessonDetail(lesson, "09:00〜09:50", {}) }
+        compose.onNodeWithText("架空科目A").assertIsDisplayed()
+        compose.onAllNodesWithText(tr("記載なし")).assertCountEquals(2)
+    }
+}

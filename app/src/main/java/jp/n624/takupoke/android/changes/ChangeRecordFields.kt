@@ -9,6 +9,8 @@ import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LabeledContent
 import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.changeDate
+import jp.n624.takupoke.core.changes.changePeriod
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.ChangePresentation

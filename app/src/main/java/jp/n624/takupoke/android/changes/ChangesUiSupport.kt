@@ -56,7 +56,7 @@ internal fun DetailPage(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    listTag: String? = null,
+    listTag: String = "detail-list",
     navigationIcon: @Composable () -> Unit = { BackButton(onBack) },
     actions: @Composable RowScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
@@ -72,7 +72,7 @@ internal fun DetailPage(
         },
     ) { padding ->
         LazyColumn(
-            Modifier.padding(padding).imePadding().fillMaxSize().then(listTag?.let { Modifier.testTag(it) } ?: Modifier),
+            Modifier.padding(padding).imePadding().fillMaxSize().testTag(listTag),
             contentPadding = PaddingValues(bottom = 24.dp),
             content = content,
         )
