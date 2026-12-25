@@ -14,7 +14,7 @@ class PersonalEventGrid(
     spacing: Double,
     scale: Double,
     /** Whether an event from exactly a lesson's start to a lesson's end is a frame or a box like the others. */
-    style: PersonalEventExactStyle = PersonalEventExactStyle.FRAME,
+    style: PersonalEventExactStyle = PersonalEventExactStyle.frame,
 ) {
     data class Lesson(
         /** The rows its card covers, from 0. */
@@ -157,7 +157,7 @@ class PersonalEventGrid(
             rowHeights: List<Double>,
             spacing: Double,
             scale: Double,
-            style: PersonalEventExactStyle = PersonalEventExactStyle.FRAME,
+            style: PersonalEventExactStyle = PersonalEventExactStyle.frame,
         ): List<List<Box>> {
             val origins = rowHeights.runningFold(0.0) { y, height -> y + height + spacing }
             val shown = PersonalEventGrid(days, rowHeights, spacing, scale, style).days
@@ -279,7 +279,7 @@ class PersonalEventGrid(
             val styles = arrayOfNulls<Style>(placed.size)
             // Events from exactly the start of a lesson to the end of the same or a later one, with nothing else
             // beside them. One that starts or ends at another time is an ordinary box.
-            if (exactStyle == PersonalEventExactStyle.FRAME) {
+            if (exactStyle == PersonalEventExactStyle.frame) {
                 for (group in placed.indices.groupBy { placed[it].minutes.first to placed[it].minutes.last }.values) {
                     val time = placed[group[0]].minutes
                     if (day.card(time, origins, rowHeights) == null) continue

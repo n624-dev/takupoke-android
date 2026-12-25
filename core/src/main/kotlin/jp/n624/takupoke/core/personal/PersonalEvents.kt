@@ -1,13 +1,13 @@
 package jp.n624.takupoke.core.personal
 
+import jp.n624.takupoke.core.common.PreferenceStore
+import jp.n624.takupoke.core.common.japanZone
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.l10n.tr
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import java.util.Locale
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -55,11 +55,10 @@ object PersonalEventDay {
 
     const val dayMinutes = 24 * 60
     private const val minuteMillis = 60_000L
-    private val japan: ZoneId = ZoneId.of("Asia/Tokyo")
 
     /** The part of each event on [day]: all-day events first, then by start, end and title. */
     fun items(events: List<PersonalEvent>, day: LocalDate): List<Item> {
-        val midnight = day.atStartOfDay(japan).toInstant().toEpochMilli()
+        val midnight = day.atStartOfDay(japanZone).toInstant().toEpochMilli()
         return events.mapNotNull { event ->
             when (val span = event.span) {
                 is PersonalEvent.Span.AllDay -> if (span.first <= day && day <= span.last) Item(event, null) else null
@@ -108,32 +107,32 @@ private fun clock(minute: Int): String = String.format(Locale.ROOT, "%02d:%02d",
 
 /** How an event from exactly a lesson's start to a lesson's end is drawn, in the timetable and in the week widget. */
 @Serializable
-enum class PersonalEventExactStyle(val rawValue: String) {
+enum class PersonalEventExactStyle {
     /** A frame with the event's name, so that the lesson stays readable. */
-    @SerialName("frame") FRAME("frame"),
+    frame,
 
     /** A box over the lesson, like every other event. */
-    @SerialName("filled") FILLED("filled");
+    filled;
 
     companion object {
-        fun of(rawValue: String?): PersonalEventExactStyle? = entries.firstOrNull { it.rawValue == rawValue }
+        fun of(rawValue: String?): PersonalEventExactStyle? = entries.firstOrNull { it.name == rawValue }
     }
 }
 
 /** What the today's-timetable widget keeps when a day has more rows than fit. */
 @Serializable
-enum class PersonalEventWidgetPriority(val rawValue: String) {
+enum class PersonalEventWidgetPriority {
     /** Lessons and events that have ended make room first. */
-    @SerialName("upcoming") UPCOMING("upcoming"),
+    upcoming,
 
     /** Events take only the rows that the lessons leave. */
-    @SerialName("lessons") LESSONS("lessons"),
+    lessons,
 
     /** The day from its start, as in the list without events. */
-    @SerialName("earliest") EARLIEST("earliest");
+    earliest;
 
     companion object {
-        fun of(rawValue: String?): PersonalEventWidgetPriority? = entries.firstOrNull { it.rawValue == rawValue }
+        fun of(rawValue: String?): PersonalEventWidgetPriority? = entries.firstOrNull { it.name == rawValue }
     }
 }
 
@@ -143,14 +142,6 @@ data class WidgetPersonalEvents(
     val style: PersonalEventExactStyle,
     val priority: PersonalEventWidgetPriority,
 )
-
-/** Where the choices are kept; null for a key that has never been set. */
-interface PersonalEventDefaults {
-    fun bool(key: String): Boolean?
-    fun string(key: String): String?
-    fun set(value: Boolean, key: String)
-    fun set(value: String, key: String)
-}
 
 /**
  * The user's choices for the calendar link. Everything starts off: after linking, chosen calendars appear in the
@@ -166,9 +157,9 @@ object PersonalEventSettings {
     const val widgetPriorityKey = "personalEventsWidgetPriority"
 
     /** Whether the widgets' snapshot needs the events; nothing reads a calendar for it otherwise. */
-    fun usesWidgets(defaults: PersonalEventDefaults): Boolean =
-        defaults.bool(enabledKey) == true && defaults.bool(showsInWidgetsKey) == true &&
-            calendars(defaults.string(calendarsKey) ?: "").isNotEmpty()
+    fun usesWidgets(defaults: PreferenceStore): Boolean =
+        defaults.boolean(enabledKey).value && defaults.boolean(showsInWidgetsKey).value &&
+            calendars(defaults.string(calendarsKey).value).isNotEmpty()
 
     fun calendars(value: String): Set<String> =
         try {
