@@ -2,8 +2,7 @@ package jp.n624.takupoke.core.notifications
 
 import java.security.MessageDigest
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
+import jp.n624.takupoke.core.common.SchoolDate
 
 /** Lowercase hexadecimal. String.format would take most of the time when every changed row is hashed. */
 val ByteArray.hexadecimal: String
@@ -17,14 +16,6 @@ val ByteArray.hexadecimal: String
     }
 
 internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).hexadecimal
-
-internal fun isoDate(value: String): LocalDate? =
-    if (value.length != 10) null
-    else try {
-        LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE)
-    } catch (_: DateTimeParseException) {
-        null
-    }
 
 /** What a timetable, exam or exam return notification points to. It is read from untrusted intent extras. */
 class ScheduleUpdateNotice private constructor(
@@ -76,7 +67,7 @@ class ScheduleUpdateNotice private constructor(
             val kind = Kind.entries.firstOrNull { it.identifier == identifier } ?: return null
             return ScheduleUpdateNotice(
                 kind, verifiedRevision(revision), verifiedRevision(documentRevision), verifiedRevision(classRevision),
-                days.take(366).mapNotNull(::isoDate).distinct().sorted(),
+                days.take(366).mapNotNull { SchoolDate(iso8601 = it) }.distinct().sorted(),
             )
         }
 

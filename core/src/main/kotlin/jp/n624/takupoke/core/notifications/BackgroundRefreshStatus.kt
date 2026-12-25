@@ -1,18 +1,8 @@
 package jp.n624.takupoke.core.notifications
 
 import java.time.Instant
-import kotlinx.serialization.KSerializer
+import jp.n624.takupoke.core.common.InstantSerializer
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
-
-internal object InstantMillisSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("InstantMillis", PrimitiveKind.LONG)
-    override fun serialize(encoder: Encoder, value: Instant) = encoder.encodeLong(value.toEpochMilli())
-    override fun deserialize(decoder: Decoder): Instant = Instant.ofEpochMilli(decoder.decodeLong())
-}
 
 /**
  * What the app recorded about background updates. It holds times and fixed result kinds only:
@@ -21,11 +11,11 @@ internal object InstantMillisSerializer : KSerializer<Instant> {
 @Serializable
 data class BackgroundRefreshDiagnostics(
     val reservation: Reservation? = null,
-    @Serializable(with = InstantMillisSerializer::class) val lastAttemptAt: Instant? = null,
-    @Serializable(with = InstantMillisSerializer::class) val lastScheduledAt: Instant? = null,
+    @Serializable(with = InstantSerializer::class) val lastAttemptAt: Instant? = null,
+    @Serializable(with = InstantSerializer::class) val lastScheduledAt: Instant? = null,
     /** When the last background run started. */
-    @Serializable(with = InstantMillisSerializer::class) val lastExecutionAt: Instant? = null,
-    @Serializable(with = InstantMillisSerializer::class) val lastExecutionFinishedAt: Instant? = null,
+    @Serializable(with = InstantSerializer::class) val lastExecutionAt: Instant? = null,
+    @Serializable(with = InstantSerializer::class) val lastExecutionFinishedAt: Instant? = null,
     val lastExecutionResult: Execution? = null,
     /** A scheduler error code. WorkManager has none, so this stays null on Android. */
     val lastErrorCode: Int? = null,
