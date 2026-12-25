@@ -2,6 +2,7 @@ package jp.n624.takupoke.android.timetable
 
 import java.time.LocalDate
 import jp.n624.takupoke.android.changes.changePendingMessage
+import jp.n624.takupoke.android.timetable.TimetableWeekNotice.Action
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.schoolYear
@@ -61,7 +62,6 @@ data class TimetableWeekNotice(
 }
 
 private typealias Notice = TimetableWeekNotice
-private typealias Action = TimetableWeekNotice.Action
 
 internal fun weekNotices(
     sources: TimetableSources,

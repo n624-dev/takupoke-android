@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ChangeNormalizer
+import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.displayWeekStart
 import jp.n624.takupoke.core.common.iso8601

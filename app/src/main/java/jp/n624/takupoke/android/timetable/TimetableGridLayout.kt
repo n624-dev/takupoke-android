@@ -21,9 +21,9 @@ data class CardLine(
     val font: GridFont,
     /** Null when the text takes as many lines as it needs. */
     val maxLines: Int? = null,
-    val role: Role = Role.name,
+    val role: Role = Role.names,
 ) {
-    enum class Role { name, badge, stackedBadge, previous, time }
+    enum class Role { names, badge, stackedBadge, previous, time }
 }
 
 class DayGridColumn(

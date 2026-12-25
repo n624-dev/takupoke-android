@@ -2,6 +2,8 @@ package jp.n624.takupoke.android.timetable
 
 import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
+import jp.n624.takupoke.core.mapping.presenting
 import jp.n624.takupoke.core.mapping.ChangePresentation
 import jp.n624.takupoke.core.mapping.MappingRules
 import jp.n624.takupoke.core.materials.MaterialRecord
