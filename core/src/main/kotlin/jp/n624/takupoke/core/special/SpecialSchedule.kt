@@ -2,8 +2,9 @@ package jp.n624.takupoke.core.special
 
 import java.text.Normalizer
 import java.time.Instant
-import java.time.LocalDate
 import jp.n624.takupoke.core.common.InstantSerializer
+import jp.n624.takupoke.core.common.SchoolDate
+import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
 import jp.n624.takupoke.core.pdf.PDFClassAssignment
@@ -185,7 +186,7 @@ data class SpecialScheduleAnalysis(
             val pairs = mutableSetOf<Pair<String, String>>()
             for (scope in scopes) {
                 if (scope.page !in 1..12 || scope.classes.size !in 1..64 || scope.dates.size !in 1..31) return false
-                if (!scope.dates.all { schoolYearOf(it) == schoolYear }) return false
+                if (!scope.dates.all { SchoolDate(iso8601 = it)?.schoolYear == schoolYear }) return false
                 for (name in scope.classes) {
                     if (!classPattern.matches(name)) return false
                     // Also rejects a class or date repeated inside one table.
@@ -236,16 +237,9 @@ data class SpecialScheduleAnalysis(
 
         private val clockRangePattern = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]〜(?:[01][0-9]|2[0-3]):[0-5][0-9]")
         private val classPattern = Regex("(?:[1-5]_(?:[1-3]|[A-Z]{2})|AI_[12])")
-        private val datePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
         fun strictSlotCount(scopes: List<SpecialScheduleScope>, periods: Int): Int =
             scopes.sumOf { it.classes.size * it.dates.size * periods }
-
-        private fun schoolYearOf(date: String): Int? {
-            if (!datePattern.matches(date)) return null
-            val day = runCatching { LocalDate.parse(date) }.getOrNull() ?: return null
-            return if (day.monthValue >= 4) day.year else day.year - 1
-        }
 
         /** Swift compares strings by canonical equivalence. */
         private fun sameText(a: String, b: String): Boolean =
