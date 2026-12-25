@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
+import jp.n624.takupoke.core.syllabus.SyllabusModel
 import jp.n624.takupoke.core.times.TimetableTimesModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,8 @@ class ApplicationData(
 
     val mappings = MappingModel(database.school, scope, network)
     val times = TimetableTimesModel(database.school, scope, network)
+    val links = LinksModel(database.school, preferences, scope, network)
+    val syllabus = SyllabusModel(database.school, scope, network)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 }
 

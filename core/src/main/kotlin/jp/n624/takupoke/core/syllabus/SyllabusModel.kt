@@ -20,7 +20,6 @@ class SyllabusModel(
     storage: CoroutineDispatcher = Dispatchers.IO,
     private val baseURL: String = API_BASE_URL,
 ) : DistributedDataModel<SavedSyllabus>(documents, scope, network, "syllabus", SavedSyllabus.serializer(), storage) {
-    /** Also shown in a lesson's details: unreadable data is not the same as data never downloaded. */
     override val readWarning get() = tr("保存済みのシラバスの科目データを読み込めませんでした。学校アカウントで取得し直してください。")
     override val currentMessage get() = tr("シラバスの科目データは最新です。")
     override val updatedMessage get() = tr("シラバスの科目データを更新しました。")

@@ -2,6 +2,8 @@ package jp.n624.takupoke.core.links
 
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.common.read
+import jp.n624.takupoke.core.common.write
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,7 +34,7 @@ class LinksTests {
     )
 
     private fun encode(payload: LinksPayload) = Json.encodeToString(LinksPayload.serializer(), payload).encodeToByteArray()
-    private fun saved(items: List<LinkItem>, at: Long = 1) = SavedLinks(payload(items), tag, Instant.ofEpochSecond(at))
+    private fun saved(items: List<LinkItem>) = SavedLinks(payload(items), tag, Instant.ofEpochSecond(1))
     private fun invalid(block: () -> Unit) =
         assertEquals(LinksError(LinksError.Code.invalidResponse), assertFailsWith<LinksError> { block() })
 
@@ -202,48 +204,37 @@ class LinksTests {
         )
     }
 
-    @Test fun cacheReplacementOnlyAfterValidSave() {
-        val store = LinksStore(MemoryDocumentStore())
-        assertNull(store.load())
-        val original = saved(listOf(item()))
-        store.save(original)
-        invalid { store.save(original.copy(payload = payload(listOf(item()), version = "v2"))) }
-        assertEquals(original, store.load())
-    }
-
-    @Test fun unknownLinkColorUsesTheStandardColorAndKeepsTheExactPublishedValue() {
-        val documents = MemoryDocumentStore()
-        val store = LinksStore(documents)
-        store.save(saved(listOf(item())))
+    @Test fun savedListsAreValidatedAndKeepUnknownPublishedColors() {
         val rawColor = "fictional-future-color"
         val etag = "\"fictional-new-edition\""
         val published = payload(listOf(item(), item("fictional-future", color = rawColor)))
         val adopted = LinksResponse.decode(200, encode(published), etag, null, Instant.ofEpochSecond(2))
-        store.save(adopted)
-        val restored = assertNotNull(LinksStore(documents).load())
+        val documents = MemoryDocumentStore()
+        documents.write("links/saved", SavedLinks.serializer(), adopted)
+        val restored = assertNotNull(documents.read("links/saved", SavedLinks.serializer())).validated()
         assertEquals(adopted, restored)
         val buttons = restored.payload.categories[0].buttons
         assertEquals(listOf("sky", rawColor), buttons.map { it.color })
         assertEquals(listOf("sky", "gray"), buttons.map { it.displayColor })
         assertEquals(published, LinksResponse.decode(304, ByteArray(0), etag, restored).payload)
 
-        val rejected = listOf(item(href = "http://example.invalid", color = rawColor), item(color = " \n"))
-        for (link in rejected) {
-            invalid { store.save(SavedLinks(payload(listOf(link)), etag, Instant.ofEpochSecond(2))) }
-            assertEquals(adopted, store.load())
+        for (link in listOf(item(href = "http://example.invalid", color = rawColor), item(color = " \n"))) {
+            invalid { adopted.copy(payload = payload(listOf(link))).validated() }
         }
+        invalid { adopted.copy(payload = payload(listOf(item()), version = "v2")).validated() }
+        invalid { adopted.copy(apiETag = "plain").validated() }
     }
 
     @Test fun acceptedLinkResponseWithUnescapedSlashesSurvivesReload() {
-        val store = LinksStore(MemoryDocumentStore())
         val items = (0 until 550).map {
             item("fictional-$it", sortOrder = it, terms = "架空検索|" + "a/".repeat(2_450))
         }
         val body = encode(payload(items))
         assertTrue(body.size <= LinksPayload.maximumBytes)
         val accepted = LinksResponse.decode(200, body, tag, null)
-        store.save(accepted)
-        assertEquals(accepted, store.load())
+        val documents = MemoryDocumentStore()
+        documents.write("links/saved", SavedLinks.serializer(), accepted)
+        assertEquals(accepted, documents.read("links/saved", SavedLinks.serializer())?.validated())
     }
 
     @Test fun preferencesFollowIDAndRetainMissingItems() {
