@@ -1,5 +1,6 @@
 package jp.n624.takupoke.android.testing
 
+import android.content.Intent
 import java.time.LocalDate
 import java.util.UUID
 import jp.n624.takupoke.core.common.addingDays
@@ -59,16 +60,21 @@ fun SampleData.fill(test: TestData, documents: Boolean = true) {
 /** The files stay in the test provider, so that a test can change them afterwards. */
 fun SampleData.selectDocuments(test: TestData) {
     val data = test.data
-    fun selection(name: String, bytes: ByteArray) = ScopedMaterialSelection(TestFile(name, bytes).uri.toString())
-    val timetable = selection("timetable.pdf", timetablePdf())
-    val changes = selection("changes.xlsx", changesXlsx())
-    val exam = selection("exam.pdf", examPdf())
-    val returned = selection("return.pdf", returnPdf())
+    val timetable = TestFile("timetable.pdf", timetablePdf())
+    val changes = TestFile("changes.xlsx", changesXlsx())
+    val exam = TestFile("exam.pdf", examPdf())
+    val returned = TestFile("return.pdf", returnPdf())
+
+    /** Keeps the permission like the app's file chooser does. */
+    fun selection(file: TestFile): ScopedMaterialSelection {
+        targetContext.contentResolver.takePersistableUriPermission(file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return ScopedMaterialSelection(file.uri.toString())
+    }
     onMain {
-        data.materials.selectFile(timetable, MaterialKind.timetable)
-        data.materials.selectFile(changes, MaterialKind.changes)
-        data.specialSchedules.importPDF(exam, SpecialScheduleKind.exam)
-        data.specialSchedules.importPDF(returned, SpecialScheduleKind.examReturn)
+        data.materials.selectFile(selection(timetable), MaterialKind.timetable)
+        data.materials.selectFile(selection(changes), MaterialKind.changes)
+        data.specialSchedules.importPDF(selection(exam), SpecialScheduleKind.exam)
+        data.specialSchedules.importPDF(selection(returned), SpecialScheduleKind.examReturn)
     }
     waitUntil("the four documents are read", seconds = 60) {
         val materials = data.materials.state.value
