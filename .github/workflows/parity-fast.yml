@@ -1,0 +1,31 @@
+name: Fast check
+on:
+  push:
+    branches: ['claude/ios-parity-wip', 'claude/wip-*']
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps: &steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check public files and cache policy
+        run: bash scripts/check-public.sh
+      - name: Build
+        env:
+          TASKS: ${{ github.job == 'core' && ':core:test' || ':app:compileDebugKotlin :app:compileDebugUnitTestKotlin :app:compileDebugAndroidTestKotlin' }}
+        run: ./gradlew $TASKS --continue --no-daemon --no-build-cache --console=plain -Dorg.gradle.jvmargs=-Xmx4g
+      - name: Test summary
+        if: always()
+        run: bash scripts/test-summary.sh
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps: *steps

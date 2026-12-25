@@ -1,6 +1,7 @@
 name: Android verification
 on:
   push:
+    branches-ignore: ['claude/ios-parity-wip', 'claude/wip-*']
   pull_request:
   workflow_dispatch:
 permissions:
