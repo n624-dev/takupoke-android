@@ -63,7 +63,7 @@ data class LegacySettings(
                 putJsonArray("hiddenIDs") { hidden.forEach { add(it) } }
                 putJsonObject("colorOverrides") { linkColors.forEach { (id, color) -> put(id, color) } }
             }
-            put("linkPreferences.v1", JsonPrimitive(links.toString()))
+            put("linkPreferences.v1", links)
         }
     }
 

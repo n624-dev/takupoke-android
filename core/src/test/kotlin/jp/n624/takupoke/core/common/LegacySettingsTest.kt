@@ -30,7 +30,7 @@ class LegacySettingsTest {
         }
         assertEquals(
             Json.parseToJsonElement("""{"favoriteIDs":["fictional-a"],"hiddenIDs":["fictional-b"],"colorOverrides":{"fictional-a":"teal"}}"""),
-            Json.parseToJsonElement(store.string("linkPreferences.v1").value),
+            store.element("linkPreferences.v1"),
         )
     }
 
