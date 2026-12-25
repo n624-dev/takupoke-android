@@ -3,7 +3,9 @@ package jp.n624.takupoke.android.shell
 import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import jp.n624.takupoke.android.account.CustomTabBrowser
+import jp.n624.takupoke.android.events.legacySchoolEvents
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
@@ -30,6 +32,9 @@ class ApplicationData(
     val times = TimetableTimesModel(database.school, scope, network)
     val links = LinksModel(database.school, preferences, scope, network)
     val syllabus = SyllabusModel(database.school, scope, network)
+    val events = SchoolEventsModel(
+        context.noBackupFilesDir.toPath(), network, scope, legacy = legacySchoolEvents(context),
+    )
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 }
 

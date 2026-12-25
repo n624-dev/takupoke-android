@@ -1,5 +1,7 @@
 package jp.n624.takupoke.core.events
 
+import jp.n624.takupoke.core.status.StatusPresentation
+import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -329,5 +331,21 @@ class SchoolEventsSourceStatusTest {
         val restored = store.loadAvailable().saved[2032]
         assertEquals(saved().payload, restored?.payload)
         assertNull(restored?.lastEventsCheckedAt)
+    }
+
+    @Test fun statusDoesNotHideAnEventsFailureOrCheckBehindACachedPDFMatch() {
+        val source = present(wire())
+        assertEquals(SchoolEventsSourcePresentation.Evidence.matched, source.evidence)
+        fun status(
+            ready: Boolean = true, failed: Boolean = false, checking: Boolean = false, cacheFailed: Boolean = false,
+            acquired: Boolean = true,
+        ) = StatusPresentation.schoolEvents(ready, failed, checking, cacheFailed, acquired, source).tone
+        assertEquals(Tone.good, status())
+        assertEquals(Tone.attention, status(failed = true))
+        assertEquals(Tone.checking, status(checking = true))
+        assertEquals(Tone.unavailable, status(ready = false, failed = true))
+        assertEquals(Tone.attention, status(cacheFailed = true))
+        assertEquals(Tone.neutral, status(acquired = false))
+        assertEquals(SchoolEventsSourcePresentation.Evidence.matched, source.evidence)
     }
 }

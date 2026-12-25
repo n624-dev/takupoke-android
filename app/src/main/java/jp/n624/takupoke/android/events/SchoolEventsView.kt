@@ -49,7 +49,6 @@ import jp.n624.takupoke.core.events.SchoolEventsPayload
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.events.eventSourceWarnings
 import jp.n624.takupoke.core.events.eventsCheckResult
-import jp.n624.takupoke.core.events.eventsPresentation
 import jp.n624.takupoke.core.events.selectedEventsYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.status.ReferenceTimetableNotice
