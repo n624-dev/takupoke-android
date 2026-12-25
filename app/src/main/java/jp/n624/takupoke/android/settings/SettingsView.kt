@@ -7,6 +7,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.account.AccountDataSettingsView
 import jp.n624.takupoke.android.events.SchoolEventsSettingsView
+import jp.n624.takupoke.android.recovery.PDFRecoverySettingSection
+import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.LocalApplicationData
@@ -54,6 +56,7 @@ fun SettingsView(destinations: SettingsDestinations) {
         }
         LearningSection(destinations)
         AppSection(destinations)
+        PDFRecoverySettingSection(LocalApplicationData.current.preferences.usePDFRecovery)
         Section(tr("サポート")) {
             ButtonRow(tr("初期設定")) {
                 navigator.push("settings/setup") { SetupView(destinations, finish = navigator::pop) }
