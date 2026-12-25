@@ -178,7 +178,7 @@ private fun specialNotices(sources: TimetableSources, issues: List<WeekIssue>): 
         }
         add(
             Notice(
-                "timetable-warning-${kind.rawValue}", summary, message, issue?.scopeLabel,
+                "timetable-warning-${kind.name}", summary, message, issue?.scopeLabel,
                 warning = notice?.showsWarning ?: (specials.ready || specials.loadFailed),
                 action = Action.Special(kind),
             ),

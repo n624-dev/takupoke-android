@@ -49,7 +49,7 @@ data class TimetableSources(
 ) {
     val timetable: PDFAnalysis? get() = materials.pdfAnalyses[MaterialKind.timetable.rawValue]
     val changes: ChangeAnalysis? get() = materials.changeAnalysis
-    val specialAnalyses = specials.records.values.map { it.analysis }.sortedBy { it.kind.rawValue }
+    val specialAnalyses = specials.records.values.map { it.analysis }.sortedBy { it.kind.name }
 
     /** The parts that a week or a detail shows. Loading and checking are not among them. */
     internal val scheduleRevision: List<Any?>
