@@ -116,6 +116,8 @@ data class LinksPayload(val version: String, val linksVersion: String, val categ
             .sortedWith(order)
     }
 
+    fun validated(): LinksPayload = if (isValid()) this else throw LinksError(LinksError.Code.invalidResponse)
+
     private fun isValid(): Boolean {
         if (version != "v1" || !versionPattern.matches(linksVersion) || categories.size !in 1..100) return false
         val categoryIDs = mutableSetOf<String>()
@@ -157,8 +159,7 @@ data class LinksPayload(val version: String, val linksVersion: String, val categ
             } catch (error: IllegalArgumentException) {
                 throw LinksError(LinksError.Code.invalidResponse, error)
             }
-            if (!payload.isValid()) throw LinksError(LinksError.Code.invalidResponse)
-            return payload
+            return payload.validated()
         }
     }
 }
@@ -169,7 +170,13 @@ data class SavedLinks(
     val apiETag: String,
     @Serializable(with = InstantSerializer::class) val checkedAt: Instant,
     val revision: String? = null,
-)
+) {
+    fun validated(): SavedLinks {
+        if (!LinksResponse.validETag(apiETag)) throw LinksError(LinksError.Code.invalidResponse)
+        payload.validated()
+        return this
+    }
+}
 
 object LinksResponse {
     private val etagPattern = Regex("(W/)?\"[\\x20\\x21\\x23-\\x7E]{1,254}\"")

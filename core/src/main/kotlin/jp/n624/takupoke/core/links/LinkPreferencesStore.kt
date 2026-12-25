@@ -1,6 +1,5 @@
 package jp.n624.takupoke.core.links
 
-import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.PreferenceStore
 import jp.n624.takupoke.core.common.storageJson
 import kotlinx.serialization.Serializable
@@ -10,38 +9,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import java.util.UUID
-
-class LinksStore(private val documents: DocumentStore) {
-    /** Null when nothing was saved; throws when the saved list cannot be read or is not valid. */
-    fun load(): SavedLinks? {
-        val data = documents.read(key) ?: return null
-        if (data.size > maximumSavedBytes) throw LinksError(LinksError.Code.invalidResponse)
-        val saved = try {
-            LinkText.json.decodeFromString(SavedLinks.serializer(), LinkText.utf8(data))
-        } catch (error: IllegalArgumentException) {
-            throw LinksError(LinksError.Code.invalidResponse, error)
-        }
-        check(saved)
-        return saved
-    }
-
-    fun save(saved: SavedLinks) {
-        check(saved)
-        val data = LinkText.json.encodeToString(SavedLinks.serializer(), saved).encodeToByteArray()
-        if (data.size > maximumSavedBytes) throw LinksError(LinksError.Code.invalidResponse)
-        documents.write(key, data)
-    }
-
-    private fun check(saved: SavedLinks) {
-        if (!LinksResponse.validETag(saved.apiETag)) throw LinksError(LinksError.Code.invalidResponse)
-        LinksPayload.decode(LinkText.json.encodeToString(LinksPayload.serializer(), saved.payload).encodeToByteArray())
-    }
-
-    companion object {
-        const val key = "links/saved"
-        private const val maximumSavedBytes = LinksPayload.maximumBytes + 100_000
-    }
-}
 
 @Serializable
 data class LinkPreferences(
