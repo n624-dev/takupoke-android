@@ -26,9 +26,13 @@ class TranslationCoverageTest {
     private fun table(name: String): Map<String, JsonElement> =
         Json.parseToJsonElement(File(tables, "$name.json").readText()).jsonObject
 
-    private fun calls(): List<Pair<String, TrCall>> = sourceRoots.map { File(root, it) }.filter { it.isDirectory }
+    private fun sources(): List<File> = sourceRoots.map { File(root, it) }.filter { it.isDirectory }
         .flatMap { directory -> directory.walkTopDown().filter { it.extension == "kt" }.sorted().toList() }
-        .flatMap { file -> trCalls(file.readText()).map { "${file.relativeTo(root).invariantSeparatorsPath}:${it.line}" to it } }
+
+    private fun place(file: File, line: Int) = "${file.relativeTo(root).invariantSeparatorsPath}:$line"
+
+    private fun calls(): List<Pair<String, TrCall>> =
+        sources().flatMap { file -> trCalls(file.readText()).map { place(file, it.line) to it } }
 
     private fun report(problems: List<String>) =
         assertTrue(problems.isEmpty(), problems.joinToString("\n", prefix = "\n") { "error: $it" })
@@ -36,6 +40,16 @@ class TranslationCoverageTest {
     @Test fun everyDisplayedKeyHasAnEnglishText() = report(
         calls().flatMap { (place, call) ->
             call.keys.filter { needsTranslation(it) && it !in english }.map { "$place no English text for \"$it\"" }
+        }
+    )
+
+    /** `enum class Kind(private val key: String) { a("...") }` with `tr(key)`: the key stands elsewhere in the file. */
+    @Test fun keysPassedInVariablesHaveAnEnglishText() = report(
+        sources().flatMap { file ->
+            val source = file.readText()
+            if (trCalls(source).none { it.keys.isEmpty() }) return@flatMap emptyList()
+            literals(source).filter { (_, text) -> hasJapanese(text) && text !in english }
+                .map { (line, text) -> "${place(file, line)} no English text for \"$text\"" }
         }
     )
 
@@ -149,6 +163,21 @@ private fun trCalls(source: String): List<TrCall> {
         // The declaration `fun tr(` is not a call.
         if (starts && !source.substring(0, at).endsWith("fun ")) found += readCall(source, at)
         at++
+    }
+    return found
+}
+
+/** Every constant string with its line. */
+private fun literals(source: String): List<Pair<Int, String>> {
+    val found = mutableListOf<Pair<Int, String>>()
+    var at = 0
+    while (at < source.length) {
+        val next = skipToken(source, at)
+        if (next > at && source[at] == '"') {
+            val (text, dynamic) = literal(source.substring(at, next))
+            if (!dynamic) found += source.substring(0, at).count { it == '\n' } + 1 to text
+        }
+        at = maxOf(next, at + 1)
     }
     return found
 }
