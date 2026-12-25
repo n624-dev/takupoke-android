@@ -1,13 +1,13 @@
 package jp.n624.takupoke.core.mapping
 
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.mapping.MappingRules.MetadataKind
 import jp.n624.takupoke.core.special.TimetableLessonNames
-import java.time.LocalDate
 
 internal val ScheduleChange.schoolYear: Int?
-    get() = runCatching { LocalDate.parse(changeDate) }.getOrNull()?.schoolYear
+    get() = SchoolDate(iso8601 = changeDate)?.schoolYear
 
 private class Suffix(val subject: String, val token: String)
 

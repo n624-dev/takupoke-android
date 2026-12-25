@@ -1,15 +1,18 @@
 package jp.n624.takupoke.core.times
 
 import jp.n624.takupoke.core.common.InstantSerializer
+import jp.n624.takupoke.core.common.SchoolDate
+import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.mapping.WireInt
 import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.LocalDate
 
 @Serializable
-data class TimetableTimes(val schemaVersion: Int, val days: List<Day>) {
+data class TimetableTimes(@Serializable(with = WireInt::class) val schemaVersion: Int, val days: List<Day>) {
     @Serializable
-    data class Period(val period: Int, val start: String, val end: String)
+    data class Period(@Serializable(with = WireInt::class) val period: Int, val start: String, val end: String)
 
     @Serializable
     data class Day(val date: String, val periods: List<Period>)
@@ -19,8 +22,7 @@ data class TimetableTimes(val schemaVersion: Int, val days: List<Day>) {
             throw TimetableTimesError.InvalidData()
         }
         for (day in days) {
-            val date = runCatching { LocalDate.parse(day.date) }.getOrNull()
-            if (date?.toString() != day.date || day.periods.size != 8) throw TimetableTimesError.InvalidData()
+            if (SchoolDate(iso8601 = day.date) == null || day.periods.size != 8) throw TimetableTimesError.InvalidData()
             var previousEnd = "00:00"
             day.periods.forEachIndexed { index, slot ->
                 val valid = slot.period == index + 1 && clock.matches(slot.start) && clock.matches(slot.end) &&
@@ -33,7 +35,7 @@ data class TimetableTimes(val schemaVersion: Int, val days: List<Day>) {
     }
 
     fun time(date: LocalDate, period: Int): String? =
-        days.firstOrNull { it.date == date.toString() }?.periods?.firstOrNull { it.period == period }
+        days.firstOrNull { it.date == date.iso8601 }?.periods?.firstOrNull { it.period == period }
             ?.let { "${it.start}〜${it.end}" }
 
     private companion object {

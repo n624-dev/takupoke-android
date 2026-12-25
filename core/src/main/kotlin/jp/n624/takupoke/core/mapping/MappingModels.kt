@@ -43,7 +43,7 @@ data class MappingRule(
     val alias: String,
     val fullName: String,
     val classes: List<String>? = null,
-    val internationalStudent: Boolean? = null,
+    @Serializable(with = WireBoolean::class) val internationalStudent: Boolean? = null,
 )
 
 @Serializable
@@ -52,7 +52,7 @@ data class TeacherContextRule(
     val fullName: String,
     val subject: String,
     val className: String,
-    val schoolYear: Int,
+    @Serializable(with = WireInt::class) val schoolYear: Int,
 )
 
 data class ChangePresentation(val before: TimetableLessonNames, val after: TimetableLessonNames) {
