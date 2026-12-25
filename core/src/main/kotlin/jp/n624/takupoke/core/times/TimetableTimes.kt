@@ -38,8 +38,8 @@ data class TimetableTimes(@Serializable(with = WireInt::class) val schemaVersion
         days.firstOrNull { it.date == date.iso8601 }?.periods?.firstOrNull { it.period == period }
             ?.let { "${it.start}〜${it.end}" }
 
-    private companion object {
-        val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+    companion object {
+        private val clock = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
     }
 }
 
