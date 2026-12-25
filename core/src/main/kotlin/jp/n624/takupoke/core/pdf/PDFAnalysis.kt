@@ -3,18 +3,14 @@
 package jp.n624.takupoke.core.pdf
 
 import java.time.Instant
+import jp.n624.takupoke.core.common.InstantSerializer
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.recovery.RecoveryAdopted
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 @Serializable
 data class PDFLesson(
@@ -118,7 +114,7 @@ data class PDFAnalysis(
     val kind: MaterialKind,
     val sourceDigest: String,
     val sourceName: String,
-    @Serializable(with = PDFInstantSerializer::class) val parsedAt: Instant,
+    @Serializable(with = InstantSerializer::class) val parsedAt: Instant,
     val schoolYear: Int,
     val term: String? = null,
     val lessons: List<PDFLesson>,
@@ -151,10 +147,4 @@ object PDFClassAssignment {
         val className = destination(origin, lesson.names.subject)
         return lesson.copy(className = className, sourceClassName = origin.takeIf { it != className })
     }
-}
-
-internal object PDFInstantSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("PDFInstant", PrimitiveKind.STRING)
-    override fun serialize(encoder: Encoder, value: Instant) = encoder.encodeString(value.toString())
-    override fun deserialize(decoder: Decoder): Instant = Instant.parse(decoder.decodeString())
 }

@@ -11,6 +11,8 @@ object PDFSchoolParser {
         Normalizer.normalize(value, Normalizer.Form.NFKC).codePoints().forEach { if (!isPDFSpace(it)) appendCodePoint(it) }
     }
 
-    fun parse(pages: List<PDFPageLayout>, kind: MaterialKind, digest: String, name: String, check: () -> Unit = {}): PDFAnalysis =
-        TODO("PDF239SchoolParser")
+    fun parse(pages: List<PDFPageLayout>, kind: MaterialKind, digest: String, name: String, check: () -> Unit = {}): PDFAnalysis {
+        val result = PDF239SchoolParser.parse(pages, kind, digest, name, check)
+        return result.copy(lessons = result.lessons.map { PDFClassAssignment.assign(it) })
+    }
 }

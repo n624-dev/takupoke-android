@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.pdf
 
 import java.time.Instant
+import jp.n624.takupoke.core.common.InstantSerializer
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.recovery.RecoveryJob
 import kotlinx.serialization.KSerializer
@@ -14,7 +15,7 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class PDFParseAttempt(
-    @Serializable(with = PDFInstantSerializer::class) val date: Instant,
+    @Serializable(with = InstantSerializer::class) val date: Instant,
     val sourceDigest: String? = null,
     val failure: PDFParseError? = null,
     val recoveryJob: RecoveryJob? = null,
