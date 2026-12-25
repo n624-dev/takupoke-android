@@ -70,7 +70,8 @@ internal fun selectedClassCards(
     fun placeholder(availability: CountdownAvailability) = listOf(placeholder(automatic, availability))
     val scope = selection.scope ?: return placeholder(CountdownAvailability.noClass)
     val expiry = period?.takeIf { it == SchoolDataPeriod(today) }?.endsAt
-    if (sources == null || expiry == null || now >= expiry) return placeholder(CountdownAvailability.expired)
+    if (expiry == null || now >= expiry) return placeholder(CountdownAvailability.expired)
+    if (sources == null) return placeholder(CountdownAvailability.loading)
 
     val materials = sources.materials
     val inputIssue = CountdownAvailability.classExamInputIssue(

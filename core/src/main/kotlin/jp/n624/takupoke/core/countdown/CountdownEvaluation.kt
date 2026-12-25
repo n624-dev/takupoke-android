@@ -14,6 +14,7 @@ data class CountdownInputs(
     /** The half year of the opened school data; null while it is not usable. */
     val loadedPeriod: SchoolDataPeriod? = null,
     val selection: CountdownClassSelection = CountdownClassSelection(emptyList(), false),
+    /** Null while the documents are still being opened. */
     val exams: CountdownExamSources? = null,
 )
 
