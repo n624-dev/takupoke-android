@@ -22,7 +22,7 @@ fun Navigator.openMaterial(kind: MaterialKind) = push("materials/${kind.rawValue
     else PDFAnalysisView(data.materials, data.mappings, kind)
 }
 
-fun Navigator.openSpecial(kind: SpecialScheduleKind) = push("materials/${kind.rawValue}") {
+fun Navigator.openSpecial(kind: SpecialScheduleKind) = push("materials/${kind.id}") {
     SpecialScheduleAnalysisView(LocalApplicationData.current.specialSchedules, kind)
 }
 

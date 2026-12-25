@@ -36,7 +36,7 @@ fun MaterialsModel.fileStatus(kind: MaterialKind, observation: FilePipeline.Obse
 }
 
 fun SpecialSchedulesModel.fileStatus(kind: SpecialScheduleKind, observation: FilePipeline.Observation): StatusPresentation {
-    val source = Source.entries.first { it.rawValue == kind.rawValue }
+    val source = Source.entries.first { it.rawValue == kind.id }
     liveStatus(source, observation)?.let { return it }
     val state = state.value
     return FileStatusPresentation.special(

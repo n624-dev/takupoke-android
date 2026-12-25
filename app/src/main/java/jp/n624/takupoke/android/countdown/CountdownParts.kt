@@ -109,12 +109,12 @@ internal fun CountdownOriginSummary(origin: CountdownProgressOrigin) {
     }
     when (origin) {
         is CountdownProgressOrigin.Announcement -> {
-            summary(tr("%@・自動", JapaneseDateDisplay.full(origin.date)))
+            summary(tr("%@・自動", JapaneseDateDisplay.full(origin.day)))
             LabeledContent(tr("起点日の出典"), tr("試験発表"))
             ListRow { Note(tr("試験開始前1か月以内の「試験発表」を使用しています。")) }
         }
         is CountdownProgressOrigin.Custom ->
-            summary(tr("%@・カスタム", JapaneseDateDisplay.full(origin.date)), tr("この試験に適用"))
+            summary(tr("%@・カスタム", JapaneseDateDisplay.full(origin.day)), tr("この試験に適用"))
         CountdownProgressOrigin.Pending ->
             summary(tr("未確定"), tr("必要な年度の学校行事を取得・確認すると、起点日が表示されます。"))
         CountdownProgressOrigin.Checking -> summary(tr("学校行事を確認中"))
