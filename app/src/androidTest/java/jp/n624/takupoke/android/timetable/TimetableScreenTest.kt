@@ -3,6 +3,7 @@ package jp.n624.takupoke.android.timetable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -27,6 +28,8 @@ import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.MaterialRecord
+import jp.n624.takupoke.core.materials.MaterialSource
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.personal.PersonalEventsState
@@ -81,10 +84,13 @@ class TimetableScreenTest {
     )
 
     private fun show(sources: TimetableSources = this.sources, personal: PersonalEventsState = PersonalEventsState()) =
+        show(personal) { sources }
+
+    private fun show(personal: PersonalEventsState = PersonalEventsState(), sources: () -> TimetableSources) =
         compose.setContent {
             AppContent(app.data) {
                 CompositionLocalProvider(LocalNavigator provides Navigator()) {
-                    TimetableScreen(sources, settings, personal, destinations, { monday }, state)
+                    TimetableScreen(sources(), settings, personal, destinations, { monday }, state)
                 }
             }
         }
@@ -99,6 +105,32 @@ class TimetableScreenTest {
         compose.onNodeWithTag("timetable-detail").assertIsDisplayed()
         assertTrue(state.detail is TimetableDetail.Lesson)
         compose.onNodeWithTag("timetable-detail-close").performClick()
+        compose.waitForIdle()
+        assertEquals(null, state.detail)
+    }
+
+    @Test
+    fun anUpdateCheckWithoutChangesKeepsTheDetailOpen() {
+        fun checked(at: Instant?) = sources.copy(
+            materials = sources.materials.replacing(
+                MaterialRecord(
+                    MaterialKind.changes, MaterialSource(), "fictional.xlsx", "fictional.xlsx", 10, "fictional",
+                    acquiredAt = Instant.EPOCH, lastAcquiredAt = at, lastCheckedAt = at,
+                ),
+            ),
+        )
+        val shown = mutableStateOf(checked(null))
+        show { shown.value }
+        scrollTo("change-list-row")
+        compose.onAllNodesWithTag("change-list-row").onFirst().performClick()
+        compose.onNodeWithTag("change-detail-subject").assertExists()
+
+        shown.value = checked(Instant.EPOCH.plusSeconds(60))
+        compose.waitForIdle()
+        assertTrue(state.detail is TimetableDetail.Change)
+
+        val analysis = checkNotNull(sources.materials.changeAnalysis).copy(parsedAt = Instant.EPOCH.plusSeconds(60))
+        shown.value = sources.copy(materials = sources.materials.copy(changeAnalysis = analysis))
         compose.waitForIdle()
         assertEquals(null, state.detail)
     }

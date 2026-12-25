@@ -131,6 +131,9 @@ class AppFlowTest {
         launch(test)
         compose.tap("tab-timetable")
         compose.await("timetable-week-grid")
+        // All days, because the made-up changes are in the middle of the week.
+        compose.scrollList("timetable-list", hasTestTag("change-range-all"))
+        compose.tap("change-range-all")
         compose.scrollList("timetable-list", hasTestTag("change-list-row"))
         compose.tap("change-list-row")
         compose.await("timetable-detail")

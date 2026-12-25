@@ -51,9 +51,15 @@ data class TimetableSources(
     val changes: ChangeAnalysis? get() = materials.changeAnalysis
     val specialAnalyses = specials.records.values.map { it.analysis }.sortedBy { it.kind.name }
 
-    /** The parts that a week or a detail shows. Loading and checking are not among them. */
+    /**
+     * The parts that a week or a detail shows. Loading and checking are not among them: a check that finds the same file,
+     * or a download of the same names and times, must not close an open detail.
+     */
     internal val scheduleRevision: List<Any?>
-        get() = listOf(timetable, changes, events.analysis, specialAnalyses, times, mapping, materials.record(MaterialKind.changes))
+        get() = listOf(
+            timetable, changes, events.analysis, specialAnalyses, times?.revision, mapping?.revision,
+            materials.record(MaterialKind.changes)?.copy(lastAcquiredAt = null, lastCheckedAt = null),
+        )
 
     fun schedule(includesChanges: Boolean) =
         TimetableDaySchedule(timetable, changes, events.analysis, specialAnalyses, includesChanges, times?.data, sourceIndex)
