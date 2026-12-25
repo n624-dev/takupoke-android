@@ -195,6 +195,11 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         if (operation.busy && sources.isNotEmpty()) control?.skip(sources)
     }
 
+    /** Drops only waiting manual checks; running work and waiting selections stay. */
+    internal fun forgetPendingChecks(sources: Set<Source>) {
+        pendingManualChecks.removeAll { source(it) in sources }
+    }
+
     protected fun forgetPending(kind: Kind) {
         pendingSelections.clear(kind)
         pendingManualRefresh.remove(kind)
