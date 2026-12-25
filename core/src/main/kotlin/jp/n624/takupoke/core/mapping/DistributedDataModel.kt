@@ -104,6 +104,9 @@ abstract class DistributedDataModel<Value : Any>(
     private var revisionBusyOwner: Any? = null
     private var loading: Job? = null
     private var storedReadFailed = false
+
+    /** Set while saved data exists but cannot be read, which is not the same as data never downloaded. */
+    val storedReadWarning: String? get() = if (storedReadFailed) readWarning else null
     private var retired = false
 
     /** Replaced whenever the data is dropped, so that older work cannot publish anything. */
@@ -261,7 +264,7 @@ abstract class DistributedDataModel<Value : Any>(
         if (error is CancellationException) return
         val cause = (error as? BoundedHTTPResponse.Failure)?.errorDescription ?: description(error, checkingRevision)
         val text = failureMessage(cause)
-        val message = if (storedReadFailed) tr("%1$@\n%2$@", readWarning, text) else text
+        val message = storedReadWarning?.let { tr("%1$@\n%2$@", it, text) } ?: text
         mutableState.update { it.copy(failed = true, message = message) }
     }
 

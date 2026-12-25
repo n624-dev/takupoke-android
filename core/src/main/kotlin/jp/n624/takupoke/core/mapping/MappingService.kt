@@ -3,6 +3,8 @@ package jp.n624.takupoke.core.mapping
 import jp.n624.takupoke.core.common.BoundedHTTPResponse
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 const val API_BASE_URL = "https://takupoke-api.n624.jp"
 
@@ -44,6 +46,7 @@ class MappingService(private val network: HttpNetwork, private val baseURL: Stri
         val revision = response.header("X-Mapping-Revision") ?: throw MappingError.Unavailable()
         val archiveETag = response.header("ETag") ?: throw MappingError.Unavailable()
         if (revision != expectedRevision) throw MappingError.ChangedDuringDownload()
-        return MappingPackage.decode(response.body, version, revision, archiveETag)
+        // Several megabytes of JSON: not on the caller's thread.
+        return withContext(Dispatchers.Default) { MappingPackage.decode(response.body, version, revision, archiveETag) }
     }
 }
