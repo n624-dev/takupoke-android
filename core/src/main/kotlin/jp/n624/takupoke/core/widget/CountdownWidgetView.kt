@@ -27,7 +27,7 @@ internal class CountdownWidgetView(
         val heading = WidgetText(NextLessonWidgetText.countdownName, 12.0, WidgetTextWeight.semibold, WidgetTextColor.secondary)
         val sentence = WidgetText(text, 15.0, color = WidgetTextColor.secondary, maxLines = 9)
         val whole = WidgetColumn(listOf(heading, sentence), 6.0)
-        val choices = listOf(whole, sentence, sentence.copy(size = 12.0, maxLines = 3))
+        val choices = listOf(whole, sentence) + (3 downTo 1).map { sentence.copy(size = 12.0, maxLines = it) }
         return choices.firstOrNull { measure.measure(it, width).height <= height } ?: choices.last()
     }
 

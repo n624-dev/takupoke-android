@@ -80,6 +80,7 @@ class WidgetViewsTest {
         val plain = fixture()
         val snapshots = listOf(plain, withPersonalEvents(plain), withoutRooms(withPersonalEvents(plain)))
         val now = date(21, 9, 0)
+        val problems = mutableListOf<String>()
         for (language in AppLanguage.entries) {
             L10n.language = language
             for (kind in WidgetKind.entries) for (snapshot in snapshots) for (place in places) for (fontScale in listOf(1.0, 1.3, 2.0)) {
@@ -89,13 +90,14 @@ class WidgetViewsTest {
                     val (width, height) = content(place)
                     val measured = FixedMeasure(fontScale).measure(node, width)
                     val name = "$language $kind ${place.name} $fontScale $date"
-                    assertTrue(texts(node).any { it.isNotBlank() }, "$name is empty")
+                    if (texts(node).none { it.isNotBlank() }) problems += "$name is empty"
                     // One cell at twice the text size cannot hold a line of every list; it is cut at the edge.
-                    if (fontScale < 2 || height > 85) assertTrue(measured.height <= height + 0.5, "$name: ${measured.height} > $height")
-                    assertTrue(measured.width <= width + 0.5, "$name: ${measured.width} > $width")
+                    if ((fontScale < 2 || height > 85) && measured.height > height + 0.5) problems += "$name: ${measured.height} > $height high"
+                    if (measured.width > width + 0.5) problems += "$name: ${measured.width} > $width wide"
                 }
             }
         }
+        assertEquals(emptyList(), problems.distinctBy { it.substringBefore(" 2026") })
     }
 
     @Test

@@ -96,7 +96,7 @@ class WidgetViews(
             for (scale in enlargements) yield(Candidate(WidgetColumn(listOf(heading(name, scale), sentence(scale, 9)), 6.0), false))
             yield(Candidate(WidgetColumn(listOf(heading(name), sentence(1.0, 9)), 6.0), false))
             yield(Candidate(sentence(1.0, 9), false))
-            yield(Candidate(sentence(0.8, 3), true))
+            for (lines in 3 downTo 1) yield(Candidate(sentence(0.8, lines), true))
         })
     }
 
@@ -186,7 +186,8 @@ class WidgetViews(
         return fitting(sequenceOf(
             Candidate(WidgetColumn(lines), true),
             Candidate(WidgetColumn(listOf(WidgetText(joined(lesson.periodText, lesson.timeText), 11.0, color = WidgetTextColor.secondary), subject)), true),
-            Candidate(rows.compact(lesson, showsClass = false), true)))
+            Candidate(rows.compact(lesson, showsClass = false), true),
+            Candidate(subject, true)))
     }
 
     /** The first lesson takes the height it needs and is enlarged as if it were alone; the later ones share the rest. */
@@ -227,7 +228,8 @@ class WidgetViews(
             if (day.note == null && day.allDayEvents.isEmpty()) return message(NextLessonWidgetText.todayName, NextLessonWidgetText.noLessons)
             val none = if (day.note == null) WidgetText(NextLessonWidgetText.noLessons, 15.0, color = WidgetTextColor.secondary, maxLines = 3) else null
             val content = head(LessonRows(measure, width, small = false)) + listOfNotNull(none)
-            return fitting((0..content.size - 1).asSequence().map { Candidate(WidgetColumn(content.drop(it), 6.0), true) })
+            val line = content.last().let { if (it is WidgetText) it.copy(maxLines = 1) else it }
+            return fitting(content.indices.asSequence().map { Candidate(WidgetColumn(content.drop(it), 6.0), true) } + Candidate(line, true))
         }
         val showsClass = snapshot.showsClass(day)
         val priority = snapshot.personalPriority ?: PersonalEventWidgetPriority.earliest
