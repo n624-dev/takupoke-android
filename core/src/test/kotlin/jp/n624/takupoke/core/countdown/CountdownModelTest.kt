@@ -113,7 +113,7 @@ class CountdownModelTest {
         assertFalse(model.save(automatic, CountdownOriginEdit.Change(other, day("2032-06-01"), useUnlinked = false)))
         assertTrue(model.save(automatic, late.copy(date = day("2032-06-01"))))
         assertEquals(CountdownProgressOrigin.Custom(day("2032-06-01")), model.state.value.automaticProgress?.origin)
-        assertEquals(day("2032-06-01"), model.previewAutomatic(automatic).progress?.origin?.date)
+        assertEquals(day("2032-06-01"), model.previewAutomatic(model.state.value.library.automatic).progress?.origin?.date)
         assertTrue(model.save(automatic, late.copy(date = null)))
         assertIs<CountdownProgressOrigin.Announcement>(model.state.value.automaticProgress?.origin)
         Unit
