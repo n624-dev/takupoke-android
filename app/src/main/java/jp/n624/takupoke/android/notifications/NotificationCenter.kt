@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -86,7 +87,7 @@ class NotificationCenter(context: Context) : NotificationDelivery {
     override fun send(content: NotificationContent) {
         check(allowed(content.category)) { "Notifications are off" }
         manager.notify(content.identifier, NOTIFICATION_ID, NotificationCompat.Builder(context, content.category.channelId)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(content.title)
             .setContentText(content.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
@@ -134,9 +135,14 @@ fun NotificationPermissionHost(center: NotificationCenter) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         center.finishPermissionRequest(it)
     }
+    val activity = LocalActivity.current
     DisposableEffect(center, launcher) {
         val launch = { if (Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         center.attach(launch)
-        onDispose { center.detach(launch) }
+        onDispose {
+            center.detach(launch)
+            // After a rotation the result still arrives; after the activity is closed it never does.
+            if (activity?.isChangingConfigurations != true) center.finishPermissionRequest(false)
+        }
     }
 }

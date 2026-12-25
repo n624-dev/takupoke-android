@@ -313,6 +313,8 @@ class ScheduleNotifications(
         try {
             Reconciliation(request, operation).run()
         } catch (error: CancellationException) {
+            // The request may be another caller's; that caller waits for the lock and takes it again.
+            if (operation == generation && latestRevision == request.revision) pending = pending ?: request
             throw error
         } catch (_: Exception) {
             if (operation == generation) report(Status.saveFailed)
