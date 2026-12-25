@@ -81,7 +81,7 @@ class WeekGridBuilder(
     /** Five days fill the screen at the standard text size, with a gap after each column. */
     private val dayWidth = maxOf(1f, (viewportWidth - standardPeriodWidth - 6 * SPACING) / 5) * scale
 
-    val english = JapaneseDateDisplay.isEnglish()
+    val english = JapaneseDateDisplay.isEnglish(JapaneseDateDisplay.locale)
     val nameFont = texts.font(11f, FontWeight.SemiBold)
     val detailFont = texts.font(9f)
     val periodNumberFont = texts.font(15f, FontWeight.SemiBold)

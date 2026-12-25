@@ -2,11 +2,13 @@ package jp.n624.takupoke.android.timetable
 
 import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.mapping.ChangePresentation
 import jp.n624.takupoke.core.mapping.MappingRules
-import jp.n624.takupoke.core.mapping.names
 import jp.n624.takupoke.core.materials.MaterialRecord
+import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.personal.PersonalEventDay
-import jp.n624.takupoke.core.personal.PersonalEventGrid
+import jp.n624.takupoke.core.personal.PersonalEventExactStyle
+import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.ChangeSelection
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import jp.n624.takupoke.core.timetable.TimetablePresentation
@@ -16,7 +18,7 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
 data class TimetablePersonalEvents(
     val enabled: Boolean = false,
     val showsInTimetable: Boolean = false,
-    val exactStyle: PersonalEventGrid.ExactStyle = PersonalEventGrid.ExactStyle.frame,
+    val exactStyle: PersonalEventExactStyle = PersonalEventExactStyle.frame,
     val items: Map<LocalDate, List<PersonalEventDay.Item>> = emptyMap(),
 ) {
     fun items(day: LocalDate): List<PersonalEventDay.Item> = items[day].orEmpty()
@@ -89,7 +91,9 @@ class TimetableContent(
         sourceIndex = schedule.sourceIndex,
     )
 
-    fun changeNames(change: ScheduleChange) = rules.names(change)
+    fun lessonNames(lesson: PDFLesson): TimetableLessonNames = rules?.applying(lesson.names, lesson.className) ?: lesson.names
+
+    fun changeNames(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)
 
     fun changeSelection(change: ScheduleChange, classes: List<String> = this.classes): ChangeSelection =
         presentation.changeSelection(change, classes)
