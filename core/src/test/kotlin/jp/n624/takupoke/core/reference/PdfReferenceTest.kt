@@ -18,7 +18,7 @@ import kotlinx.serialization.json.jsonObject
 
 /** The ordinary timetable parser, and the cards and times that follow from parsed special timetables. */
 class PdfReferenceTest {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     @Test
     fun timetablePagesMatchIos() {

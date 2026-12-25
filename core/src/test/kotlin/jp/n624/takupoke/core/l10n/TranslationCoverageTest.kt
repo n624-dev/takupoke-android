@@ -43,12 +43,18 @@ class TranslationCoverageTest {
         }
     )
 
+    /** Values of the events data, compared with the server's answer and never shown as keys. */
+    private val schoolData = setOf(
+        "曜日振替", "行事（授業なし）", "行事（授業あり）", "行事", "行事（時間割変更）", "テスト", "テスト返却", "行事メモ",
+        "曜日授業", "月火水木金",
+    )
+
     /** `enum class Kind(private val key: String) { a("...") }` with `tr(key)`: the key stands elsewhere in the file. */
     @Test fun keysPassedInVariablesHaveAnEnglishText() = report(
         sources().flatMap { file ->
             val source = file.readText()
             if (trCalls(source).none { it.keys.isEmpty() }) return@flatMap emptyList()
-            literals(source).filter { (_, text) -> hasJapanese(text) && text !in english }
+            literals(source).filter { (_, text) -> text.isNotBlank() && hasJapanese(text) && text !in english && text !in schoolData }
                 .map { (line, text) -> "${place(file, line)} no English text for \"$text\"" }
         }
     )

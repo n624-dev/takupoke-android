@@ -165,7 +165,8 @@ internal class SchoolEventsFixture(
     ): SchoolEventsModel {
         val model = SchoolEventsModel(
             root, network, CoroutineScope(test.backgroundScope.coroutineContext + dispatcher), SourceStatusScenario.endpoint, format,
-            io = dispatcher, now = { now }, waitForSourceExpiry = expiry::wait, waitForSourceRetry = retry::wait,
+            // File work always runs apart from the main thread; the unconfined dispatcher cannot limit parallelism.
+            io = StandardTestDispatcher(test.testScheduler), now = { now }, waitForSourceExpiry = expiry::wait, waitForSourceRetry = retry::wait,
         )
         model.loadIfNeeded()
         settle()

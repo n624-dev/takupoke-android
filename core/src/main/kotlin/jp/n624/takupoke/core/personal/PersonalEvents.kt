@@ -5,6 +5,7 @@ import jp.n624.takupoke.core.common.japanZone
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.l10n.tr
+import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
 import java.util.Locale
@@ -56,6 +57,16 @@ object PersonalEventDay {
     const val dayMinutes = 24 * 60
     private const val minuteMillis = 60_000L
 
+    /** Compares whole characters, as iOS does: "𠮷" comes after "Ａ", although its UTF-16 units are lower. */
+    private val characterOrder = Comparator<String> { first, second ->
+        val left = characters(first)
+        val right = characters(second)
+        left.zip(right).firstOrNull { it.first != it.second }?.let { it.first.compareTo(it.second) }
+            ?: left.size.compareTo(right.size)
+    }
+
+    private fun characters(text: String) = Normalizer.normalize(text, Normalizer.Form.NFC).codePoints().toArray()
+
     /** The part of each event on [day]: all-day events first, then by start, end and title. */
     fun items(events: List<PersonalEvent>, day: LocalDate): List<Item> {
         val midnight = day.atStartOfDay(japanZone).toInstant().toEpochMilli()
@@ -65,7 +76,8 @@ object PersonalEventDay {
                 is PersonalEvent.Span.Timed -> minutes(span, midnight)?.let { Item(event, it) }
             }
         }.sortedWith(
-            compareBy<Item>({ it.minutes?.first ?: -1 }, { it.minutes?.upperBound ?: -1 }, { it.event.title }, { it.event.id })
+            compareBy<Item>({ it.minutes?.first ?: -1 }, { it.minutes?.upperBound ?: -1 })
+                .thenBy(characterOrder) { it.event.title }.thenBy(characterOrder) { it.event.id }
         )
     }
 

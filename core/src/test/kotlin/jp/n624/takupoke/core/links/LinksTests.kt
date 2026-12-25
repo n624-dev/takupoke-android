@@ -116,7 +116,7 @@ class LinksTests {
     /** Short paths come only from the authenticated data, so a real one must never appear in this public repository. */
     @Test fun sourceHasNoRealShortLinkPaths() {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").exists() }
-        val pattern = Regex("""l\.n624\.jp/(?!fictional-)[A-Za-z0-9_-]""", RegexOption.IGNORE_CASE)
+        val pattern = Regex("""l\.n624\.jp/(?!fictional[-/])[A-Za-z0-9_-]""", RegexOption.IGNORE_CASE)
         val files = listOf("app/src", "core/src", "scripts").flatMap { File(root, it).walkTopDown().toList() } +
             root.listFiles().orEmpty().filter { it.extension == "md" }
         val text = files.filter { it.isFile && it.extension in setOf("kt", "java", "xml", "json", "md", "txt", "py", "sh", "mjs") }
