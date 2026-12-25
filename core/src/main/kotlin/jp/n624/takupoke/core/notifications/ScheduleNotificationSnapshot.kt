@@ -6,9 +6,11 @@ import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis

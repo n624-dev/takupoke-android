@@ -5,6 +5,7 @@ import java.util.UUID
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
+import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.PreferenceStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.schoolDate
