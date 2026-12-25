@@ -448,6 +448,47 @@ class SpecialScheduleTest {
         assertFalse(needed(analysisVersion = current, attemptVersion = null))
     }
 
+    /** Divides the class cell of 5_ES (row 13) and its first period; the label stays in the upper or the lower part. */
+    private fun returnPageWithDividedClassCell(labelBelow: Boolean, complete: Boolean = true): PDFPageLayout {
+        val base = returnPageWithSplitCell()
+        fun stretch(y: Double) = if (y >= 470.0) y + 25 else y
+        val moved = base.copy(
+            glyphs = base.glyphs.map {
+                val belowLabel = labelBelow && it.x >= 110 && it.y == 457.0
+                it.copy(y = if (belowLabel) it.y + 25 else stretch(it.y))
+            },
+            lines = base.lines.map { it.copy(y1 = stretch(it.y1), y2 = stretch(it.y2)) }
+                .flatMap { rule ->
+                    if (!rule.horizontal || rule.y1 != (if (labelBelow) 445.0 else 495.0)) return@flatMap listOf(rule)
+                    // The border is interrupted between the days, as in real exports.
+                    listOf(rule.copy(x2 = 459.5), rule.copy(x1 = if (complete) 460.5 else 500.0))
+                },
+        )
+        return moved.copy(lines = moved.lines + PDFRule(110.0, 470.0, 180.0, 470.0))
+            .adding("架空上段科目", 142.0, 450.0, step = 3.0, height = 4.0)
+            .adding("架空下段科目", 142.0, 475.0, step = 3.0, height = 4.0)
+    }
+
+    @Test
+    fun blankPartOfADividedClassCellBelongsToTheSameClass() {
+        for (labelBelow in listOf(false, true)) {
+            val result = parse(returnPageWithDividedClassCell(labelBelow), examReturn)
+            val subjects = result.lessons.filter { it.subject.startsWith("架空上段") || it.subject.startsWith("架空下段") }
+            assertEquals(
+                listOf("5_ES" to "架空上段科目", "5_ES" to "架空下段科目"), subjects.map { it.className to it.subject }, "$labelBelow",
+            )
+            assertEquals(17, result.coveredClasses.size)
+            assertTrue(result.validScopes)
+        }
+    }
+
+    @Test
+    fun blankClassCellWithoutACompleteBorderIsAmbiguous() {
+        val error = failure(returnPageWithDividedClassCell(labelBelow = false, complete = false), examReturn)
+        assertEquals(Stage.classLabel, error.stage)
+        assertEquals(Code.ambiguous, error.code)
+    }
+
     @Test
     fun returnScheduleTreatsHorizontallyDividedCellAsTwoLessons() {
         val result = parse(returnPageWithSplitCell(), examReturn)

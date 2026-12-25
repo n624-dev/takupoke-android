@@ -99,6 +99,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
         val farFromGrade = classRuns.any { row -> grades.none { abs(it.cy - row.cy) < step * 2.5 } }
         throw ambiguous(Stage.gradeLabel, if (farFromGrade) Branch.b398 else Branch.b436)
     }
+    val classRows = returnClassRows(page, grid, classRuns, periods)
     val seenClasses = mutableSetOf<String>()
     val result = mutableListOf<SpecialScheduleLesson>()
     var fullScopeProven = true
@@ -107,7 +108,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
         val grade = gradeOwners[classIndex]
         val name = grade.text + "_" + run.text
         if (!seenClasses.add(name)) throw ambiguous(Stage.duplicateClass, Branch.b397)
-        val row = grid.box(run.cx, run.cy)
+        val row = classRows[classIndex]
         val rowRegions = mutableSetOf<PDFBox>()
         for ((dayIndex, label) in dates.withIndex()) {
             // Only the first printed column uses the times of the document.
@@ -135,6 +136,47 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
         fullScopeProven = fullScopeProven && coversTableRow(page, row, periods, rowRegions)
     }
     return ParsedPage(dates.map { it.day.toString() }, seenClasses.sorted(), result, fullScopeProven)
+}
+
+/**
+ * The table row of every class. A class label can stand in one part of a divided cell: the blank parts belong
+ * to the same class until a rule crosses all period columns. Without this, their lessons would disappear.
+ */
+private fun returnClassRows(page: PDFPageLayout, grid: PDF239Grid, classes: List<Run>, periods: List<PDFGlyph>): List<PDFBox> {
+    val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
+    val rules = page.lines.filter { it.horizontal }
+
+    fun endsRow(y: Double): Boolean {
+        var reached = periods.first().cx
+        for (rule in rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }) {
+            // Exports interrupt a row border at the thick lines between the days.
+            if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+        }
+        return reached >= periods.last().cx
+    }
+
+    for (index in 0 until rows.lastIndex) {
+        val (upper, lower) = rows[index] to rows[index + 1]
+        val edges = rules.filter {
+            it.x1 - 0.8 <= classes[index].cx && classes[index].cx <= it.x2 + 0.8 &&
+                upper.bottom - 0.5 <= it.y1 && it.y1 <= lower.top + 0.5
+        }.map { it.y1 }.distinct().sorted()
+        // Neighbouring labels, which is the usual table.
+        if (lower.top - upper.bottom < 2) continue
+        val borders = edges.filter(::endsRow)
+        if (borders.isEmpty()) {
+            throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
+        }
+        rows[index] = upper.copy(bottom = borders.first())
+        rows[index + 1] = rows[index + 1].copy(top = borders.last())
+    }
+    // Below the last label only the parts of its own cell can follow.
+    val last = rows.last()
+    if (!endsRow(last.bottom)) {
+        rules.filter { it.x1 - 0.8 <= classes.last().cx && classes.last().cx <= it.x2 + 0.8 && it.y1 > last.bottom + 0.5 }
+            .map { it.y1 }.sorted().firstOrNull(::endsRow)?.let { rows[rows.lastIndex] = last.copy(bottom = it) }
+    }
+    return rows
 }
 
 /** The notes must bind the printed clock chart to the first column and normal times to the others. */
