@@ -41,11 +41,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
-import jp.n624.takupoke.core.l10n.tr
 
 /** A scrolling page of [Section]s (iOS: `List`/`Form`). Long lists use their own LazyColumn in a [ScreenScaffold]. */
 @Composable
@@ -191,6 +192,7 @@ fun <T> PickerRow(
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val current = selected
     Box(modifier.fillMaxWidth()) {
         TitleValueRow(
             title,
@@ -206,7 +208,7 @@ fun <T> PickerRow(
                             expanded = false
                             onSelect(option)
                         },
-                        modifier = if (option == selected) Modifier.semantics { stateDescription = tr("選択中") } else Modifier,
+                        modifier = Modifier.semantics { this.selected = option == current },
                         trailingIcon = { if (option == selected) Icon(Icons.Default.Check, contentDescription = null) },
                     )
                 }
@@ -223,12 +225,14 @@ fun DisclosureGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
-    val state = tr(if (expanded) "展開済み" else "折りたたみ済み")
     Column(modifier.fillMaxWidth()) {
         TitleValueRow(
             title,
             null,
-            Modifier.semantics { stateDescription = state }.clickable(role = Role.Button) { expanded = !expanded },
+            Modifier.clickable(role = Role.Button) { expanded = !expanded }.semantics {
+                // TalkBack announces "expanded" or "collapsed" from the available action.
+                if (expanded) collapse { expanded = false; true } else expand { expanded = true; true }
+            },
         ) {
             Icon(
                 if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
