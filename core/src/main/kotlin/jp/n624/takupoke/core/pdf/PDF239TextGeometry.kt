@@ -81,7 +81,7 @@ class PDF239TextFont(
 class PDF239TextGeometry(
     /** Drawn spaces separate words of one name; only the recovery uses them. */
     private val keepSpaces: Boolean = false,
-    /** Also accepts mirrored text (a negative size) and hides nothing by its text mode; the caller checks the mode. */
+    /** Also accepts mirrored text, every text mode and an unclosed state at the end; the caller checks the mode. */
     private val lenient: Boolean = false,
     private val check: () -> Unit = {},
 ) {
@@ -224,7 +224,8 @@ class PDF239TextGeometry(
 
     fun finish(): List<PDFGlyph> {
         check()
-        if (inText || stack.isNotEmpty() || drawn.isEmpty()) throw unsupportedText(Branch.b320)
+        val open = inText || stack.isNotEmpty()
+        if (open && !lenient || drawn.isEmpty()) throw unsupportedText(Branch.b320)
         return drawn.toList()
     }
 
