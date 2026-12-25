@@ -72,7 +72,7 @@ class LinksTests {
 
     @Test fun searchMatchesKanaRomajiAndRanking() {
         assertEquals("かたかな", LinkSearch.normalize("ｶﾀｶﾅ！"))
-        assertEquals("shakkuri", LinkSearch.romaji("しゃっくり").replace("sya", "sha"))
+        assertEquals("shakkuri", LinkSearch.romaji("しゃっくり"))
         assertTrue(LinkSearch.score("しら|しらばす", "sira") >= 0)
         assertTrue(LinkSearch.score("かくう|かくうりんく", "かくう") > LinkSearch.score("かくうりんく", "かくう"))
         for (term in listOf("ちゅうごく", "チュウゴク", "ﾁｭｳｺﾞｸ")) {
