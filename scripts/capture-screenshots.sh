@@ -48,6 +48,8 @@ for variant in $variants; do
   esac
   if [[ "$theme" == dark ]]; then adb shell cmd uimode night yes; else adb shell cmd uimode night no; fi
   if [[ "$large" == large ]]; then adb shell settings put system font_scale 2.0; else adb shell settings put system font_scale 1.0; fi
+  # Every variant starts at the same time of the made-up school day.
+  bash scripts/set-test-clock.sh
   sleep 3
   result="$RUNNER_TEMP/screenshots-$variant.txt"
   timeout 1200 adb shell am instrument -w -r \

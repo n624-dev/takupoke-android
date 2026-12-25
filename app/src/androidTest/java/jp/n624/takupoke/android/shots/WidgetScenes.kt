@@ -33,7 +33,9 @@ class WidgetScenes {
         screenshots.begin("widgets")
         TestData(SampleData.network()).use { test ->
             SampleData.fill(test)
-            waitUntil("the widgets get their data") { WidgetSnapshotStore.shown.value.snapshot != null }
+            waitUntil("the widgets get their data") {
+                WidgetSnapshotStore.shown.value.snapshot.let { it != null && it.countdowns.size == 2 && it.days.any { day -> day.lessons.isNotEmpty() } }
+            }
             val shown = WidgetSnapshotStore.shown.value
             val pages = listOf(
                 listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable),
