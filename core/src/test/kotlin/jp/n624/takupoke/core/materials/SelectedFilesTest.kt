@@ -140,9 +140,9 @@ class SelectedFilesTest {
         settle()
     }
 
-    private fun Models.selectExam(text: String = "A") {
+    private fun Models.selectExam(text: String = "A", kind: SpecialScheduleKind = SpecialScheduleKind.exam) {
         provider.documents[EXAM] = pdf(text)
-        onMain { specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam) }
+        onMain { specials.importPDF(ScopedMaterialSelection(EXAM), kind) }
         settle()
     }
 
@@ -247,8 +247,7 @@ class SelectedFilesTest {
         val models = open()
         val kind = SpecialScheduleKind.examReturn
         fun state() = models.specials.state.value
-        onMain { models.specials.importPDF(ScopedMaterialSelection(EXAM), kind) }
-        models.settle()
+        models.selectExam(kind = kind)
         val lesson = state().records.getValue(kind).analysis.lessons.first()
 
         onMain { models.specials.diagnoseReturnLesson(lesson) }
