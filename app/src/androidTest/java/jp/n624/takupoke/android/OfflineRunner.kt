@@ -20,5 +20,6 @@ class OfflineApplication : TakupokeApplication() {
 }
 
 object OfflineNetwork : HttpNetwork {
-    override suspend fun send(request: HttpRequest): HttpResponse = throw IOException("Device tests have no network")
+    override suspend fun read(request: HttpRequest, maximum: Int): HttpResponse =
+        throw IOException("Device tests have no network")
 }
