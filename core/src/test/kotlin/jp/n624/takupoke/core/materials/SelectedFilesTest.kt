@@ -88,7 +88,7 @@ class SelectedFilesTest {
             check: () -> Unit,
         ): SpecialScheduleAnalysis {
             failure?.let { throw it }
-            return exam(digest, name).copy(kind = kind)
+            return if (kind == SpecialScheduleKind.exam) exam(digest, name) else examReturn(digest, name)
         }
 
         override fun returnPositions(file: File, lesson: SpecialScheduleLesson, digest: String, name: String, check: () -> Unit) =
@@ -392,6 +392,17 @@ class SelectedFilesTest {
                 coveredDates = listOf(date), coveredClasses = listOf("3_1"), periodTimes = times,
                 lessons = listOf(SpecialScheduleLesson(date, "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)),
                 scopes = listOf(SpecialScheduleScope(1, listOf("3_1"), listOf(date))), consecutiveTimes = emptyMap(),
+            )
+        }
+
+        /** A return timetable always has five days and 17 classes. */
+        fun examReturn(digest: String, name: String): SpecialScheduleAnalysis {
+            val dates = (7..11).map { "2032-06-%02d".format(it) }
+            val classes = (1..5).flatMap { year -> (1..3).map { "${year}_$it" } } + listOf("AI_1", "AI_2")
+            return exam(digest, name).copy(
+                kind = SpecialScheduleKind.examReturn, coveredDates = dates, coveredClasses = classes,
+                periodTimes = (1..8).associateWith { "%02d:00〜%02d:50".format(8 + it, 8 + it) },
+                scopes = listOf(SpecialScheduleScope(1, classes, dates)), dedicatedTimeDate = dates.first(),
             )
         }
     }
