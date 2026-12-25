@@ -1,16 +1,20 @@
 package jp.n624.takupoke.core.special
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
  * Names for one lesson, after parallel lessons have been separated.
  * The unmodified cell text remains available in PDFLesson.sourceText.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class TimetableLessonNames(
     val subject: String,
-    val teacher: String = "",
-    val room: String = "",
+    // iOS always writes both, also when empty.
+    @EncodeDefault val teacher: String = "",
+    @EncodeDefault val room: String = "",
     val subjectFullName: String? = null,
     val teacherFullName: String? = null,
     val roomFullName: String? = null,
