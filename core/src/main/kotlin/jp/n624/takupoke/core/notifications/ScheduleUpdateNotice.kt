@@ -34,20 +34,22 @@ class ScheduleUpdateNotice private constructor(
     val classRevision: String?,
     val days: List<LocalDate>,
 ) {
-    enum class Kind(val rawValue: String) {
-        CHANGES("changes"), EXAM("exam"), EXAM_RETURN("examReturn");
+    enum class Kind {
+        changes, exam, examReturn;
+
+        val rawValue: String get() = name
 
         val identifier: String get() = "takupoke.$rawValue"
     }
 
-    enum class Edition { SAME, REPLACED, UNAVAILABLE }
+    enum class Edition { same, replaced, unavailable }
 
     /** The day to open: a remembered day while file, classes and rules are unchanged, else the nearest current one. */
     fun date(
         today: LocalDate, upcoming: Set<LocalDate>, edition: Edition, selectedClasses: Set<String>,
         allowsRememberedDates: Boolean, international: Boolean = false, mappingRevision: String = "no-mapping",
     ): LocalDate? {
-        if (edition == Edition.SAME && allowsRememberedDates &&
+        if (edition == Edition.same && allowsRememberedDates &&
             classRevision == selectedClassesRevision(selectedClasses, international, mappingRevision)
         ) {
             days.firstOrNull { it >= today }?.let { return it }
@@ -56,9 +58,9 @@ class ScheduleUpdateNotice private constructor(
     }
 
     fun edition(currentRevision: String?): Edition {
-        val expected = (if (kind == Kind.CHANGES) documentRevision else revision) ?: return Edition.UNAVAILABLE
-        val current = verifiedRevision(currentRevision) ?: return Edition.UNAVAILABLE
-        return if (expected == current) Edition.SAME else Edition.REPLACED
+        val expected = (if (kind == Kind.changes) documentRevision else revision) ?: return Edition.unavailable
+        val current = verifiedRevision(currentRevision) ?: return Edition.unavailable
+        return if (expected == current) Edition.same else Edition.replaced
     }
 
     private fun fields() = listOf(kind, revision, documentRevision, classRevision, days)

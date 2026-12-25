@@ -60,16 +60,16 @@ class BackgroundRefresh(context: Context) {
             manager.cancelUniqueWork("material-refresh")
             // Work that is already waiting keeps its time, so opening the app often does not postpone it.
             manager.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request).await()
-            BackgroundRefreshDiagnostics.Reservation.SCHEDULED
+            BackgroundRefreshDiagnostics.Reservation.scheduled
         } catch (error: CancellationException) {
             throw error
         } catch (_: IllegalStateException) {
-            BackgroundRefreshDiagnostics.Reservation.UNAVAILABLE
+            BackgroundRefreshDiagnostics.Reservation.unavailable
         } catch (_: Exception) {
-            BackgroundRefreshDiagnostics.Reservation.OTHER_FAILURE
+            BackgroundRefreshDiagnostics.Reservation.otherFailure
         }
         val state = diagnostics().copy(reservation = reservation, lastAttemptAt = at, lastErrorCode = null)
-        save(if (reservation == BackgroundRefreshDiagnostics.Reservation.SCHEDULED) state.copy(lastScheduledAt = at) else state)
+        save(if (reservation == BackgroundRefreshDiagnostics.Reservation.scheduled) state.copy(lastScheduledAt = at) else state)
     }
 
     /** Whether the system holds the work now; null when it could not be read. */

@@ -37,9 +37,9 @@ class NotificationCenter(context: Context) : NotificationDelivery {
         manager.deleteNotificationChannel("updates")
         manager.createNotificationChannels(NotificationCategory.entries.map { category ->
             val name = when (category) {
-                NotificationCategory.CHANGES -> tr("時間割変更")
-                NotificationCategory.SPECIALS -> tr("試験・返却")
-                NotificationCategory.COUNTDOWN -> tr("カウントダウン")
+                NotificationCategory.changes -> tr("時間割変更")
+                NotificationCategory.specials -> tr("試験・返却")
+                NotificationCategory.countdown -> tr("カウントダウン")
             }
             NotificationChannel(category.channelId, name, NotificationManager.IMPORTANCE_DEFAULT).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE

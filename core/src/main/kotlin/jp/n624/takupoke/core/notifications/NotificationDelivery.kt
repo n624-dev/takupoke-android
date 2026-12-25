@@ -2,10 +2,10 @@ package jp.n624.takupoke.core.notifications
 
 /** One channel for each notification type, so each can also be turned off in the device settings. */
 enum class NotificationCategory(val channelId: String) {
-    CHANGES("schedule-changes"), SPECIALS("special-schedules"), COUNTDOWN("countdown");
+    changes("schedule-changes"), specials("special-schedules"), countdown("countdown");
 
     companion object {
-        fun of(kind: ScheduleUpdateNotice.Kind) = if (kind == ScheduleUpdateNotice.Kind.CHANGES) CHANGES else SPECIALS
+        fun of(kind: ScheduleUpdateNotice.Kind) = if (kind == ScheduleUpdateNotice.Kind.changes) changes else specials
     }
 }
 

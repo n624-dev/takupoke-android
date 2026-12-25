@@ -30,24 +30,24 @@ data class BackgroundRefreshDiagnostics(
     /** A scheduler error code. WorkManager has none, so this stays null on Android. */
     val lastErrorCode: Int? = null,
 ) {
-    enum class Reservation { SCHEDULED, UNAVAILABLE, NOT_PERMITTED, PENDING_LIMIT, OTHER_FAILURE }
+    enum class Reservation { scheduled, unavailable, notPermitted, pendingLimit, otherFailure }
 
     /** How the last background run ended. */
     enum class Execution {
         /** Every check of the run finished. */
-        COMPLETED,
+        completed,
 
         /** The system ended the run before the checks finished. */
-        CANCELLED,
+        cancelled,
 
         /** The run checked nothing: the saved data could not be prepared. */
-        SKIPPED,
+        skipped,
     }
 }
 
 /** The short state on the status screen. */
 enum class BackgroundRefreshState {
-    SCHEDULED, DISABLED, UNAVAILABLE, NOT_PERMITTED, PENDING_LIMIT, OTHER_FAILURE, UNKNOWN;
+    scheduled, disabled, unavailable, notPermitted, pendingLimit, otherFailure, unknown;
 
     companion object {
         /**
@@ -55,13 +55,13 @@ enum class BackgroundRefreshState {
          * @param pending whether the system holds the work now; null while that is not known.
          */
         fun derive(record: BackgroundRefreshDiagnostics, deniedInSettings: Boolean, pending: Boolean?): BackgroundRefreshState {
-            if (deniedInSettings) return DISABLED
+            if (deniedInSettings) return disabled
             return when (record.reservation) {
-                BackgroundRefreshDiagnostics.Reservation.UNAVAILABLE -> UNAVAILABLE
-                BackgroundRefreshDiagnostics.Reservation.NOT_PERMITTED -> NOT_PERMITTED
-                BackgroundRefreshDiagnostics.Reservation.PENDING_LIMIT -> PENDING_LIMIT
-                BackgroundRefreshDiagnostics.Reservation.OTHER_FAILURE -> OTHER_FAILURE
-                BackgroundRefreshDiagnostics.Reservation.SCHEDULED, null -> if (pending == true) SCHEDULED else UNKNOWN
+                BackgroundRefreshDiagnostics.Reservation.unavailable -> unavailable
+                BackgroundRefreshDiagnostics.Reservation.notPermitted -> notPermitted
+                BackgroundRefreshDiagnostics.Reservation.pendingLimit -> pendingLimit
+                BackgroundRefreshDiagnostics.Reservation.otherFailure -> otherFailure
+                BackgroundRefreshDiagnostics.Reservation.scheduled, null -> if (pending == true) scheduled else unknown
             }
         }
     }
