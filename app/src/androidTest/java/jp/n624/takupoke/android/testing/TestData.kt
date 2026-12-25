@@ -11,7 +11,6 @@ import jp.n624.takupoke.android.shell.ApplicationData
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.common.HttpNetwork
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 
 /** An [ApplicationData] with its own empty directory. Nothing is shared with the app or other tests. */
@@ -38,8 +37,7 @@ class TestData(
     override fun close() = close(delete = true)
 
     private fun close(delete: Boolean) {
-        onMain { data.scope.cancel() }
-        data.database.close()
+        onMain { data.close() }
         if (delete) root.deleteRecursively()
     }
 

@@ -3,14 +3,10 @@ package jp.n624.takupoke.android.status
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.Duration
 import java.util.UUID
 import jp.n624.takupoke.android.shell.ApplicationData
 import jp.n624.takupoke.core.common.SchoolDate
-import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.status.AppStatusEvidence
-import jp.n624.takupoke.core.status.DataStatusItem
-import jp.n624.takupoke.core.status.DataUpdateState
 import jp.n624.takupoke.core.status.DeviceStatusEvidence
 import jp.n624.takupoke.core.status.DistributedEvidence
 import jp.n624.takupoke.core.status.FileStatusEvidence
@@ -34,26 +30,8 @@ interface StatusScreenFiles : StatusFileChecks {
     fun diagnosticsReport(): String
 }
 
-/** Stands in until the timetable file models are connected: the files stay "checking" and are never reported as good. */
-object UnconnectedStatusFiles : StatusScreenFiles {
-    @Composable
-    override fun evidence() = FileStatusEvidence(
-        ready = false, failed = false, updates = listOf(DataStatusItem(tr("時間割ファイル"), DataUpdateState.checking)),
-    )
-
-    @Composable
-    override fun Progress(run: UUID) = Unit
-    override val screen: (@Composable () -> Unit)? = null
-    override fun diagnosticsReport() = ""
-    override fun start(): UUID? = null
-    override suspend fun waitUntilFinished(run: UUID, limit: Duration?) = Unit
-    override fun cancel(run: UUID) = Unit
-    override fun result(run: UUID): StatusFileChecks.Result? = null
-    override fun wasCancelledByUser(run: UUID) = false
-}
-
 /** One instance in [ApplicationData], so that the check's progress and result survive leaving the screen. */
-class AppStatusSources(private val application: ApplicationData, val files: StatusScreenFiles = UnconnectedStatusFiles) {
+class AppStatusSources(private val application: ApplicationData, val files: StatusScreenFiles) {
     val check = StatusCheckCenter(
         application.schoolEvents, application.links, application.mappings, application.times, application.syllabus,
         application.serviceStatus, files,

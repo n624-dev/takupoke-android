@@ -7,13 +7,15 @@ import java.time.Instant
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.countdown.countdownReminders
 import jp.n624.takupoke.android.events.legacySchoolEvents
+import jp.n624.takupoke.android.materials.FileCheckRunView
+import jp.n624.takupoke.android.materials.MaterialsView
 import jp.n624.takupoke.android.materials.createFileServices
 import jp.n624.takupoke.android.notifications.BackgroundRefresh
 import jp.n624.takupoke.android.notifications.NotificationCenter
 import jp.n624.takupoke.android.pdf.PDFKitReader
 import jp.n624.takupoke.android.personal.createPersonalEventsModel
 import jp.n624.takupoke.android.status.AppStatusSources
-import jp.n624.takupoke.android.status.SelectedStatusFiles
+import jp.n624.takupoke.android.status.MaterialStatusScreenFiles
 import jp.n624.takupoke.android.widget.WidgetSnapshotStore
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.SchoolDataPeriod
@@ -125,7 +127,16 @@ class ApplicationData(
         scheduleWidgetSnapshot = ::scheduleWidgetSnapshot,
         removeWidgetPersonalEvents = WidgetSnapshotStore::removePersonalEvents,
     )
-    val appStatus = AppStatusSources(this, SelectedStatusFiles(this))
+    val appStatus = AppStatusSources(
+        this,
+        MaterialStatusScreenFiles(
+            this, files, materials, specialSchedules, fileCheckCenter,
+            progress = { FileCheckRunView(it) }, screen = { MaterialsView() },
+        ),
+    )
+
+    /** Documents of version 0.1.1 are still being read. */
+    val importsDocuments: Boolean get() = legacy.documentAddresses().isNotEmpty()
 
     /** An activity is visible. */
     private var foreground = false
