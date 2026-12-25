@@ -1,6 +1,7 @@
 package jp.n624.takupoke.android.changes
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -154,7 +156,7 @@ private fun EditorRoot(
         actions = {
             Button(
                 { draft.confirming = true },
-                Modifier.testTag("change-apply"),
+                Modifier.padding(end = 8.dp).testTag("change-apply"),
                 enabled = draft.canApply && !status.busy && status.actionFailure == null,
             ) { Text(tr("反映する")) }
         },

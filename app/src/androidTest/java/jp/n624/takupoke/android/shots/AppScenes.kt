@@ -74,6 +74,8 @@ class AppScenes {
         openSettings()
         compose.tap(shows(tr("時間割ファイル")))
         compose.tap("material-row-changes")
+        compose.await("detail-list")
+        compose.scrollList("detail-list", hasTestTag("change-open-editor"))
         compose.tap("change-open-editor")
         compose.await("change-layout-settings")
         screenshots.takeAll("change-editor", pages = 3)

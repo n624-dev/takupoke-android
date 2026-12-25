@@ -2,16 +2,21 @@ package jp.n624.takupoke.android.testing
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.MainActivity
@@ -46,10 +51,11 @@ fun ComposeTestRule.await(matcher: SemanticsMatcher, seconds: Int = 20, unmerged
 
 fun ComposeTestRule.await(tag: String) = await(hasTestTag(tag))
 
-/** Scrolls the lazy list [list] until [matcher] is composed, if such a list is on the screen. */
+/** Scrolls the lazy list [list] until [matcher] is composed, unless a wide screen shows it beside the list. */
 fun ComposeTestRule.scrollList(list: String, matcher: SemanticsMatcher) {
     val lists = onAllNodes(hasTestTag(list) and hasScrollToNodeAction())
-    if (lists.fetchSemanticsNodes().isNotEmpty()) lists.onFirst().performScrollToNode(matcher)
+    val beside = onAllNodes(matcher and !hasAnyAncestor(hasTestTag(list))).fetchSemanticsNodes().isNotEmpty()
+    if (!beside && lists.fetchSemanticsNodes().isNotEmpty()) lists.onFirst().performScrollToNode(matcher)
 }
 
 fun ComposeTestRule.tap(matcher: SemanticsMatcher) {
@@ -57,7 +63,21 @@ fun ComposeTestRule.tap(matcher: SemanticsMatcher) {
     val node = onAllNodes(matcher).onFirst()
     // Fixed controls such as the tab bar have nothing to scroll.
     runCatching { node.performScrollTo() }
-    node.performClick()
+    // That scrolls only the nearest container, which is the horizontal one for a card of the week.
+    scrollToMiddle(node.fetchSemanticsNode())
+    val shown = node.fetchSemanticsNode()
+    val point = shown.boundsInRoot.center - shown.positionInRoot
+    node.performTouchInput { click(point) }
+    waitForIdle()
+}
+
+/** Moves [node] to the middle of the vertical list around it, as far as the list scrolls. */
+private fun ComposeTestRule.scrollToMiddle(node: SemanticsNode) {
+    val list = generateSequence(node.parent) { it.parent }.firstOrNull {
+        SemanticsActions.ScrollBy in it.config && SemanticsProperties.VerticalScrollAxisRange in it.config
+    } ?: return
+    val distance = node.positionInRoot.y + node.size.height / 2f - list.boundsInRoot.center.y
+    runOnUiThread { list.config[SemanticsActions.ScrollBy].action?.invoke(0f, distance) }
     waitForIdle()
 }
 
