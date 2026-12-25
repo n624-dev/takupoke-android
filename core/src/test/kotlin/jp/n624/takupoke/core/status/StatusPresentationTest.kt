@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.status
 
+import jp.n624.takupoke.core.notifications.BackgroundRefreshState
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -95,6 +96,23 @@ class StatusPresentationTest {
             assertEquals(title, value.title)
             assertEquals(tone, value.tone)
             assertFalse(value.needsAttention, "A pause the user chose is not a fault")
+        }
+    }
+
+    @Test
+    fun backgroundStatesUseTheAgreedColors() {
+        val states = mapOf(
+            BackgroundRefreshState.scheduled to ("更新予約済み" to Tone.good),
+            BackgroundRefreshState.disabled to ("バックグラウンド更新が無効" to Tone.neutral),
+            BackgroundRefreshState.unavailable to ("バックグラウンド更新を利用できません" to Tone.attention),
+            BackgroundRefreshState.notPermitted to ("バックグラウンド更新が許可されていません" to Tone.attention),
+            BackgroundRefreshState.pendingLimit to ("更新予約数の上限に達しました" to Tone.attention),
+            BackgroundRefreshState.otherFailure to ("更新を予約できませんでした" to Tone.attention),
+            BackgroundRefreshState.unknown to ("未確認" to Tone.unknown),
+        )
+        for (state in BackgroundRefreshState.entries) {
+            val value = StatusPresentation.backgroundRefresh(state)
+            assertEquals(states[state], value.title to value.tone)
         }
     }
 }

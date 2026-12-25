@@ -1,6 +1,9 @@
 package jp.n624.takupoke.core.status
 
+import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
+import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation.Evidence
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.notifications.BackgroundRefreshState
 
 enum class DataUpdateState {
     unused, unconfirmed, checking, confirmed, updateAvailable, updateWaiting, failed, unavailable;
@@ -117,6 +120,56 @@ data class StatusPresentation(
             !materialsPaused && !specialsPaused -> StatusPresentation(tr("有効"), Tone.good)
             materialsPaused && specialsPaused -> StatusPresentation(tr("一時停止中"), Tone.neutral)
             else -> StatusPresentation(tr("一部一時停止中"), Tone.neutral)
+        }
+
+        fun backgroundRefresh(state: BackgroundRefreshState): StatusPresentation {
+            val whileOpen = tr("アプリを開いている間は更新を確認します。")
+            val retry = tr("次にアプリを閉じたときに、もう一度予約します。")
+            return when (state) {
+                BackgroundRefreshState.scheduled ->
+                    StatusPresentation(tr("更新予約済み"), Tone.good, tr("実行する時刻はAndroidが決めます。"))
+                BackgroundRefreshState.disabled -> StatusPresentation(tr("バックグラウンド更新が無効"), Tone.neutral, whileOpen)
+                BackgroundRefreshState.unavailable ->
+                    StatusPresentation(tr("バックグラウンド更新を利用できません"), Tone.attention, whileOpen)
+                BackgroundRefreshState.notPermitted ->
+                    StatusPresentation(tr("バックグラウンド更新が許可されていません"), Tone.attention, whileOpen)
+                BackgroundRefreshState.pendingLimit -> StatusPresentation(tr("更新予約数の上限に達しました"), Tone.attention, retry)
+                BackgroundRefreshState.otherFailure -> StatusPresentation(tr("更新を予約できませんでした"), Tone.attention, retry)
+                BackgroundRefreshState.unknown -> StatusPresentation(tr("未確認"), Tone.unknown)
+            }
+        }
+
+        fun schoolEvents(
+            ready: Boolean, failed: Boolean, checking: Boolean, cacheFailed: Boolean, acquired: Boolean,
+            source: SchoolEventsSourcePresentation?,
+        ): StatusPresentation {
+            if (!ready) {
+                return if (failed) StatusPresentation(tr("保存データを読み込めません"), Tone.unavailable)
+                else StatusPresentation(tr("保存データを確認中"), Tone.checking)
+            }
+            if (cacheFailed) return StatusPresentation(tr("再取得が必要"), Tone.attention)
+            if (acquired && source != null && (source.updateWaiting || source.evidence == Evidence.differs)) {
+                return StatusPresentation(
+                    tr("更新待ち"), Tone.attention, source.warningMessage ?: source.message, DataUpdateState.updateWaiting,
+                )
+            }
+            if (checking) return StatusPresentation(if (acquired) tr("行事データを確認中") else tr("行事データを取得中"), Tone.checking)
+            if (failed) {
+                return StatusPresentation(
+                    tr("取得状況の確認が必要"), Tone.attention, if (acquired) tr("前回取得した行事データは保持しています。") else null,
+                )
+            }
+            if (!acquired) return StatusPresentation(tr("未取得"), Tone.neutral)
+            if (source == null) return StatusPresentation(tr("元PDFは未確認"), Tone.unknown)
+            source.warningMessage?.let { return StatusPresentation(tr("内容・更新状況の確認が必要"), Tone.attention, it) }
+            return when (source.evidence) {
+                Evidence.matched ->
+                    StatusPresentation(tr("元PDFの一致を確認"), Tone.good, tr("行事内容の正確さを保証する判定ではありません。"))
+                Evidence.differs ->
+                    StatusPresentation(tr("更新待ち"), Tone.attention, source.message, DataUpdateState.updateWaiting)
+                Evidence.checking -> StatusPresentation(tr("元PDFを確認中"), Tone.checking)
+                Evidence.unknown -> StatusPresentation(tr("元PDFは未確認"), Tone.unknown, source.message)
+            }
         }
     }
 }

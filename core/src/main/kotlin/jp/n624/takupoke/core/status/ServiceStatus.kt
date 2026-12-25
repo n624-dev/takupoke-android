@@ -4,6 +4,7 @@ import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlinx.serialization.DeserializationStrategy
@@ -150,7 +151,7 @@ data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>)
 
         /** A date listed twice is ambiguous, so that day is unknown. */
         private fun history(entries: List<History>): List<Day> = entries
-            .mapNotNull { entry -> schoolDate(entry.day)?.let { it to entry } }
+            .mapNotNull { entry -> SchoolDate(iso8601 = entry.day)?.let { it to entry } }
             .groupBy({ it.first }, { it.second })
             .map { (date, sameDay) ->
                 val entry = sameDay.singleOrNull()
@@ -185,13 +186,6 @@ data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>)
         }
 
         private fun duration(value: Double?): Double? = value?.takeIf { it.isFinite() && it >= 0 }
-
-        private val dayPattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-        private fun schoolDate(value: String): LocalDate? {
-            if (!dayPattern.matches(value)) return null
-            return try { LocalDate.parse(value) } catch (_: DateTimeException) { null }
-        }
 
         private val datePattern =
             Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})")
