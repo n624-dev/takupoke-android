@@ -255,7 +255,7 @@ private fun DayColumn(grid: WeekGrid, column: DayGridColumn, index: Int, builder
             DayCards(grid, column, builder, actions)
         }
         if (boxes.isNotEmpty()) {
-            PersonalEventBoxes(column.day, boxes, column.width.toDouble(), builder.scale.toDouble()) { actions.openPersonalEvents(column.day) }
+            PersonalEventBoxes(column.day, boxes, column.width.dp, builder.scale.toDouble()) { actions.openPersonalEvents(column.day) }
         }
     }
 }
