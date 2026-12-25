@@ -11,7 +11,7 @@ import kotlin.test.assertNull
 class LegacyAccountDataTest {
     private val revision = "A".repeat(43)
     private val link = """{"id":"link","categoryId":"c","label":"架空リンク","href":"https://example.invalid/","color":"blue",""" +
-        """"visible":true,"sortOrder":1,"recommended":false,"recommendationOrder":0,"searchAliases":[],"searchTerms":""}"""
+        """"visible":true,"sortOrder":1,"recommended":false,"recommendationOrder":0,"searchAliases":[],"searchTerms":"架空リンク"}"""
     private val rows = mapOf(
         "links" to """{"version":"v1","linksVersion":"sha256-${"a".repeat(64)}","categories":[""" +
             """{"id":"c","label":"架空分類","sortOrder":1,"buttons":[$link]}]}""",

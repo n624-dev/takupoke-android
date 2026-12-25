@@ -10,6 +10,7 @@ import jp.n624.takupoke.core.materials.SelectedFilesModel
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.materials.excludedChangeRows
 import jp.n624.takupoke.core.materials.presentation
+import jp.n624.takupoke.core.materials.source
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.status.StatusPresentation
 
@@ -22,7 +23,7 @@ private fun SelectedFilesModel<*, *, *>.liveStatus(source: Source, observation: 
 
 /** The state of a file for lists and its detail. Screens also observe the monitor's registrations. */
 fun MaterialsModel.fileStatus(kind: MaterialKind, observation: FilePipeline.Observation): StatusPresentation {
-    val source = Source.entries.first { it.rawValue == kind.rawValue }
+    val source = kind.source
     liveStatus(source, observation)?.let { return it }
     val state = state.value
     val year = automaticChangeSchoolYear
@@ -36,7 +37,7 @@ fun MaterialsModel.fileStatus(kind: MaterialKind, observation: FilePipeline.Obse
 }
 
 fun SpecialSchedulesModel.fileStatus(kind: SpecialScheduleKind, observation: FilePipeline.Observation): StatusPresentation {
-    val source = Source.entries.first { it.rawValue == kind.id }
+    val source = kind.source
     liveStatus(source, observation)?.let { return it }
     val state = state.value
     return FileStatusPresentation.special(
