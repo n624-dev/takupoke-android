@@ -3,6 +3,7 @@ package jp.n624.takupoke.core.countdown
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.dateInJapan

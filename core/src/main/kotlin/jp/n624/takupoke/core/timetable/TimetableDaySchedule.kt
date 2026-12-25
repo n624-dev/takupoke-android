@@ -5,6 +5,7 @@ import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeParseError
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.iso8601
