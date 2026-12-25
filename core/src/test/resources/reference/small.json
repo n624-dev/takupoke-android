@@ -1,0 +1,157 @@
+{
+ "classes": [
+  "1_1",
+  "1_2",
+  "1_3",
+  "1_CN",
+  "1_ES",
+  "1_IT",
+  "2_CN",
+  "2_ES",
+  "2_IT",
+  "3_CN",
+  "3_ES",
+  "3_IT",
+  "4_CN",
+  "4_ES",
+  "4_IT",
+  "5_CN",
+  "5_ES",
+  "5_IT",
+  "AI_1",
+  "AI_2"
+ ],
+ "colors": [
+  {
+   "key": "default",
+   "label": "デフォルト"
+  },
+  {
+   "key": "blue",
+   "label": "青"
+  },
+  {
+   "key": "green",
+   "label": "緑"
+  },
+  {
+   "key": "yellow",
+   "label": "黄色"
+  },
+  {
+   "key": "orange",
+   "label": "オレンジ"
+  },
+  {
+   "key": "red",
+   "label": "赤"
+  },
+  {
+   "key": "pink",
+   "label": "ピンク"
+  },
+  {
+   "key": "purple",
+   "label": "紫"
+  }
+ ],
+ "iosCommit": "65c8bbc08f7a03c95162122de06af0ce3d55008c",
+ "schemaVersion": 1,
+ "search": [
+  {
+   "normalize": "かくう",
+   "query": "かくう",
+   "romaji": "kakuu",
+   "score": 999,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "kakuu",
+   "query": "kakuu",
+   "romaji": "kakuu",
+   "score": 998,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "kakuu",
+   "query": "ＫＡＫＵＵ",
+   "romaji": "kakuu",
+   "score": 998,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "架空",
+   "query": "架空",
+   "romaji": "架空",
+   "score": 1000,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "unknown",
+   "query": "unknown",
+   "romaji": "unknown",
+   "score": -1,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "",
+   "query": "",
+   "romaji": "",
+   "score": -1,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "がっこう",
+   "query": "がっこう",
+   "romaji": "gakkou",
+   "score": 996,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "gakko",
+   "query": "gakko",
+   "romaji": "gakko",
+   "score": 994,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  },
+  {
+   "normalize": "しゃしん",
+   "query": "しゃしん",
+   "romaji": "shasin",
+   "score": 993,
+   "terms": "架空|かくう|がっこう|しゃしん"
+  }
+ ],
+ "text": [
+  {
+   "compact": "架空ｶﾅ･科目\nA",
+   "continuous": "架空カナ・科目A",
+   "kana": "架空カナ・科目\nA",
+   "source": "架空ｶﾅ・科目\nA"
+  },
+  {
+   "compact": "（架空教員A）",
+   "continuous": "（架空教員A）",
+   "kana": "（架空教員A）",
+   "source": "（架空教員A）"
+  },
+  {
+   "compact": "架空ｶﾞﾊﾟA",
+   "continuous": "架空ガパA",
+   "kana": "架空ガパA",
+   "source": "架空ガパA"
+  },
+  {
+   "compact": "留 架空科目A",
+   "continuous": "留 架空科目A",
+   "kana": "留 架空科目A",
+   "source": "留 架空科目A"
+  },
+  {
+   "compact": "架空科目A（内訳）",
+   "continuous": "架空科目A（内訳）",
+   "kana": "架空科目A（内訳）",
+   "source": "架空科目A（内訳）"
+  }
+ ]
+}
