@@ -34,3 +34,5 @@ internal fun sha256(text: String): String =
 
 /** Each part carries its length, so separators inside a part cannot collide. */
 internal fun lengthFramed(parts: List<String>): String = parts.joinToString("") { "${it.utf8Size}:$it" }
+
+internal fun List<String>.canonical(): List<String> = map { it.canonical() }

@@ -103,16 +103,17 @@ data class ChangeEditTable(
         val current = originalHeaders ?: headers
         val oldSources = saved.headerSources.orEmpty()
         val newSources = headerSources.orEmpty()
-        if (previous == current && saved.headers == headers && oldSources == newSources) return headers.indices.associateWith { it }
+        if (previous.canonical() == current.canonical() && saved.headers.canonical() == headers.canonical() && oldSources == newSources)
+            return headers.indices.associateWith { it }
         val oldWidth = saved.physicalWidth ?: return null
         val newWidth = physicalWidth ?: return null
         val extends = oldWidth < newWidth && saved.headers.size >= oldWidth && headers.size >= newWidth &&
-            current.take(previous.size) == previous && oldSources == newSources.filterKeys { it < oldWidth } &&
-            saved.headers.take(oldWidth) == headers.take(oldWidth)
+            current.take(previous.size).canonical() == previous.canonical() && oldSources == newSources.filterKeys { it < oldWidth } &&
+            saved.headers.take(oldWidth).canonical() == headers.take(oldWidth).canonical()
         if (!extends) return null
         val mapping = (0 until oldWidth).associateWith { it }.toMutableMap()
         for (column in oldWidth until saved.headers.size) {
-            val candidates = (oldWidth until headers.size).filter { headers[it] == saved.headers[column] }
+            val candidates = (oldWidth until headers.size).filter { headers[it].canonical() == saved.headers[column].canonical() }
             if (candidates.size == 1) mapping[column] = candidates.single()
         }
         return mapping

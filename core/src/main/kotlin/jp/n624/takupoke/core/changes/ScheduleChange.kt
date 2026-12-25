@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.changes
 
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
+import jp.n624.takupoke.core.timetable.TimetablePeriods
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -114,7 +115,6 @@ data class ScheduleChange(
 
     companion object {
         private const val UNKNOWN_DATE = "月日を確認"
-        private const val MAXIMUM_PERIOD = 12
         private val DASHES = setOf("-", "ー", "−", "―", "‐", "－")
         private val KIND_NAMES = setOf("休講", "補講", "変更", "教室変更")
 
@@ -153,12 +153,12 @@ data class ScheduleChange(
                 if (bounds.size != 2) return null
                 val first = bounds[0] ?: return null
                 val last = bounds[1] ?: return null
-                return if (first in 1..MAXIMUM_PERIOD && last in 1..MAXIMUM_PERIOD && first < last) (first..last).toList() else null
+                return if (first in 1..TimetablePeriods.limit && last in 1..TimetablePeriods.limit && first < last) (first..last).toList() else null
             }
             val periods = value.split(",").map { part ->
                 val number = ChangeNormalizer.replace(part, "(時限|限目|限)$", "")
                 val parsed = if (ChangeNormalizer.matches(number, "^[0-9]+$")) number.asciiInt() else null
-                parsed?.takeIf { it in 1..MAXIMUM_PERIOD } ?: return null
+                parsed?.takeIf { it in 1..TimetablePeriods.limit } ?: return null
             }
             return periods.takeIf { it.distinct().size == it.size }
         }
