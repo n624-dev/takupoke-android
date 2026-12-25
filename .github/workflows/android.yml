@@ -69,8 +69,10 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
           script: |
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g
             bash scripts/set-test-clock.sh
             ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g
+            adb shell date -u +%F | grep -q 2026-10-14
       - name: Test summary
         if: always()
         run: bash scripts/test-summary.sh

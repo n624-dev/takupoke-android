@@ -44,10 +44,19 @@ class LaunchedApp(test: TestData, intent: Intent? = null) : AutoCloseable {
 /** A text or a description that contains [text]. */
 fun shows(text: String): SemanticsMatcher = hasText(text, substring = true) or hasContentDescription(text, substring = true)
 
-fun ComposeTestRule.await(matcher: SemanticsMatcher, seconds: Int = 20, unmerged: Boolean = true) =
-    waitUntil("Missing: ${matcher.description}", seconds * 1000L) {
-        onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty()
+fun ComposeTestRule.await(matcher: SemanticsMatcher, seconds: Int = 20, unmerged: Boolean = true) {
+    val end = System.nanoTime() + seconds * 1_000_000_000L
+    while (onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().isEmpty()) {
+        if (System.nanoTime() > end) throw AssertionError("Missing: ${matcher.description}. Shown: ${shownTexts()}")
+        Thread.sleep(50)
+        waitForIdle()
     }
+}
+
+/** What a failed test saw; all data in the tests is made up. */
+private fun ComposeTestRule.shownTexts(): List<String> =
+    onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        .flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
 
 fun ComposeTestRule.await(tag: String) = await(hasTestTag(tag))
 
