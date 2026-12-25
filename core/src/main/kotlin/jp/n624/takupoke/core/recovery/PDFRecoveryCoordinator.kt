@@ -47,7 +47,10 @@ class SelectedFilesRecoveryTarget(
         get() = SpecialScheduleKind.entries.firstOrNull { it.recoveryKind == this }
 
     override suspend fun recoverySource(kind: RecoveryDocumentKind): RecoverySelectedSource? =
-        kind.special?.let { specialSchedules.recoverySource(it) } ?: if (kind == RecoveryDocumentKind.timetable) materials.recoverySource() else null
+        when (val special = kind.special) {
+            null -> materials.recoverySource()
+            else -> specialSchedules.recoverySource(special)
+        }
 
     override suspend fun adoptRecovery(preview: RecoveryPreview): RecoveryAdoptionResult =
         if (preview.document.kind == RecoveryDocumentKind.timetable) materials.adoptRecovery(preview)

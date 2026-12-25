@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +76,10 @@ fun PDFRecoveryView(
         showsSource = false
         coordinator.cancel()
     }
+    // Kept here, so that looking at the original does not change the chosen class.
+    val selectedClass = remember(state.preview?.id) { mutableStateOf(state.preview?.document?.classes?.firstOrNull().orEmpty()) }
     if (showsSource && file != null) {
+        BackHandler { showsSource = false }
         SavedPDFView(file, tr("元のPDF")) { showsSource = false }
         return
     }
@@ -90,7 +94,7 @@ fun PDFRecoveryView(
         val failure = state.failure
         val ending = kind in state.endingRecovery
         if (preview != null) {
-            Preview(preview, state, enabled && !state.running, showSource = { showsSource = true }, adopt = coordinator::adopt)
+            Preview(preview, state, selectedClass, enabled && !state.running, showSource = { showsSource = true }, adopt = coordinator::adopt)
         } else if (failure != null) {
             if (failure.canRestartRecovery || file != null) Section {
                 if (failure.canRestartRecovery) {
@@ -140,6 +144,7 @@ private fun ColumnScope.Status(
 private fun Preview(
     preview: RecoveryPreview,
     state: PDFRecoveryState,
+    chosenClass: MutableState<String>,
     canAdopt: Boolean,
     showSource: () -> Unit,
     adopt: () -> Unit,
@@ -153,7 +158,7 @@ private fun Preview(
         ButtonRow(tr("元のPDFを確認"), onClick = showSource)
     }
     Section(tr("前回の結果からの変更")) { Changes(state, document.kind) }
-    var selectedClass by remember(preview.id) { mutableStateOf(document.classes.first()) }
+    var selectedClass by chosenClass
     val results = remember(preview.id) { preview.result.cells.associateBy { it.cellId } }
     Section(tr("読み取り結果")) {
         PickerRow(tr("クラス"), document.classes, selectedClass, TimetableDisplayText::className) { selectedClass = it }
