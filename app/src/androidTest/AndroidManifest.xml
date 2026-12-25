@@ -4,5 +4,9 @@
         <provider android:name="jp.n624.takupoke.android.SyntheticDocuments" android:authorities="jp.n624.takupoke.android.test.documents" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
         </provider>
+        <provider android:name="jp.n624.takupoke.android.testing.TestDocumentsControl" android:authorities="jp.n624.takupoke.android.test.files.control" android:exported="true" />
+        <provider android:name="jp.n624.takupoke.android.testing.TestDocuments" android:authorities="jp.n624.takupoke.android.test.files" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
     </application>
 </manifest>

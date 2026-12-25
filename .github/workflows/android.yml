@@ -68,7 +68,9 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
-          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g
+          script: |
+            bash scripts/set-test-clock.sh
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g
       - name: Test summary
         if: always()
         run: bash scripts/test-summary.sh
