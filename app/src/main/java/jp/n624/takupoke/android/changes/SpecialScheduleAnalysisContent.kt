@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.shell.DisclosureGroup
 import jp.n624.takupoke.android.shell.LabeledContent
-import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.status.StatusRow
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
@@ -163,26 +162,11 @@ private fun SpecialLessonRow(lesson: SpecialScheduleLesson, onClick: () -> Unit)
     }
 }
 
-/** The state of reading the positions around one lesson of the exam-return PDF. The report has no lesson text. */
-internal data class LessonPositions(
-    val busy: Boolean = false,
-    /** The last run was for this lesson. */
-    val requested: Boolean = false,
-    val report: String? = null,
-    val copied: Boolean = false,
-    val message: String? = null,
-    val failed: Boolean = false,
-)
-
 @Composable
 internal fun SpecialLessonDetail(
     lesson: SpecialScheduleLesson,
     time: String?,
     onBack: () -> Unit,
-    positions: LessonPositions? = null,
-    readPositions: () -> Unit = {},
-    copyPositions: (String) -> Unit = {},
-    cancel: () -> Unit = {},
 ) {
     DetailPage(tr("授業詳細"), onBack) {
         section {
@@ -194,19 +178,6 @@ internal fun SpecialLessonDetail(
             LabeledContent(tr("教員"), writtenOr(lesson.teacher))
             LabeledContent(tr("教室"), writtenOr(lesson.room))
             DisclosureGroup(tr("元のセルの記載")) { SelectableText(lesson.lines.joinToString("\n")) }
-        }
-        if (positions != null) {
-            section(tr("見出し混入の調査")) {
-                ActionRow(tr("位置情報を取得"), enabled = !positions.busy, onClick = readPositions)
-                if (positions.requested && positions.report != null) {
-                    ActionRow(tr("位置情報をコピー"), enabled = !positions.busy) { copyPositions(positions.report) }
-                    if (positions.copied) BodyText(tr("位置情報をコピーしました。"))
-                }
-                if (positions.busy) LoadingRow(tr("位置情報を取得中⋯"), cancel = cancel)
-                if (positions.requested && positions.message != null) {
-                    if (positions.failed) WarningRow(positions.message) else SecondaryText(positions.message)
-                }
-            }
         }
     }
 }
