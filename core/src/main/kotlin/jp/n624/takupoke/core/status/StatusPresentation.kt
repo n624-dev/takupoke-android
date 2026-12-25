@@ -3,6 +3,7 @@ package jp.n624.takupoke.core.status
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation.Evidence
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation
 import jp.n624.takupoke.core.notifications.BackgroundRefreshState
 
 enum class DataUpdateState {
@@ -13,6 +14,23 @@ enum class DataUpdateState {
             checking -> DataUpdateState.checking
             failed -> unavailable
             else -> unused
+        }
+
+        fun distributed(
+            acquired: Boolean, updateAvailable: Boolean, failed: Boolean, busy: Boolean,
+            confirmation: DistributedRevisionConfirmation?,
+        ): DataUpdateState {
+            val outcome = confirmation?.outcome
+            return when {
+                !acquired -> withoutLocalData(checking = busy, failed = failed)
+                busy -> checking
+                failed || outcome == DistributedRevisionConfirmation.Outcome.failed -> DataUpdateState.failed
+                updateAvailable -> DataUpdateState.updateAvailable
+                // A download is adopted only when it is the revision being distributed, so it is confirmed too.
+                outcome == DistributedRevisionConfirmation.Outcome.unchanged ||
+                    outcome == DistributedRevisionConfirmation.Outcome.adopted -> confirmed
+                else -> unconfirmed
+            }
         }
     }
 }
@@ -56,6 +74,27 @@ data class StatusPresentation(
                 values.any { it.tone == Tone.neutral } -> StatusPresentation(tr("各項目の状態を確認できます"), Tone.neutral)
                 else -> StatusPresentation(tr("確認した項目は正常です"), Tone.good)
             }
+        }
+
+        fun downloaded(
+            acquired: Boolean, updateAvailable: Boolean, failed: Boolean, busy: Boolean,
+            confirmation: DistributedRevisionConfirmation? = null,
+        ): StatusPresentation = when (DataUpdateState.distributed(acquired, updateAvailable, failed, busy, confirmation)) {
+            DataUpdateState.checking -> StatusPresentation(tr("確認・取得中"), Tone.checking)
+            DataUpdateState.failed, DataUpdateState.unavailable -> StatusPresentation(
+                tr("要確認"), Tone.attention,
+                if (acquired) tr("前回取得したデータは保持しています。") else tr("データを取得できていません。"),
+            )
+            DataUpdateState.unused -> StatusPresentation(tr("未取得"), Tone.neutral)
+            DataUpdateState.updateAvailable -> StatusPresentation(tr("更新あり"), Tone.attention)
+            DataUpdateState.confirmed ->
+                if (confirmation?.outcome == DistributedRevisionConfirmation.Outcome.adopted) {
+                    StatusPresentation(tr("取得済み"), Tone.good, tr("配信版を検証して保存しました。"))
+                } else {
+                    StatusPresentation(tr("更新確認済み"), Tone.good)
+                }
+            DataUpdateState.unconfirmed, DataUpdateState.updateWaiting ->
+                StatusPresentation(tr("保存済み・更新未確認"), Tone.unknown)
         }
 
         /** Home notice for distributed data with a newer version. */
