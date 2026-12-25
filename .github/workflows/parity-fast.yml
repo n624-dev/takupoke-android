@@ -4,6 +4,10 @@ on:
     branches: ['claude/ios-parity-wip', 'claude/wip-*']
 permissions:
   contents: read
+# One run at a time; a waiting run is replaced by the newest commit, which contains the earlier ones.
+concurrency:
+  group: fast-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   core:
     runs-on: ubuntu-24.04
