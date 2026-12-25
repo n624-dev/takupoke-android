@@ -14,12 +14,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import java.util.UUID
 import jp.n624.takupoke.core.l10n.tr
 
 /**
@@ -31,10 +33,12 @@ import jp.n624.takupoke.core.l10n.tr
  * The content must not capture the activity: read `LocalContext` inside it.
  */
 class Navigator {
-    internal class Entry(val key: String, val id: Long, val content: @Composable () -> Unit)
+    internal class Entry(val key: String, val id: String, val content: @Composable () -> Unit)
 
     private val entries = mutableStateListOf<Entry>()
-    private var nextID = 0L
+
+    /** Closed screens whose saved input must be forgotten. */
+    internal val closed = mutableStateListOf<String>()
 
     internal val top: Entry? get() = entries.lastOrNull()
     val canPop: Boolean get() = entries.isNotEmpty()
@@ -42,14 +46,18 @@ class Navigator {
     /** Opens a screen. [key] names it (`countdown/edit`); pushing the key on top again (double tap) does nothing. */
     fun push(key: String, content: @Composable () -> Unit) {
         if (top?.key == key) return
-        entries += Entry(key, nextID++, content)
+        // Unique across processes: restored state must never reach another screen.
+        entries += Entry(key, "$key#${UUID.randomUUID()}", content)
     }
 
     fun pop() {
-        entries.removeLastOrNull()
+        entries.removeLastOrNull()?.let { closed += it.id }
     }
 
-    fun popToRoot() = entries.clear()
+    fun popToRoot() {
+        closed += entries.map { it.id }
+        entries.clear()
+    }
 }
 
 val LocalNavigator = staticCompositionLocalOf<Navigator> { error("No navigator") }
@@ -61,7 +69,11 @@ fun NavigationHost(navigator: Navigator, root: @Composable () -> Unit) {
     val top = navigator.top
     CompositionLocalProvider(LocalNavigator provides navigator) {
         BackHandler(enabled = top != null) { navigator.pop() }
-        states.SaveableStateProvider(top?.let { "${it.key}#${it.id}" } ?: "root") { (top?.content ?: root)() }
+        states.SaveableStateProvider(top?.id ?: "root") { (top?.content ?: root)() }
+        LaunchedEffect(navigator.closed.size) {
+            navigator.closed.forEach(states::removeState)
+            navigator.closed.clear()
+        }
     }
 }
 

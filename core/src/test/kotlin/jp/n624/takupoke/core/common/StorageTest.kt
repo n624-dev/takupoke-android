@@ -59,6 +59,13 @@ class StorageTest {
             }
         }
         assertContentEquals(byteArrayOf(1), store.read("links/saved"))
+        assertFailsWith<IllegalStateException> {
+            store.transaction {
+                store.write("links/saved", byteArrayOf(3))
+                runCatching { store.transaction { throw IOException() } }
+            }
+        }
+        assertContentEquals(byteArrayOf(1), store.read("links/saved"))
         store.removeAll("links/")
         assertEquals(emptyList(), store.keys(""))
     }

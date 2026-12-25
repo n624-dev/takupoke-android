@@ -16,6 +16,9 @@ import jp.n624.takupoke.core.times.TimetableTimesModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * One owner for foreground and background work. Every area model is constructed here once; its
@@ -29,6 +32,9 @@ class ApplicationData(
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val mutableState = MutableStateFlow(ApplicationState())
+    val state: StateFlow<ApplicationState> = mutableState.asStateFlow()
 
     val mappings = MappingModel(database.school, scope, network)
     val times = TimetableTimesModel(database.school, scope, network)

@@ -12,7 +12,7 @@ interface DocumentStore {
     fun remove(key: String)
     fun keys(prefix: String): List<String>
 
-    /** All writes in [block] are kept together, or none when it throws. May be nested. */
+    /** All writes in [block] are kept together, or none when it throws. A failed inner transaction fails the outer one. */
     fun <T> transaction(block: () -> T): T
 
     fun removeAll(prefix: String) = transaction { keys(prefix).forEach(::remove) }
@@ -27,6 +27,8 @@ fun <T> DocumentStore.write(key: String, serializer: KSerializer<T>, value: T) =
 /** For tests. */
 class MemoryDocumentStore : DocumentStore {
     private var values = sortedMapOf<String, ByteArray>()
+    private var depth = 0
+    private var nestedFailure = false
 
     /** Tests can make a write fail. */
     var beforeWrite: (String) -> Unit = {}
@@ -46,11 +48,15 @@ class MemoryDocumentStore : DocumentStore {
 
     @Synchronized override fun <T> transaction(block: () -> T): T {
         val before = values.toSortedMap()
+        if (depth++ == 0) nestedFailure = false
         try {
-            return block()
+            return block().also { check(!nestedFailure) { "A nested transaction failed" } }
         } catch (error: Throwable) {
+            nestedFailure = true
             values = before
             throw error
+        } finally {
+            depth--
         }
     }
 }

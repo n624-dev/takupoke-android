@@ -30,6 +30,9 @@ class SchoolDatabase(context: Context, root: File = context.noBackupFilesDir) {
 private class SQLiteDocumentStore(private val context: Context, private val file: File) : DocumentStore {
     private var helper: SQLiteOpenHelper? = null
 
+    /** Only used by the thread that holds the transaction. */
+    private var nestedFailure = false
+
     private val database: SQLiteDatabase
         get() = synchronized(this) {
             val current = helper ?: run {
@@ -72,11 +75,18 @@ private class SQLiteDocumentStore(private val context: Context, private val file
 
     override fun <T> transaction(block: () -> T): T {
         val current = database
+        val outermost = !current.inTransaction()
         current.beginTransaction()
+        if (outermost) nestedFailure = false
         try {
             val result = block()
+            // SQLite would drop everything without an error when an inner block had failed.
+            check(!nestedFailure) { "A nested transaction failed" }
             current.setTransactionSuccessful()
             return result
+        } catch (error: Throwable) {
+            nestedFailure = true
+            throw error
         } finally {
             current.endTransaction()
         }
