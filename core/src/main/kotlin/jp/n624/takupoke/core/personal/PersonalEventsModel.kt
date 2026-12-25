@@ -90,7 +90,8 @@ data class PersonalEventsState(
  * Use it on the thread of [scope] only (the main thread in the app). [scope] must not start coroutines in place.
  */
 class PersonalEventsModel(
-    private val source: PersonalEventSource,
+    /** The settings screen needs it to show the system's permission request. */
+    val source: PersonalEventSource,
     private val defaults: PreferenceStore,
     private val scope: CoroutineScope,
     /** Builds the widgets' snapshot again. */
