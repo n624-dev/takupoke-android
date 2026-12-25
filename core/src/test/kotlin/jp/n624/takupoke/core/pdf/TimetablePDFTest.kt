@@ -53,6 +53,9 @@ private fun parse(page: PDFPageLayout, check: () -> Unit = {}) =
 
 private fun PDFAnalysis.lesson(className: String) = lessons.first { it.className == className }
 
+@Serializable
+private data class ReferencePage(val width: Double, val height: Double, val glyphs: List<PDFGlyph>, val lines: List<PDFRule>)
+
 class TimetablePDFTest {
     @Test
     fun readsPeriodsParallelLessonsAndEmptyRooms() {
@@ -69,15 +72,13 @@ class TimetablePDFTest {
 
     @Test
     fun matchesTheResultsOfTheIOSParser() {
-        @Serializable
-        data class Page(val width: Double, val height: Double, val glyphs: List<PDFGlyph>, val lines: List<PDFRule>)
         val json = Json { ignoreUnknownKeys = true }
         val source = assertNotNull(javaClass.getResource("/ios-parity-pdf.json")).readText()
         val cases = json.decodeFromString<JsonObject>(source).getValue("pdf").jsonArray.map { it as JsonObject }
         assertEquals(9, cases.size)
         for (case in cases) {
             val id = case.getValue("id").jsonPrimitive.content
-            val pages = json.decodeFromJsonElement<List<Page>>(case.getValue("pages"))
+            val pages = json.decodeFromJsonElement<List<ReferencePage>>(case.getValue("pages"))
                 .map { PDFPageLayout(it.width, it.height, it.glyphs, it.lines) }
             val expected = case.getValue("expected") as JsonObject
             fun read() = PDFSchoolParser.parse(pages, MaterialKind.timetable, "digest", "name")
