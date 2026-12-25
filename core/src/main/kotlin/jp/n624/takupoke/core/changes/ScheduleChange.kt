@@ -153,12 +153,12 @@ data class ScheduleChange(
                 if (bounds.size != 2) return null
                 val first = bounds[0] ?: return null
                 val last = bounds[1] ?: return null
-                return if (first in 1..TimetablePeriods.limit && last in 1..TimetablePeriods.limit && first < last) (first..last).toList() else null
+                return if (first in TimetablePeriods.all && last in TimetablePeriods.all && first < last) (first..last).toList() else null
             }
             val periods = value.split(",").map { part ->
                 val number = ChangeNormalizer.replace(part, "(時限|限目|限)$", "")
                 val parsed = if (ChangeNormalizer.matches(number, "^[0-9]+$")) number.asciiInt() else null
-                parsed?.takeIf { it in 1..TimetablePeriods.limit } ?: return null
+                parsed?.takeIf { it in TimetablePeriods.all } ?: return null
             }
             return periods.takeIf { it.distinct().size == it.size }
         }
