@@ -2,7 +2,11 @@ package jp.n624.takupoke.android.shell
 
 import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
+import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.mapping.AccountDataModel
+import jp.n624.takupoke.core.mapping.MappingModel
+import jp.n624.takupoke.core.times.TimetableTimesModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +23,10 @@ class ApplicationData(
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val mappings = MappingModel(database.school, scope, network)
+    val times = TimetableTimesModel(database.school, scope, network)
+    val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 }
 
 /** `LocalApplicationData.current` in a screen. */
