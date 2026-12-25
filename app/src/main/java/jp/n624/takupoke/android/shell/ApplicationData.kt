@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.events.legacySchoolEvents
+import jp.n624.takupoke.android.status.AppStatusSources
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.home.HomeScheduleClock
@@ -46,6 +47,7 @@ class ApplicationData(
     val serviceStatus = ServiceStatusModel(network, preferences, scope)
     val homeClock = HomeScheduleClock(scope)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
+    val appStatus = AppStatusSources(this)
 }
 
 /** `LocalApplicationData.current` in a screen. */
