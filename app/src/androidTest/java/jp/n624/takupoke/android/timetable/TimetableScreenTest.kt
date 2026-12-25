@@ -2,6 +2,7 @@ package jp.n624.takupoke.android.timetable
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -15,10 +16,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.android.shell.LocalNavigator
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.l10n.AppLanguage
+import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
@@ -28,6 +33,7 @@ import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
@@ -36,6 +42,10 @@ private val monday = LocalDate.of(2032, 4, 12)
 class TimetableScreenTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Before fun useJapanese() {
+        L10n.language = AppLanguage.JAPANESE
+    }
 
     private val className = TimetableSchedule.selectableClasses.first()
     private val settings = TimetableSettings(MemoryPreferences()).apply { selectedClasses.value = className }
@@ -66,7 +76,11 @@ class TimetableScreenTest {
 
     private fun show(sources: TimetableSources = this.sources, personal: PersonalEventsState = PersonalEventsState()) =
         compose.setContent {
-            TakupokeTheme { TimetableScreen(sources, settings, personal, destinations, { monday }, state) }
+            TakupokeTheme {
+                CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                    TimetableScreen(sources, settings, personal, destinations, { monday }, state)
+                }
+            }
         }
 
     private fun scrollTo(tag: String) = compose.onNodeWithTag("timetable-list").performScrollToNode(hasTestTag(tag))

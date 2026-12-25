@@ -1,5 +1,6 @@
 package jp.n624.takupoke.android.widget
 
+import android.annotation.SuppressLint
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -103,6 +104,8 @@ private val Double.dp get() = toFloat().dp
 
 private fun GlanceModifier.labeled(label: String?) = if (label.isNullOrEmpty()) this else semantics { contentDescription = label }
 
+// Glance has no LocalConfiguration, and every update composes the widget anew.
+@SuppressLint("LocalContextConfigurationRead")
 @Composable
 private fun Node(node: WidgetNode, modifier: GlanceModifier = GlanceModifier) {
     when (node) {

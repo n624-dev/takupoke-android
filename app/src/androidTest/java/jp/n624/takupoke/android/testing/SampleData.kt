@@ -158,7 +158,7 @@ object SampleData {
         page.vertical(110.0, 110.0, 545.0)
         for (index in 0..17) page.horizontal(120.0 + index * 25, 0.5, 1740.0)
         write("${days[0].monthValue}月${days[0].dayOfMonth}日の時間割は以下のとおりです。", 1300.0, 650.0)
-        write("以降の日は通常の授業日どおりの授業時間です。", 1300.0, 670.0)
+        write("${days[1].monthValue}月${days[1].dayOfMonth}日~${days[4].dayOfMonth}日は通常の授業日どおりの授業時間です。", 1300.0, 670.0)
         val times = listOf(
             "8:50~9:30", "9:40~10:20", "10:30~11:10", "11:20~12:00", "12:50~13:30", "13:40~14:20", "14:30~15:10", "15:20~16:00",
         )

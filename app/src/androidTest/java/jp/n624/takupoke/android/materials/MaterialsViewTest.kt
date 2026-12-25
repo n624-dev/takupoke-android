@@ -176,6 +176,6 @@ class MaterialsViewTest {
                 LatestFileAttemptRow(null, AcquisitionAttempt(date, failure = "架空の失敗", cancelled = false))
             }
         }
-        compose.onNodeWithText("・失敗しました", substring = true).assertExists()
+        compose.onNodeWithText("失敗しました", substring = true).assertExists()
     }
 }

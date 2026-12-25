@@ -24,6 +24,8 @@ import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.home.HomeSchedule
+import jp.n624.takupoke.core.l10n.AppLanguage
+import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -37,6 +39,7 @@ import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import jp.n624.takupoke.core.timetable.TimetablePresentation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
@@ -92,6 +95,10 @@ private fun today(
 
 class HomeTodayViewTest {
     @get:Rule val compose = createComposeRule()
+
+    @Before fun useJapanese() {
+        L10n.language = AppLanguage.JAPANESE
+    }
 
     private val calls = mutableListOf<String>()
     private val selections = mutableListOf<HomeSchedule.Selection>()
