@@ -1,0 +1,211 @@
+package jp.n624.takupoke.core.countdown
+
+import java.time.Instant
+import jp.n624.takupoke.core.common.DocumentStore
+import jp.n624.takupoke.core.common.InstantSerializer
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.notifications.NotificationCategory
+import jp.n624.takupoke.core.notifications.NotificationContent
+import jp.n624.takupoke.core.notifications.NotificationDelivery
+import kotlinx.serialization.Serializable
+
+/** A reminder kept until its time. The same list is used by the app and by the alarm receiver. */
+@Serializable
+data class CountdownReservation(
+    val identifier: String,
+    val target: CountdownNoticeTarget,
+    val title: String,
+    @Serializable(with = InstantSerializer::class) val fireAt: Instant,
+    val classScope: String? = null,
+    @Serializable(with = InstantSerializer::class) val expiresAt: Instant? = null,
+) {
+    constructor(notice: CountdownNotice) : this(
+        notice.identifier, notice.target, notice.title, notice.fireAt, notice.classScope, notice.expiresAt,
+    )
+
+    /** Tells a shown notification of the same identifier apart from one for an earlier date, title or target. */
+    val revision: String get() = listOf(target.key, fireAt.epochSecond, classScope ?: title).joinToString("\n")
+
+    val isPrivate: Boolean get() = identifier.startsWith(CountdownNotice.privatePrefix)
+}
+
+/** What the reminders should be after an update of the countdown. */
+data class CountdownNoticePlan(
+    val desired: List<CountdownNotice>,
+    val cards: Map<CountdownNoticeTarget, CountdownCard>,
+    val loadingClassScope: String? = null,
+    val activeReminderKeys: Set<String> = emptySet(),
+)
+
+/** Wakes the app once at the given time, or never again when it is null. */
+fun interface CountdownAlarm {
+    fun set(at: Instant?)
+}
+
+/**
+ * Keeps the reserved reminders in [documents] and one alarm for the earliest of them. Android forgets alarms on
+ * a restart or an update, and reports none back, so the saved list is what counts.
+ */
+class CountdownReminders(
+    private val documents: DocumentStore,
+    private val delivery: NotificationDelivery,
+    private val alarm: CountdownAlarm,
+    /** Identifiers of all shown notifications of the app. */
+    private val shown: () -> Set<String>,
+    private val now: () -> Instant = Instant::now,
+) {
+    @Serializable
+    private data class Saved(val reservations: List<CountdownReservation>)
+
+    /** Null when the list cannot be read. */
+    private fun saved(): List<CountdownReservation>? = try {
+        val bytes = documents.read(RESERVATIONS)
+        if (bytes == null) emptyList()
+        else storageJson.decodeFromString(Saved.serializer(), bytes.decodeToString()).reservations
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun ordered(reservations: List<CountdownReservation>): List<CountdownReservation> =
+        reservations.sortedWith(compareBy({ it.fireAt }, { it.identifier }))
+
+    private fun save(reservations: List<CountdownReservation>) {
+        val value = Saved(ordered(reservations))
+        documents.write(RESERVATIONS, storageJson.encodeToString(Saved.serializer(), value).encodeToByteArray())
+        alarm.set(value.reservations.firstOrNull()?.fireAt)
+    }
+
+    private val allowed: Boolean get() = delivery.allowed(NotificationCategory.countdown)
+
+    /** Matches the reservations and the shown reminders with [plan], and returns the text for each enabled target. */
+    fun reconcile(plan: CountdownNoticePlan): Map<CountdownNoticeTarget, String> = synchronized(lock) {
+        val time = now()
+        val allowed = allowed
+        // The list is derived from the plan, so an unreadable one is replaced.
+        val saved = saved()
+        val (due, waiting) = saved.orEmpty().partition { it.fireAt <= time }
+        // The alarm may be late; a reminder that is still wanted is shown now.
+        if (allowed) deliver(due.filter { keeps(it, plan) }, time)
+        removeOutdated(plan, allowed)
+        val held = if (allowed) waiting.filter { holdsWhileLoading(it, plan) } else emptyList()
+        val desired = if (allowed) plan.desired.filter { it.canReserve(time) }.map(::CountdownReservation) else emptyList()
+        val reservations = ordered((held + desired).distinctBy { it.identifier })
+        val confirmed = try {
+            // Set the alarm in any case: the system drops it when the user force-stops the app.
+            if (reservations == saved) alarm.set(reservations.firstOrNull()?.fireAt) else save(reservations)
+            true
+        } catch (_: Exception) {
+            false
+        }
+        plan.cards.filterValues { it.preferences.notifications }.mapValues { (target, card) ->
+            if (!confirmed) tr("通知の予約状況を確認できません。")
+            else status(card, reservations.count { it.target == target }, allowed, time, plan.loadingClassScope != null)
+        }
+    }
+
+    private fun status(card: CountdownCard, count: Int, allowed: Boolean, time: Instant, loadingClass: Boolean): String = when {
+        card.availability == CountdownAvailability.loading && loadingClass -> tr("資料の読み込み後に予約を確認します。")
+        !card.availability.allowsNotification || card.publicSourceFreshUntil?.let { time >= it } == true -> tr("通知は保留中です。")
+        !allowed -> tr("端末で通知が許可されていません。")
+        count == 0 -> tr("これからの通知日時はありません。")
+        else -> tr("%lld件予約済み", count)
+    }
+
+    private fun holdsWhileLoading(reservation: CountdownReservation, plan: CountdownNoticePlan): Boolean {
+        val scope = plan.loadingClassScope ?: return false
+        return CountdownNotice.holdsWhileLoading(
+            reservation.identifier, reservation.classScope, scope, plan.activeReminderKeys, acceptsLegacy = false,
+        )
+    }
+
+    /** Whether a reminder whose time has passed still belongs to a card of the plan. */
+    private fun keeps(reservation: CountdownReservation, plan: CountdownNoticePlan): Boolean =
+        holdsWhileLoading(reservation, plan) || deliverable(plan).any {
+            it.identifier == reservation.identifier && it.revision == reservation.revision
+        }
+
+    private fun deliverable(plan: CountdownNoticePlan): List<CountdownReservation> = plan.cards.values
+        .filter { it.preferences.notifications && it.availability.allowsNotification }
+        .flatMap { card -> card.preferences.reminders.mapNotNull { CountdownNotice.notice(card, it) } }
+        .map(::CountdownReservation)
+
+    /** A reminder that was already shown stays while its card and time are unchanged. */
+    private fun removeOutdated(plan: CountdownNoticePlan, allowed: Boolean) {
+        val current = deliverable(plan).associateBy { it.identifier }
+        val outdated = shown().filter { it.startsWith(CountdownNotice.prefix) }.filter { identifier ->
+            val revisions = delivery.shownRevisions(identifier)
+            val holds = plan.loadingClassScope != null && CountdownNotice.holdsWhileLoading(
+                identifier, revisions.firstOrNull()?.substringAfterLast('\n'), plan.loadingClassScope,
+                plan.activeReminderKeys, acceptsLegacy = false,
+            )
+            !allowed || !holds && current[identifier]?.revision !in revisions
+        }
+        delivery.remove(outdated)
+    }
+
+    /** For the alarm, a restart, an app update and a changed clock: shows what is due and sets the next alarm. */
+    fun deliverDue() = synchronized(lock) {
+        // An unreadable list is rebuilt by the next update of the countdown.
+        val existing = saved() ?: return@synchronized
+        val time = now()
+        val (due, waiting) = existing.partition { it.fireAt <= time }
+        if (allowed) deliver(due, time)
+        if (due.isEmpty()) alarm.set(waiting.minOfOrNull { it.fireAt }) else save(waiting)
+    }
+
+    private fun deliver(due: List<CountdownReservation>, time: Instant) = due
+        .filter { it.expiresAt == null || time < it.expiresAt }
+        .forEach { reservation ->
+            val title = if (reservation.classScope != null) CountdownExamMode.selectedClass.label else reservation.title
+            runCatching {
+                delivery.send(
+                    NotificationContent(
+                        reservation.identifier, NotificationCategory.countdown, title, tr("カウントダウンを確認してください。"),
+                        reservation.revision,
+                        mapOf("countdownID" to reservation.target.id.toString(), "targetKey" to reservation.target.key),
+                    ),
+                )
+            }
+        }
+
+    /** Withdraws the reservations and shown reminders of registrations that were deleted or turned off. */
+    fun remove(matching: (CountdownNoticeTarget) -> Boolean): Boolean = change(removeShown = true) { matching(it.target) }
+
+    /** Withdraws the reminders that come from school documents. */
+    fun expirePrivate(removeDelivered: Boolean): Boolean {
+        val removed = change(removeShown = false) { it.isPrivate }
+        if (removeDelivered) delivery.remove(shown().filter { it.startsWith(CountdownNotice.privatePrefix) })
+        return removed
+    }
+
+    /** Cancels every reservation without the settings, for example while they cannot be read. */
+    fun removeAll(): Boolean = synchronized(lock) {
+        try {
+            save(emptyList())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun change(removeShown: Boolean, removes: (CountdownReservation) -> Boolean): Boolean = synchronized(lock) {
+        val existing = saved() ?: return@synchronized removeAll()
+        val (removed, kept) = existing.partition(removes)
+        if (removeShown) delivery.remove(removed.map { it.identifier })
+        if (removed.isEmpty()) return@synchronized true
+        try {
+            save(kept)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    companion object {
+        internal const val RESERVATIONS = "countdown/reservations"
+
+        /** The receiver can run while the app updates the same list. */
+        private val lock = Any()
+    }
+}
