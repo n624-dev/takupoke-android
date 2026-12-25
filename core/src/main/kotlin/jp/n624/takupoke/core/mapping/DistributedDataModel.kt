@@ -90,6 +90,10 @@ abstract class DistributedDataModel<Value : Any>(
     protected abstract fun storageError(): Exception
     protected abstract fun description(error: Throwable, checkingRevision: Boolean): String
 
+    /** A failure of the connection itself has its own words. */
+    protected open fun cause(error: Throwable, checkingRevision: Boolean): String =
+        (error as? BoundedHTTPResponse.Failure)?.errorDescription ?: description(error, checkingRevision)
+
     private class Snapshot<Value>(val value: Value?, val confirmation: DistributedRevisionConfirmation?, val invalid: Boolean)
 
     private val mutableState = MutableStateFlow(DistributedDataState<Value>())
@@ -262,8 +266,7 @@ abstract class DistributedDataModel<Value : Any>(
 
     private fun report(error: Throwable, checkingRevision: Boolean) {
         if (error is CancellationException) return
-        val cause = (error as? BoundedHTTPResponse.Failure)?.errorDescription ?: description(error, checkingRevision)
-        val text = failureMessage(cause)
+        val text = failureMessage(cause(error, checkingRevision))
         val message = storedReadWarning?.let { tr("%1$@\n%2$@", it, text) } ?: text
         mutableState.update { it.copy(failed = true, message = message) }
     }

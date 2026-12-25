@@ -42,11 +42,11 @@ class MappingModel(
     override fun storageError() = MappingError.Storage()
 
     override fun description(error: Throwable, checkingRevision: Boolean): String =
-        if (checkingRevision) {
-            tr("名称データの更新を確認できませんでした。")
-        } else {
-            (error as? MappingError ?: MappingError.Unavailable()).message
-        }
+        (error as? MappingError ?: MappingError.Unavailable()).message
+
+    /** A failed check always has the same text. */
+    override fun cause(error: Throwable, checkingRevision: Boolean): String =
+        if (checkingRevision) tr("名称データの更新を確認できませんでした。") else super.cause(error, checkingRevision)
 
     override fun failureMessage(text: String): String =
         if (current == null) text else tr("%@保存済みの対応表を使用します。", text)
