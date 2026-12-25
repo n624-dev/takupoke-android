@@ -60,7 +60,7 @@ class SchoolEventsModelTest {
 
     private class ProjectionNetwork : HttpNetwork {
         var mode = "cached"
-        val responses = mutableMapOf(2032 to mutableListOf<Int>(), 2033 to mutableListOf())
+        val responses: MutableMap<Int, List<Int>> = mutableMapOf(2032 to emptyList(), 2033 to emptyList())
 
         fun payload(year: Int, updated: Boolean = false) = SchoolEventsPayload(
             "v1", year, (if (updated) "b" else "a").repeat(64), null,
@@ -89,7 +89,7 @@ class SchoolEventsModelTest {
                 mode == "updated" -> HttpResponse(200, mapOf("ETag" to "\"next-2032\""), body)
                 else -> HttpResponse(503)
             }
-            responses.getValue(year) += response.statusCode
+            responses[year] = responses.getValue(year) + response.statusCode
             return response
         }
 
