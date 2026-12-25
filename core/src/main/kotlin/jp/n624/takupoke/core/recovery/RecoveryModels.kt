@@ -41,6 +41,9 @@ data class RecoveryBox(val x: Double, val y: Double, val width: Double, val heig
 
     fun contains(other: RecoveryBox): Boolean = valid && other.valid && other.x >= x && other.y >= y &&
         other.right <= right && other.bottom <= bottom
+
+    fun overlapsRows(other: RecoveryBox): Boolean = minOf(bottom, other.bottom) > maxOf(y, other.y)
+    fun overlapsColumns(other: RecoveryBox): Boolean = minOf(right, other.right) > maxOf(x, other.x)
 }
 
 @Serializable
@@ -303,8 +306,9 @@ internal object RecoveryInstantSerializer : KSerializer<Instant> {
     override fun deserialize(decoder: Decoder): Instant = Instant.parse(decoder.decodeString())
 }
 
-/** One user-visible character, which may take two UTF-16 units. */
-internal fun singleCharacter(text: String): Boolean = text.isNotEmpty() && text.codePointCount(0, text.length) == 1
+/** One user-visible character, which may take several UTF-16 units. */
+internal fun singleCharacter(text: String): Boolean =
+    text.length == 1 || text.length in 2..64 && RecoveryText.characters(text).size == 1
 
 internal fun boundingBox(boxes: List<RecoveryBox>): RecoveryBox {
     val x = boxes.minOf { it.x }
