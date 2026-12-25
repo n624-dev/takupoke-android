@@ -37,6 +37,7 @@ dependencies {
     implementation("androidx.window:window:1.4.0")
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("androidx.datastore:datastore:1.1.7")
+    implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Avoid the PDF port's old transitive cryptography versions.
