@@ -119,8 +119,12 @@ internal object RecoveryFixtures {
 
     fun read(item: JsonObject): Pair<RecoveryDocument, RecoveryResult> {
         val kind = RecoveryDocumentKind.entries.first { it.name == item.getValue("kind").jsonPrimitive.content }
-        return RecoveryEngine.recover((item.getValue("pages") as JsonArray).map { page(it.jsonObject) }, kind, digest)
+        return RecoveryEngine.recover(pages(item), kind, digest)
     }
+
+    fun pages(id: String) = pages(cases.getValue(id))
+
+    private fun pages(item: JsonObject) = (item.getValue("pages") as JsonArray).map { page(it.jsonObject) }
 
     fun preview(document: RecoveryDocument, result: RecoveryResult, period: SchoolDataPeriod) = RecoveryPreview(
         document, result, RecoverySelectedSource(document.kind, java.io.File("none"), digest, "架空.pdf", "saved", period),

@@ -1,1 +1,6 @@
-{}
+{
+  "授業欄の見出しと行の位置だけでは、科目・教員・教室を確定できませんでした。元のPDFを確認してください。": "The labels and row positions in a class cell were not enough to tell the subject, teacher and room apart. Check the original PDF.",
+  "PDFの復旧を使用する": "Use PDF Recovery",
+  "設定の「PDFの復旧を使用する」をオンにすると、このPDFを別の方法で読み直せます。": "Turn on “Use PDF Recovery” in Settings to read this PDF again in another way.",
+  "通常の解析で読み取れない時間割を、手動で開始して別の方法で読み直します。結果は、内容を確認して採用するまで反映されません。": "Reads a timetable that the normal analysis cannot read in another way, when you start it. The result is not used until you check and accept it."
+}
