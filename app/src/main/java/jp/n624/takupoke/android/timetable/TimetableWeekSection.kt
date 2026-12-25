@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -58,12 +59,13 @@ import jp.n624.takupoke.core.l10n.tr
 @Composable
 private fun FirstFitting(modifier: Modifier, candidates: List<@Composable () -> Unit>) {
     SubcomposeLayout(modifier) { constraints ->
-        var chosen = subcompose(0, candidates[0])
-        for (index in 1..candidates.lastIndex) {
-            if (chosen.maxOf { it.maxIntrinsicWidth(constraints.maxHeight) } <= constraints.maxWidth) break
-            chosen = subcompose(index, candidates[index])
+        // Trials stay composed, so their buttons must not appear beside the ones shown.
+        val fitting = candidates.dropLast(1).indices.firstOrNull { index ->
+            val trial = subcompose("trial $index") { Box(Modifier.clearAndSetSemantics { }) { candidates[index]() } }
+            trial.maxOf { it.maxIntrinsicWidth(constraints.maxHeight) } <= constraints.maxWidth
         }
-        val placeables = chosen.map { it.measure(constraints.copy(minHeight = 0)) }
+        val placeables = subcompose("shown", candidates[fitting ?: candidates.lastIndex])
+            .map { it.measure(constraints.copy(minHeight = 0)) }
         layout(constraints.maxWidth, placeables.maxOf { it.height }) {
             placeables.forEach { it.placeRelative((constraints.maxWidth - it.width) / 2, 0) }
         }

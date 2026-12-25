@@ -18,7 +18,8 @@ import java.time.Instant
 import java.time.LocalDate
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.Navigator
-import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.android.testing.AppContent
+import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.MemoryPreferences
@@ -31,6 +32,7 @@ import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.personal.PersonalEventsState
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableSchedule
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -46,6 +48,10 @@ class TimetableScreenTest {
     @Before fun useJapanese() {
         L10n.language = AppLanguage.JAPANESE
     }
+
+    private val app = TestData()
+
+    @After fun closeData() = app.close()
 
     private val className = TimetableSchedule.selectableClasses.first()
     private val settings = TimetableSettings(MemoryPreferences()).apply { selectedClasses.value = className }
@@ -76,7 +82,7 @@ class TimetableScreenTest {
 
     private fun show(sources: TimetableSources = this.sources, personal: PersonalEventsState = PersonalEventsState()) =
         compose.setContent {
-            TakupokeTheme {
+            AppContent(app.data) {
                 CompositionLocalProvider(LocalNavigator provides Navigator()) {
                     TimetableScreen(sources, settings, personal, destinations, { monday }, state)
                 }
