@@ -12,6 +12,7 @@ import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -41,7 +42,8 @@ class CalendarPersonalEventSource(
     private val defaults: PreferenceStore,
 ) : PersonalEventSource {
     private var permissionLauncher: (() -> Unit)? = null
-    private var permissionRequest: CompletableDeferred<Unit>? = null
+    /** Completed with whether the system answered. */
+    private var permissionRequest: CompletableDeferred<Boolean>? = null
     private var observer: ContentObserver? = null
 
     override suspend fun access(): PersonalEventsAccess = when {
@@ -57,12 +59,11 @@ class CalendarPersonalEventSource(
     override suspend fun requestAccess(): PersonalEventsAccess = withContext(Dispatchers.Main.immediate) {
         val launch = permissionLauncher
         if (!isGranted() && launch != null) {
-            val request = permissionRequest ?: CompletableDeferred<Unit>().also {
+            val request = permissionRequest ?: CompletableDeferred<Boolean>().also {
                 permissionRequest = it
                 launch()
             }
-            request.await()
-            defaults.boolean(askedKey).value = true
+            if (request.await()) defaults.boolean(askedKey).value = true
         }
         access()
     }
@@ -75,8 +76,8 @@ class CalendarPersonalEventSource(
         if (permissionLauncher === launch) permissionLauncher = null
     }
 
-    internal fun finishPermissionRequest() {
-        permissionRequest?.complete(Unit)
+    internal fun finishPermissionRequest(answered: Boolean) {
+        permissionRequest?.complete(answered)
         permissionRequest = null
     }
 
@@ -217,12 +218,17 @@ class CalendarPersonalEventSource(
 @Composable
 internal fun CalendarPermissionHost(source: CalendarPersonalEventSource) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        source.finishPermissionRequest()
+        source.finishPermissionRequest(answered = true)
     }
+    val activity = LocalActivity.current
     DisposableEffect(source, launcher) {
         val launch = { launcher.launch(Manifest.permission.READ_CALENDAR) }
         source.attach(launch)
-        onDispose { source.detach(launch) }
+        onDispose {
+            source.detach(launch)
+            // Only a rotated screen still receives the answer; otherwise the next request must be able to ask again.
+            if (activity?.isChangingConfigurations != true) source.finishPermissionRequest(answered = false)
+        }
     }
 }
 
