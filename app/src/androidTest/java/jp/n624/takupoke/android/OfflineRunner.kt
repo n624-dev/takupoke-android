@@ -17,6 +17,9 @@ class OfflineRunner : AndroidJUnitRunner() {
 
 class OfflineApplication : TakupokeApplication() {
     override fun createData() = ApplicationData(this, OfflineNetwork)
+
+    /** The scheduled check may become due during a test. With no files of its own it would give back the permissions of the test's files. */
+    override suspend fun refreshInBackground() = Unit
 }
 
 object OfflineNetwork : HttpNetwork {
