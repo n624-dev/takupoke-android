@@ -71,9 +71,11 @@ fun LinksView(model: LinksModel) {
     LaunchedEffect(request) {
         completed = model.search(request.query, request.hidden)?.let { CompletedSearch(request, it) }
     }
+    val account = LocalApplicationData.current.account
     LaunchedEffect(model) {
         model.loadIfNeeded()
-        model.refresh()
+        // A running sign-in download already checks the revision.
+        if (!account.busy.value) model.refresh()
     }
 
     ScreenScaffold(
