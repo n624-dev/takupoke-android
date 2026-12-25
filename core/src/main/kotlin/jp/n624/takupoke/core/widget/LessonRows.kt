@@ -19,6 +19,9 @@ internal class LessonRows(
     private val detailSize = 11 * scale
     private val isAccessibilitySize = measure.fontScale * scale >= 1.5
 
+    /** The least room for a name beside other text. */
+    private val leastName = cutWidth * measure.fontScale
+
     private fun detail(text: String) = measure.width(text, detailSize, WidgetTextWeight.regular)
     private fun subjectWidth(text: String, size: Double = subjectSize) = measure.width(text, size, WidgetTextWeight.medium)
 
@@ -44,17 +47,22 @@ internal class LessonRows(
 
     /** One lesson as a row of the today's and next-lesson lists. */
     fun lesson(lesson: WidgetSnapshot.Lesson, showsClass: Boolean, ended: Boolean = false, showsTeacher: Boolean = false): WidgetNode {
-        val below = width - leadingWidth(lesson.periodText, widestPeriod) - spacing
+        val beforeName = leadingWidth(lesson.periodText, widestPeriod) + spacing
+        // Where large text leaves hardly a character beside the periods, they move below too.
+        val narrow = width - beforeName < leastName
+        val below = if (narrow) width else width - beforeName
         val beside = below - leadingWidth(lesson.timeText, widestTime) - spacing
         val badge = WidgetText(NextLessonWidgetText.changed, detailSize, WidgetTextWeight.semibold, WidgetTextColor.changed, ended = ended)
-        val badgeWidth = if (lesson.changed) spacing + measure.width(badge.text, badge.size, badge.weight) else 0.0
+        val badgeSpace = spacing + measure.width(badge.text, badge.size, badge.weight)
+        val badgeBeside = lesson.changed && below - badgeSpace >= leastName
+        val badgeWidth = if (badgeBeside) badgeSpace else 0.0
         fun subject(available: Double) = lesson.subjects.firstOrNull { subjectWidth(it) + badgeWidth <= available }
         // The time moves below only when even the shortest subject would be cut.
         val short = if (isEnlarged) lesson.subject else subject(beside)
-        val timeBeside = short != null
+        val timeBeside = short != null && !narrow
         val free = if (timeBeside) beside else below
         val className = if (showsClass) lesson.className else ""
-        fun details(room: String, teacher: String = "") = joined(if (timeBeside) "" else lesson.timeText, room, teacher, className)
+        fun details(room: String, teacher: String = "") = joined(if (narrow) lesson.periodText else "", if (timeBeside) "" else lesson.timeText, room, teacher, className)
         val room = if (isEnlarged) lesson.room else lesson.rooms.firstOrNull { detail(details(it)) <= free } ?: lesson.rooms.last()
         // The teacher comes last: it never adds a line, shortens another name or keeps the text from being enlarged.
         val teacher = if (showsTeacher) lesson.cell?.teacher.orEmpty() else ""
@@ -63,15 +71,16 @@ internal class LessonRows(
         val indent = width - free
         val name = WidgetText(short ?: subject(below) ?: lesson.subjects.last(), subjectSize, WidgetTextWeight.medium, ended = ended, label = lesson.subject)
         val first = WidgetRow(listOfNotNull(
-            period(lesson, ended), if (timeBeside) time(lesson.timeText, ended) else null,
-            limited(name, free - badgeWidth), if (lesson.changed) badge else null), spacing)
+            if (narrow) null else period(lesson, ended), if (timeBeside) time(lesson.timeText, ended) else null,
+            limited(name, free - badgeWidth), if (badgeBeside) badge else null), spacing)
         val second = if (plain.isEmpty()) null else WidgetText(
             if (teacherBeside) details(room, teacher) else plain, detailSize, color = WidgetTextColor.secondary,
             maxLines = if (isAccessibilitySize && !small) 2 else 1, ended = ended, indent = indent,
             label = details(lesson.room, if (teacherBeside) teacher else ""))
         val third = if (!addsTeacherLines || teacherBeside || teacher.isEmpty()) null
         else teacherLine(teacher, free, indent, ended)
-        return WidgetColumn(listOfNotNull(first, second, third))
+        val badgeBelow = if (lesson.changed && !badgeBeside) badge.copy(indent = indent) else null
+        return WidgetColumn(listOfNotNull(first, badgeBelow, second, third))
     }
 
     /** Several teachers are cut at the end of the line instead of keeping the whole list from fitting. */
@@ -140,7 +149,7 @@ internal class LessonRows(
 
     /** A personal event between the lessons: a dot in place of the periods, then its time and name (#264). */
     fun personal(event: WidgetSnapshot.Personal, ended: Boolean): WidgetNode {
-        val dotWidth = leadingWidth("", widestPeriod)
+        val dotWidth = leadingWidth("", widestPeriod).takeIf { width - it - spacing >= leastName } ?: 8.0
         val below = width - dotWidth - spacing
         val beside = below - leadingWidth(event.timeText, widestTime) - spacing
         // As in a lesson's row, the time moves below where too little of a name would be left beside it.
@@ -165,7 +174,8 @@ internal class LessonRows(
 
     /** The only row when large text leaves no height for a whole one, with the number of the other rows at its end. */
     fun short(row: WidgetSnapshot.TodayRow, others: Int, showsTime: Boolean): WidgetNode {
-        val count = if (others > 0) moreText(others) else null
+        // On a single line the name needs the space more than the count does.
+        val count = if (others > 0) moreText(others).takeIf { showsTime || detail(it.text) + spacing * 2 <= width / 2 } else null
         val countWidth = if (count == null || showsTime) 0.0 else spacing * 2 + detail(count.text)
         val names: List<WidgetNode>
         val timeText: String
@@ -193,7 +203,7 @@ internal class LessonRows(
                 names = listOf(WidgetDot(event.color, 8.0, 8.0, row.ended), limited(title, width - 8 - spacing - countWidth))
             }
         }
-        val spoken = (label + count?.text.orEmpty()).filter { it.isNotEmpty() }.joinToString(" ")
+        val spoken = (label + if (others > 0) moreText(others).text else "").filter { it.isNotEmpty() }.joinToString(" ")
         val end = listOfNotNull(count)
         if (!showsTime) return WidgetRow(names + end, spacing, label = spoken)
         val time = WidgetText(timeText, detailSize, color = WidgetTextColor.secondary, ended = row.ended)
