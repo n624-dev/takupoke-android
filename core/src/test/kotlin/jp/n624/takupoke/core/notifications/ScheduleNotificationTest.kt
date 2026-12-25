@@ -1,0 +1,696 @@
+package jp.n624.takupoke.core.notifications
+
+import java.time.Instant
+import java.time.LocalDate
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
+import jp.n624.takupoke.core.changes.ChangeNormalizer
+import jp.n624.takupoke.core.changes.PendingChangeCoverage
+import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.common.MemoryDocumentStore
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.mapping.MappingRule
+import jp.n624.takupoke.core.mapping.MappingRules
+import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.MaterialRecord
+import jp.n624.takupoke.core.materials.MaterialSource
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Availability
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Change
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.ChangeScope
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.ChangeTarget
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.ChangeVisibility
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Companion.notice
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Pending
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.PreparedChanges
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Readiness
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.VisibilityEvidence
+import jp.n624.takupoke.core.special.SpecialScheduleKind
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ScheduleNotificationTest {
+    private val header = listOf("学 年", "学科・クラス", "月日", "時限", "変更後")
+    private val today = LocalDate.parse("2032-10-15")
+    private val classes = setOf("3_XY")
+    private val changesOnly = Availability(Readiness.available)
+
+    private fun change(fingerprint: String, date: String = "2032-10-15", className: String = "3_XY", period: String = "1") =
+        Change(date, className, period, fingerprint)
+
+    private fun rowsByChange(rows: List<ScheduleChange>): Map<Change, ScheduleChange> {
+        val result = rows.associateBy { Change.from(it) }
+        assertEquals(rows.size, result.size)
+        return result
+    }
+
+    private fun parsed(vararg rows: List<String>): Set<Change> =
+        ChangeNormalizer.parse(listOf(header) + rows, defaultYear = 2026).mapTo(mutableSetOf()) { Change.from(it) }
+
+    private fun ScheduleNotificationSnapshot.restored(): ScheduleNotificationSnapshot =
+        storageJson.decodeFromString(storageJson.encodeToString(ScheduleNotificationSnapshot.serializer(), this))
+
+    private fun ScheduleNotificationSnapshot.changeNotice() = pending["changes"]
+    private fun ScheduleNotificationSnapshot.targets() = pending["changes"]?.changeTargets
+    private fun ScheduleNotificationSnapshot.sent() = withoutPending("changes")
+
+    /** Resolves the rows as a partial edition and compares them. */
+    private fun ScheduleNotificationSnapshot.resolving(
+        rows: List<List<String>>, day: LocalDate, classes: Set<String>, document: String? = null,
+    ): ScheduleNotificationSnapshot {
+        val result = ChangeNormalizer.resolve(listOf(header) + rows, defaultYear = 2026)
+        val changes = rowsByChange(result.records)
+        return reconciling(
+            changes.keys, emptyMap(), changesOnly, day, classes, changesEnabled = true, specialsEnabled = false,
+            changeDocument = document, scope = ChangeScope(ChangeVisibility(changes, null), international = false),
+            unresolved = result.unresolved.takeIf { it.isNotEmpty() }?.let { PendingChangeCoverage(it) },
+        )
+    }
+
+    @Test fun spanningWithdrawalIsIssuedOnlyForConfirmedPeriods() {
+        val day = LocalDate.parse("2026-06-04")
+        val spanning = listOf("6", "IT", "2026-06-04", "1,3", "架空科目A")
+        val uncertain = listOf("6", "全", "2026-06-04", "1", "架空科目A")
+        val confirmed = listOf("6", "IT", "2026-06-04", "1", "架空科目A")
+        val unrelated = listOf("5", "IT", "2026-06-04", "2", "架空科目B")
+        fun reconcile(previous: ScheduleNotificationSnapshot, vararg rows: List<String>) =
+            previous.resolving(rows.toList() + listOf(unrelated), day, setOf("6_IT"))
+
+        val partial = reconcile(reconcile(ScheduleNotificationSnapshot(), spanning), uncertain)
+        val withdrawal = assertNotNull(partial.targets()?.firstOrNull())
+        assertEquals("3", withdrawal.period)
+        assertEquals(emptyList(), withdrawal.expectedFingerprints)
+        assertEquals(1, partial.changeNotice()?.count)
+        assertEquals(listOf("1"), partial.changes?.filter { it.className == "6_IT" }?.map { it.period })
+        val restarted = partial.sent().restored()
+        assertNull(reconcile(restarted, uncertain).changeNotice())
+        assertNull(reconcile(restarted, confirmed).changeNotice())
+        assertEquals(listOf("1"), reconcile(restarted).targets()?.map { it.period })
+        assertEquals(listOf("1,3"), reconcile(restarted, spanning).targets()?.map { it.period })
+
+        val priorEdit = listOf("6", "IT", "2026-06-04", "1,3", "架空科目C")
+        val queued = reconcile(reconcile(ScheduleNotificationSnapshot(), priorEdit), spanning)
+        val oldDelivery = assertNotNull(queued.changeNotice()).fingerprint
+        val held = reconcile(queued, uncertain)
+        assertEquals(listOf("1"), held.heldChangeTargets?.map { it.period })
+        val resumed = reconcile(held.sent(), confirmed)
+        assertNull(resumed.heldChangeTargets)
+        assertEquals(listOf("1"), resumed.targets()?.map { it.period })
+        assertEquals(oldDelivery, resumed.changeNotice()?.fingerprint)
+
+        val matchingSeparateRow = reconcile(ScheduleNotificationSnapshot(), spanning, confirmed)
+        val withSeparateRow = reconcile(matchingSeparateRow, uncertain, confirmed).sent()
+        assertEquals(listOf("1"), reconcile(withSeparateRow, confirmed).targets()?.map { it.period })
+    }
+
+    @Test fun partialComparisonDefersUnconfirmedNoticeAndContinuesOtherUpdates() {
+        val day = LocalDate.parse("2026-06-04")
+        val first = listOf("6", "IT", "2026-06-04", "1", "架空科目A")
+        val affected = listOf("6", "IT", "2026-06-04", "1", "架空科目B")
+        val known = listOf("3", "IT", "2026-06-04", "2", "架空科目C")
+        val pending = listOf("5〜6", "全", "2026-06-04", "1", "架空科目D")
+        fun reconcile(previous: ScheduleNotificationSnapshot, document: String, vararg rows: List<String>) =
+            previous.resolving(rows.toList(), day, setOf("3_IT", "6_IT", "5_IT"), document)
+
+        val waiting = reconcile(reconcile(ScheduleNotificationSnapshot(), "fictional-1", first), "fictional-2", affected)
+        val affectedFingerprint = assertNotNull(waiting.changeNotice()).fingerprint
+        val partial = reconcile(waiting, "fictional-3", pending, known)
+        assertEquals(listOf("3_IT", "5_IT"), partial.targets()?.map { it.className })
+        assertEquals(listOf("6_IT"), partial.heldChangeTargets?.map { it.className })
+        assertTrue(partial.changes.orEmpty().any { it.className == "6_IT" })
+        val stillPartial = reconcile(partial.restored().sent(), "fictional-3", pending, known)
+        assertNull(stillPartial.changeNotice())
+        assertEquals(listOf("6_IT"), stillPartial.heldChangeTargets?.map { it.className })
+
+        val fiveTargets = listOf("5", "全", "2026-06-04", "1", "架空科目D")
+        val resolved = reconcile(stillPartial, "fictional-4", fiveTargets, affected, known)
+        assertNull(resolved.heldChangeTargets)
+        assertEquals(affectedFingerprint, resolved.changeNotice()?.fingerprint)
+        assertNull(reconcile(resolved.sent(), "fictional-4", fiveTargets, affected, known).changeNotice())
+        val withdrawal = reconcile(resolved.sent(), "fictional-5", fiveTargets, known).targets()?.first()
+        assertEquals("6_IT", withdrawal?.className)
+        assertEquals(emptyList(), withdrawal?.expectedFingerprints)
+
+        val manualBase = reconcile(ScheduleNotificationSnapshot(), "fictional-original", pending, known)
+        val manuallyResolved = manualBase.reconciling(
+            parsed(fiveTargets, affected, known), emptyMap(), changesOnly, day, setOf("6_IT"),
+            changesEnabled = true, specialsEnabled = false, changeDocument = "fictional-original", personalEdit = true,
+        )
+        assertNull(manuallyResolved.changeNotice())
+        assertTrue(manuallyResolved.changes.orEmpty().any { it.className == "6_IT" })
+    }
+
+    @Test fun heldNoticeResumesEvenWithAnotherConfirmedChangeInTheSameSlot() {
+        val day = LocalDate.parse("2026-06-04")
+        fun row(subject: String, className: String = "IT") = listOf("6", className, "2026-06-04", "1", subject)
+        val held = row("架空科目B")
+        val new = row("架空科目C")
+        fun reconcile(previous: ScheduleNotificationSnapshot, vararg rows: List<String>) =
+            previous.resolving(rows.toList(), day, setOf("6_IT"))
+
+        val waiting = reconcile(reconcile(ScheduleNotificationSnapshot(), row("架空科目A")), held)
+        val expectedID = assertNotNull(waiting.changeNotice()).fingerprint
+        val partial = reconcile(waiting, row("架空科目D", "全"), new)
+        assertEquals(1, partial.heldChangeTargets?.size)
+        assertEquals(1, partial.changeNotice()?.count)
+        val separateID = assertNotNull(partial.changeNotice()).fingerprint
+
+        // Either earlier notification may already have been shown without an acknowledgement in the app.
+        val both = reconcile(partial, held, new)
+        assertNull(both.heldChangeTargets)
+        val outgoing = assertNotNull(both.targets())
+        assertEquals(listOf(2, 2), outgoing.map { it.expectedFingerprints.size })
+        assertEquals(expectedID, notice(both.undeliveredTargets(outgoing, setOf(separateID))).fingerprint)
+        assertEquals(separateID, notice(both.undeliveredTargets(outgoing, setOf(expectedID))).fingerprint)
+        assertTrue(both.undeliveredTargets(outgoing, setOf(expectedID, separateID)).isEmpty())
+        assertEquals(both.changeNotice()?.fingerprint, reconcile(both.restored(), held, new).changeNotice()?.fingerprint)
+
+        val accepted = partial.acknowledgingHeldChanges(setOf(expectedID))
+        assertNull(accepted.heldChangeTargets)
+        assertEquals(separateID, reconcile(accepted, held, new).changeNotice()?.fingerprint)
+
+        val resolved = reconcile(partial.sent(), held, new)
+        assertNull(resolved.heldChangeTargets)
+        assertEquals(expectedID, resolved.changeNotice()?.fingerprint)
+        assertEquals(2, resolved.targets()?.first()?.expectedFingerprints?.size)
+    }
+
+    @Test fun removingExamResetsOnlyItsComparisonAndFirstReselectionIsQuiet() {
+        val snapshot = ScheduleNotificationSnapshot(
+            specialDigests = mapOf("exam" to "exam-old", "examReturn" to "return-old"),
+            pending = mapOf("exam" to Pending("exam-old", 1), "examReturn" to Pending("return-old", 1)),
+        ).removingSpecialSchedule(SpecialScheduleKind.exam)
+        val result = snapshot.reconciling(
+            null, mapOf("exam" to "exam-new", "examReturn" to "return-old"),
+            Availability(Readiness.unavailable, mapOf("exam" to Readiness.available, "examReturn" to Readiness.available)),
+            today, emptySet(), changesEnabled = true, specialsEnabled = true,
+        )
+        assertNull(result.pending["exam"])
+        assertEquals("exam-new", result.specialDigests["exam"])
+        assertEquals(Pending("return-old", 1), result.pending["examReturn"])
+        assertEquals("return-old", result.specialDigests["examReturn"])
+    }
+
+    @Test fun expandedRowsStayDistinctAndAParserUpgradeOnlyRebasesTheSameDocument() {
+        val row = listOf("1", "1・IT", "2026/10/16", "1", "架空科目A")
+        val unrelated = listOf("3", "ES", "2026/10/16", "2", "架空科目B")
+        val day = LocalDate.parse("2026-10-16")
+        fun reconcile(previous: ScheduleNotificationSnapshot, records: Set<Change>, document: String) = previous.reconciling(
+            records, emptyMap(), changesOnly, day, setOf("1_1", "1_IT"),
+            changesEnabled = true, specialsEnabled = false, changeDocument = document,
+        )
+        val records = parsed(row, row)
+        val baseline = reconcile(ScheduleNotificationSnapshot(), emptySet(), "old")
+        val updated = reconcile(baseline, records, "new")
+        assertEquals(2, updated.changeNotice()?.count)
+        assertEquals(listOf("1_1", "1_IT"), updated.targets()?.map { it.className })
+        assertNull(reconcile(updated.sent(), parsed(unrelated, row, row), "rows-moved").changeNotice())
+        assertEquals(2, reconcile(updated.sent(), emptySet(), "withdrawn").changeNotice()?.count)
+        val legacy = baseline.copy(changeParserVersion = null)
+        assertNull(reconcile(legacy, records, "old").changeNotice())
+        assertEquals(2, reconcile(legacy, records, "changed").changeNotice()?.count)
+    }
+
+    @Test fun addingOrRemovingAnIdenticalExplicitRowAlongsideAllIsARealChange() {
+        val all = listOf("2", "全", "2026/10/16", "1", "架空科目A")
+        val one = listOf("2", "CN", "2026/10/16", "1", "架空科目A")
+        val day = LocalDate.parse("2026-10-16")
+        val first = parsed(all)
+        val both = parsed(all, one)
+        assertEquals(4, both.size)
+        assertEquals(both, parsed(one, all))
+        assertEquals(1, ScheduleNotificationSnapshot(changes = first).changeCount(both, day, setOf("2_CN")))
+        assertEquals(1, ScheduleNotificationSnapshot(changes = both).changeCount(first, day, setOf("2_CN")))
+    }
+
+    @Test fun overlappingAffiliationsCountNewPhysicalRowOnceInEitherOrder() {
+        val first = listOf("1", "1・CN", "2026/10/16", "1", "架空科目A")
+        val second = listOf("1", "1・IT", "2026/10/16", "1", "架空科目A")
+        val day = LocalDate.parse("2026-10-16")
+        val baseline = ScheduleNotificationSnapshot(changes = parsed(first))
+        assertEquals(1, baseline.changeCount(parsed(first, second), day, setOf("1_1", "1_IT")))
+        assertEquals(1, baseline.changeCount(parsed(second, first), day, setOf("1_1", "1_IT")))
+    }
+
+    @Test fun sharedAndIndividualChangesInOneSlotRetainCountsAndLegacyPendingEvidence() {
+        val a = listOf("2", "全", "2026/10/16", "1", "架空科目A")
+        val b = listOf("2", "全", "2026/10/16", "1", "架空科目B")
+        val c = listOf("2", "CN", "2026/10/16", "1", "架空科目C")
+        val day = LocalDate.parse("2026-10-16")
+        val selected = setOf("2_CN", "2_ES")
+        val empty = ScheduleNotificationSnapshot(changes = emptySet())
+        assertEquals(3, empty.changeCount(parsed(a, b, c), day, selected))
+        val old = parsed(listOf("2", "CN・ES", "2026/10/16", "1", "架空科目A"))
+        val targets = old.map { row ->
+            val hash = assertNotNull(row.legacyFingerprint)
+            ChangeTarget(row.date, row.className, row.period, listOf(hash), visibilityEvidence = VisibilityEvidence(listOf(hash)))
+        }
+        val snapshot = empty.copy(
+            changeDocument = "same-file", pending = mapOf("changes" to notice(targets.sortedBy { it.key })))
+        val adopted = snapshot.reconciling(
+            old, emptyMap(), changesOnly, day, selected,
+            changesEnabled = true, specialsEnabled = false, changeDocument = "same-file",
+        )
+        assertEquals(snapshot.changeNotice()?.fingerprint, adopted.changeNotice()?.fingerprint)
+        assertEquals(1, adopted.changeNotice()?.count)
+        val pending = assertNotNull(adopted.targets())
+        assertEquals(old.map { it.fingerprint }.toSet(), pending.flatMap { it.expectedFingerprints }.toSet())
+        for (target in pending) assertEquals(target.expectedFingerprints, target.visibilityEvidence?.updatedRows)
+    }
+
+    @Test fun sharedRowsInOneSlotCountOnlyVisibleAdditionsAndWithdrawals() {
+        val rows = ChangeNormalizer.parse(listOf(
+            header,
+            listOf("2", "全", "2026/10/16", "1", "架空科目A"),
+            listOf("2", "全", "2026/10/16", "1", "留架空科目B"),
+        ), defaultYear = 2026)
+        fun reconcile(old: ScheduleNotificationSnapshot, records: List<ScheduleChange>, international: Boolean): ScheduleNotificationSnapshot {
+            val values = rowsByChange(records)
+            return old.reconciling(
+                values.keys, emptyMap(), changesOnly, LocalDate.parse("2026-10-16"), setOf("2_CN", "2_IT"),
+                changesEnabled = true, specialsEnabled = false,
+                scope = ChangeScope(ChangeVisibility(values, null), international),
+            )
+        }
+        val empty = reconcile(ScheduleNotificationSnapshot(), emptyList(), international = true)
+        val added = reconcile(empty, rows, international = true)
+        assertEquals(2, added.changeNotice()?.count)
+        assertEquals(1, reconcile(empty, rows, international = false).changeNotice()?.count)
+        assertEquals(1, reconcile(added, rows, international = false).changeNotice()?.count)
+        val removed = reconcile(added, emptyList(), international = true)
+        assertEquals(2, removed.changeNotice()?.count)
+        assertEquals(1, reconcile(removed, emptyList(), international = false).changeNotice()?.count)
+    }
+
+    @Test fun unrelatedWorkbookUpdateDuringUpgradeKeepsUnchangedLegacyMembershipsQuiet() {
+        val prior = listOf("1", "1・IT", "2026/10/16", "1", "架空科目A")
+        val unrelated = listOf("3", "ES", "2026/10/17", "1", "架空科目B")
+        val overlapping = listOf("1", "1・CN", "2026/10/16", "1", "架空科目A")
+        val single = listOf("1", "CN", "2026/10/16", "1", "架空科目A")
+        fun oldRows(row: List<String>): Set<Change> = parsed(row).mapTo(mutableSetOf()) {
+            Change(it.date, it.className, it.period, assertNotNull(it.legacyFingerprint))
+        }
+        fun count(before: Set<Change>, vararg rows: List<String>, classes: Set<String> = setOf("1_1", "1_IT")): Int? =
+            ScheduleNotificationSnapshot(changeDocument = "before", changes = before).reconciling(
+                parsed(*rows), emptyMap(), changesOnly, LocalDate.parse("2026-10-16"), classes,
+                changesEnabled = true, specialsEnabled = false, changeDocument = "after",
+            ).changeNotice()?.count
+
+        assertNull(count(oldRows(prior), unrelated, prior))
+        assertEquals(1, count(oldRows(prior), prior, prior, unrelated))
+        assertNotNull(count(oldRows(prior), unrelated))
+        for (before in listOf(oldRows(prior), oldRows(overlapping))) {
+            assertEquals(1, count(before, prior, overlapping))
+            assertEquals(1, count(before, overlapping, prior))
+        }
+        val cn = setOf("1_1", "1_CN")
+        assertEquals(1, count(oldRows(prior) + parsed(single), prior, single, overlapping, classes = cn))
+        assertNull(count(oldRows(prior) + oldRows(overlapping), prior, overlapping, unrelated, classes = cn))
+    }
+
+    private fun scheduleChange(subject: String, period: String = "1", note: String = "") = ScheduleChange(
+        changeDate = "2032-10-15", className = "3_XY", period = period, beforeSubject = "", afterSubject = subject,
+        teacher = "", room = "", note = note, rawText = "", canonicalText = "",
+    )
+
+    @Test fun changesAfterTheEighthPeriodAreCountedAndTargeted() {
+        val row = scheduleChange("架空夜間科目", period = "9,10", note = "補講")
+        val late = Change.from(row)
+        assertEquals(1, ScheduleNotificationSnapshot(changes = emptySet()).changeCount(setOf(late), today, classes))
+        fun reconcile(previous: ScheduleNotificationSnapshot, rows: Map<Change, ScheduleChange>) = previous.reconciling(
+            rows.keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+            scope = ChangeScope(ChangeVisibility(rows, null), international = false),
+        )
+        val result = reconcile(reconcile(ScheduleNotificationSnapshot(), emptyMap()), mapOf(late to row))
+        assertEquals(listOf("9,10"), result.targets()?.map { it.period })
+    }
+
+    @Test fun noticesUseVisibleChangedRowsAndRecheckBeforeSending() {
+        val rule = MappingRule("留 架空略号B", "架空科目B", classes = listOf("3_XY"), internationalStudent = true)
+        val mapping = SavedMapping(
+            revision = "fictional", version = "v1", schemaVersion = 1, archiveETag = "", archiveSHA256 = "fictional-rules",
+            publishedAt = "", fetchedAt = Instant.EPOCH, rules = MappingRules(listOf(rule), emptyList(), emptyList()),
+        )
+        fun scope(rows: List<ScheduleChange>, international: Boolean, mapping: SavedMapping?) =
+            ChangeScope(ChangeVisibility(rowsByChange(rows), mapping), international)
+        fun reconcile(
+            previous: ScheduleNotificationSnapshot, rows: List<ScheduleChange>,
+            international: Boolean = false, using: SavedMapping? = mapping,
+        ) = previous.reconciling(
+            rowsByChange(rows).keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+            scope = scope(rows, international, using),
+        )
+        val ordinary = scheduleChange("架空科目A")
+        val hiddenRows = listOf(
+            scheduleChange("留架空科目C"), scheduleChange("架空科目B", period = "2"), scheduleChange("架空科目D", period = "未確定"))
+        val all = listOf(ordinary) + hiddenRows
+        val baseline = reconcile(ScheduleNotificationSnapshot(), listOf(ordinary))
+        val hidden = reconcile(baseline, all)
+        assertNull(hidden.changeNotice())
+        assertEquals(4, hidden.changes?.size)
+        assertNull(reconcile(hidden, all, international = true).changeNotice())
+        assertNull(reconcile(hidden, all, using = null).changeNotice())
+        val visible = reconcile(baseline, all, international = true)
+        val targets = assertNotNull(visible.targets())
+        assertEquals(listOf("1", "2"), targets.map { it.period })
+        assertTrue(visible.validTargets(targets, rowsByChange(all).keys, today, classes, scope(all, false, mapping)).isEmpty())
+        assertNull(reconcile(visible, all).changeNotice())
+
+        val removed = reconcile(hidden, hiddenRows)
+        assertEquals(listOf("1"), removed.targets()?.map { it.period })
+        assertEquals(removed, removed.restored())
+        assertEquals(1, reconcile(hidden, listOf(scheduleChange("架空科目E")) + hiddenRows).changeNotice()?.count)
+    }
+
+    @Test fun hiddenChangesInTheTimetableDoNotNotify() {
+        val rows = rowsByChange(listOf(scheduleChange("架空科目A")))
+        val scope = ChangeScope(ChangeVisibility(rows, null), international = false, showsChanges = false)
+        val result = ScheduleNotificationSnapshot(changes = emptySet()).reconciling(
+            rows.keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false, scope = scope)
+        assertNull(result.changeNotice())
+        assertEquals(rows.keys, result.changes)
+    }
+
+    @Test fun personalResultsInANewFileDoNotNotifyButSchoolRowsDo() {
+        val personal = scheduleChange("架空科目P")
+        val school = scheduleChange("架空科目S", period = "2")
+        val rows = rowsByChange(listOf(personal, school))
+        val evidence = ChangeManualNoticeEvidence(listOf(Change.from(personal).fingerprint), emptyList(), emptyMap(), emptyList())
+        val scope = ChangeScope(ChangeVisibility(rows, null), international = false, manualEvidence = evidence)
+        val before = ScheduleNotificationSnapshot(changeDocument = "selection/first", changes = emptySet())
+        val result = before.reconciling(
+            rows.keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+            changeDocument = "selection/second", scope = scope,
+        )
+        assertEquals(listOf("2"), result.targets()?.map { it.period })
+        assertEquals(rows.keys, result.changes)
+    }
+
+    @Test fun updateNoticeSelectsNearestCurrentDateOrMatchingRememberedDate() {
+        val next = today.plusDays(2)
+        val later = today.plusDays(4)
+        val past = today.minusDays(1)
+        val selected = setOf("2_IT", "1_ES")
+        val digest = ScheduleUpdateNotice.digest("fictional-document")
+        val update = assertNotNull(ScheduleUpdateNotice(
+            "takupoke.changes", digest, documentRevision = digest,
+            classRevision = ScheduleUpdateNotice.selectedClassesRevision(selected),
+            days = listOf(later, past, next, next).map { it.toString() } + "invalid",
+        ))
+        assertEquals(listOf(past, next, later), update.days)
+        assertEquals(ScheduleUpdateNotice.Edition.same, update.edition(digest))
+        assertEquals(ScheduleUpdateNotice.Edition.replaced, update.edition(ScheduleUpdateNotice.digest("another")))
+        assertEquals(ScheduleUpdateNotice.Edition.unavailable, update.edition(null))
+        fun date(
+            upcoming: Set<LocalDate>, edition: ScheduleUpdateNotice.Edition = ScheduleUpdateNotice.Edition.same,
+            classes: Set<String> = selected, remembered: Boolean = true, international: Boolean = false,
+            rules: String = "no-mapping",
+        ) = update.date(today, upcoming, edition, classes, remembered, international, rules)
+        assertEquals(next, date(setOf(today, later)))
+        assertEquals(later, date(setOf(past, later), ScheduleUpdateNotice.Edition.replaced))
+        assertNull(date(setOf(past), classes = setOf("3_IT")))
+        assertNull(date(setOf(past), remembered = false))
+        assertEquals(today, date(setOf(today, later), international = true))
+        assertEquals(today, date(setOf(today, later), rules = "different-rules"))
+        assertNull(ScheduleUpdateNotice("unrelated", digest))
+        for (kind in listOf(ScheduleUpdateNotice.Kind.exam, ScheduleUpdateNotice.Kind.examReturn)) {
+            val special = assertNotNull(ScheduleUpdateNotice("takupoke.${kind.rawValue}", digest))
+            assertEquals(kind, special.kind)
+            assertEquals(ScheduleUpdateNotice.Edition.same, special.edition(digest))
+            assertEquals(next, special.date(today, setOf(later, next), ScheduleUpdateNotice.Edition.same, selected, false))
+        }
+    }
+
+    private fun ScheduleNotificationSnapshot.comparing(
+        changes: Set<Change>, document: String? = null, personalEdit: Boolean = false,
+    ) = reconciling(
+        changes, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+        changeDocument = document, personalEdit = personalEdit,
+    )
+
+    @Test fun personalEditRebasesSameDocumentAndLaterSchoolUpdateNotifies() {
+        val baseline = ScheduleNotificationSnapshot(changeDocument = "selection/first", changes = setOf(change("original")))
+        val personal = baseline.comparing(setOf(change("personal")), "selection/first", personalEdit = true)
+        assertNull(personal.changeNotice())
+        assertEquals(setOf(change("personal")), personal.changes)
+        assertEquals(1, personal.comparing(setOf(change("school")), "selection/second").changeNotice()?.count)
+    }
+
+    @Test fun legacyBaselineAdoptsDocumentOnPersonalSaveAndPreservesSchoolNotices() {
+        val prior = change("pending school change", period = "2")
+        val target = ChangeTarget(prior.date, prior.className, prior.period, listOf(prior.fingerprint))
+        val old = ScheduleNotificationSnapshot(
+            changes = setOf(change("original"), prior), pending = mapOf("changes" to notice(listOf(target))))
+        assertFalse("changeDocument" in storageJson.encodeToString(ScheduleNotificationSnapshot.serializer(), old))
+        val legacy = old.restored()
+        val personalRows = setOf(change("my edit"), prior)
+        val adopted = legacy.comparing(personalRows, "selected/first", personalEdit = true)
+        assertEquals(personalRows, adopted.changes)
+        assertEquals("selected/first", adopted.changeDocument)
+        assertEquals(listOf(target), adopted.targets())
+
+        val schoolRows = setOf(change("school revision"), prior)
+        val updated = legacy.comparing(schoolRows, "selected/second")
+        assertEquals(listOf("1", "2"), updated.targets()?.map { it.period })
+        // If the known source changed while a person edited it, keep the school's difference.
+        val changedDocument = adopted.comparing(schoolRows, "selected/second", personalEdit = true)
+        assertEquals(updated.targets(), changedDocument.targets())
+    }
+
+    @Test fun firstImportAndUnchangedContentDoNotNotify() {
+        val rows = setOf(change("synthetic-fingerprint-A"))
+        assertEquals(0, ScheduleNotificationSnapshot().changeCount(rows, today, classes))
+        val saved = ScheduleNotificationSnapshot(changes = rows)
+        assertEquals(0, saved.changeCount(rows, today, classes))
+        assertFalse(saved.specialChanged("exam", "synthetic-digest-A"))
+    }
+
+    @Test fun updatesOnlyCountSelectedClassesTodayOrLaterAndCountReplacementsOnce() {
+        val before = setOf(change("old"), change("past-old", date = "2032-10-14"), change("other-old", className = "4_XY"))
+        val after = setOf(
+            change("new"), change("past-new", date = "2032-10-14"), change("other-new", className = "4_XY"),
+            change("future", date = "2032-10-16", period = "2,3"),
+        )
+        val saved = ScheduleNotificationSnapshot(changes = before)
+        assertEquals(2, saved.changeCount(after, today, classes))
+        assertEquals(0, saved.changeCount(after, today, emptySet()))
+        // A removal is also an update to the selected class's schedule.
+        assertEquals(1, saved.changeCount(emptySet(), today, classes))
+    }
+
+    @Test fun selectionChangeAndReorderingDoNotBecomeDataUpdates() {
+        val a = change("a")
+        val b = change("b", className = "4_XY")
+        assertEquals(0, ScheduleNotificationSnapshot(changes = setOf(a, b)).changeCount(setOf(b, a), today, setOf("4_XY")))
+    }
+
+    @Test fun savedBaselineSurvivesRestartAndSeparatesExamAndReturn() {
+        val saved = ScheduleNotificationSnapshot(
+            changes = setOf(change("a")),
+            specialDigests = mapOf("exam" to "synthetic-exam-A", "examReturn" to "synthetic-return-A"),
+            pending = mapOf("examReturn" to Pending("synthetic-return-A", 1)),
+        )
+        val restored = saved.restored()
+        assertEquals(saved, restored)
+        assertFalse(restored.specialChanged("exam", "synthetic-exam-A"))
+        assertTrue(restored.specialChanged("examReturn", "synthetic-return-B"))
+        assertFalse(restored.specialChanged("unknown", "synthetic-digest-A"))
+        assertEquals(0, restored.changeCount(setOf(change("a")), today, classes))
+    }
+
+    private val everything =
+        Availability(Readiness.available, mapOf("exam" to Readiness.available, "examReturn" to Readiness.available))
+
+    private fun ScheduleNotificationSnapshot.importing(fingerprint: String, exam: String, examReturn: String) = reconciling(
+        setOf(change(fingerprint)), mapOf("exam" to exam, "examReturn" to examReturn), everything, today, classes,
+        changesEnabled = true, specialsEnabled = true,
+    )
+
+    @Test fun malformedStoredBaselineRecoversWithoutInventingAnUpdate() {
+        val documents = MemoryDocumentStore()
+        val store = NotificationBaselineStore(documents)
+        val malformed = "{\"specialDigests\":{\"exam\":\"fictional".toByteArray()
+        documents.write(NotificationBaselineStore.KEY, malformed)
+        val first = store.load()
+        assertEquals(ScheduleNotificationSnapshot(), first)
+        val retained = documents.keys(NotificationBaselineStore.MALFORMED).single()
+        assertContentEquals(malformed, documents.read(retained))
+        assertEquals(first, store.load())
+
+        val original = first.importing("first-school-revision", "first-exam", "first-return")
+        assertTrue(original.pending.isEmpty())
+        store.save(original)
+        val update = store.load().importing("next-school-revision", "next-exam", "next-return")
+        assertEquals(setOf("changes", "exam", "examReturn"), update.pending.keys)
+        assertEquals(1, update.changeNotice()?.count)
+    }
+
+    @Test fun storedBaselinePreservesUnrecognizedFormat() {
+        val documents = MemoryDocumentStore()
+        val store = NotificationBaselineStore(documents)
+        assertEquals(ScheduleNotificationSnapshot(), store.load())
+        assertNull(documents.read(NotificationBaselineStore.KEY))
+        for (text in listOf("{\"futureVersion\": 2, \"history\": []}", "{\"formatVersion\":2,\"specialDigests\":{},\"pending\":{}}")) {
+            val unknown = text.toByteArray()
+            documents.write(NotificationBaselineStore.KEY, unknown)
+            val error = assertFailsWith<NotificationBaselineStore.ReadError> { store.load() }
+            assertEquals(NotificationBaselineStore.ReadError.Code.unsupportedFormat, error.code)
+            assertFailsWith<NotificationBaselineStore.ReadError> { store.restoreKnownStructure(ScheduleNotificationSnapshot()) }
+            assertContentEquals(unknown, documents.read(NotificationBaselineStore.KEY))
+        }
+        assertEquals(listOf(NotificationBaselineStore.KEY), documents.keys("notifications/"))
+    }
+
+    @Test fun knownInvalidNotificationBaselineCanBeRebuiltWithoutReplayingCurrentData() {
+        val documents = MemoryDocumentStore()
+        val store = NotificationBaselineStore(documents)
+        val current = ScheduleNotificationSnapshot().importing("current", "fictional-exam", "fictional-return")
+        assertTrue(current.pending.isEmpty())
+        val legacy = "{\"specialDigests\":{},\"pending\":{}}".toByteArray()
+        documents.write(NotificationBaselineStore.KEY, legacy)
+        assertEquals(ScheduleNotificationSnapshot(), store.load())
+        assertFailsWith<IllegalStateException> { store.restoreKnownStructure(current) }
+        assertContentEquals(legacy, documents.read(NotificationBaselineStore.KEY))
+
+        val damaged = listOf("{}", "{\"formatVersion\":1,\"pending\":[]}")
+        for (text in damaged) {
+            documents.write(NotificationBaselineStore.KEY, text.toByteArray())
+            val error = assertFailsWith<NotificationBaselineStore.ReadError> { store.load() }
+            assertEquals(NotificationBaselineStore.ReadError.Code.invalidStructure, error.code)
+            assertContentEquals(text.toByteArray(), documents.read(NotificationBaselineStore.KEY))
+            store.restoreKnownStructure(current)
+            val restored = store.load()
+            assertEquals(current, restored)
+            val update = restored.importing("actual-update", "fictional-exam", "fictional-return")
+            assertEquals(setOf("changes"), update.pending.keys)
+        }
+        val retained = documents.keys(NotificationBaselineStore.INVALID).map { documents.read(it)?.decodeToString() }
+        assertEquals(damaged.toSet(), retained.toSet())
+    }
+
+    @Test fun failedChangeSendCannotSurviveClassSwitchTargetExpiryOrChangedContent() {
+        val current = setOf(change("new"))
+        val before = ScheduleNotificationSnapshot(changes = setOf(change("old")))
+        val targets = before.changeTargets(current, today, classes)
+        val baseline = before.copy(changes = current, pending = mapOf("changes" to Pending("failed", 1, targets)))
+        assertEquals(1, baseline.pendingChangeTargets(current, today, classes).size)
+        assertTrue(baseline.pendingChangeTargets(current, today, setOf("4_XY")).isEmpty())
+        assertTrue(baseline.pendingChangeTargets(current, today.plusDays(1), classes).isEmpty())
+        assertTrue(baseline.validTargets(targets, setOf(change("superseded")), today, classes).isEmpty())
+        assertEquals(targets, baseline.restored().targets())
+        val countOnly = baseline.copy(pending = mapOf("changes" to Pending("legacy", 1)))
+        assertTrue(countOnly.pendingChangeTargets(current, today, classes).isEmpty())
+    }
+
+    @Test fun indexedChangesRetainAllContentsAndMergeOnlyEligiblePendingSlots() {
+        val inside = change("unchanged-content")
+        val removed = change("removed", period = "2")
+        val pending = change("retry-content", period = "3")
+        val past = change("past", date = "2032-10-14")
+        val other = change("other", className = "4_XY")
+        val next = setOf(
+            change("changed-content"), inside, pending,
+            change("new-past", date = past.date), change("new-other", className = other.className),
+        )
+        fun target(row: Change, vararg fingerprints: String) =
+            ChangeTarget(row.date, row.className, row.period, fingerprints.toList())
+        val changed = target(inside, "changed-content", "unchanged-content")
+        val cancellation = target(removed)
+        val stillPending = target(pending, "retry-content")
+        val prior = listOf(target(past, "past"), stillPending, target(inside, "old-content", "unchanged-content"), target(other, "other"))
+        val baseline = ScheduleNotificationSnapshot(
+            changes = setOf(change("old-content"), inside, removed, pending, past, other),
+            pending = mapOf("changes" to notice(prior)),
+        )
+        assertEquals(listOf(changed, cancellation), baseline.changeTargets(next, today, classes))
+        assertEquals(listOf(stillPending), baseline.validTargets(prior, next, today, classes))
+        assertEquals(listOf(changed, cancellation, stillPending), baseline.pendingChangeTargets(next, today, classes))
+        assertEquals(emptyList(), baseline.pendingChangeTargets(next, today, emptySet()))
+    }
+
+    @Test fun failedRemovalNoticeRemainsRelevantOnlyWhileSlotIsAbsent() {
+        val before = ScheduleNotificationSnapshot(changes = setOf(change("removed")))
+        val targets = before.changeTargets(emptySet(), today, classes)
+        val baseline = before.copy(changes = emptySet(), pending = mapOf("changes" to Pending("removed", 1, targets)))
+        assertEquals(1, baseline.pendingChangeTargets(emptySet(), today, classes).size)
+        assertTrue(baseline.validTargets(targets, setOf(change("restored")), today, classes).isEmpty())
+    }
+
+    @Test fun persistedPendingSurvivesPartialStartupAndOnlyConfirmedAbsenceClearsIt() {
+        val loaded = ScheduleNotificationSnapshot(
+            changes = setOf(change("old")), specialDigests = mapOf("exam" to "old-exam", "examReturn" to "old-return"))
+        val current = setOf(change("new"))
+        val specials = mapOf("exam" to "new-exam", "examReturn" to "new-return")
+        fun reconcile(
+            changes: Set<Change>?, specials: Map<String, String>, availability: Availability,
+            classes: Set<String> = this.classes, enabled: Boolean = true, from: ScheduleNotificationSnapshot,
+        ) = from.reconciling(changes, specials, availability, today, classes, enabled, enabled)
+
+        val pending = reconcile(current, specials, everything, from = loaded)
+        assertEquals(3, pending.pending.size)
+        val reopened = pending.restored()
+        val partialStates = listOf(
+            changesOnly,
+            Availability(Readiness.unavailable, mapOf("exam" to Readiness.available)),
+            Availability(Readiness.unavailable, mapOf("examReturn" to Readiness.available)),
+        )
+        for (partial in partialStates) assertEquals(reopened, reconcile(current, specials, partial, from = reopened))
+        val absent = Availability(Readiness.absent, mapOf("exam" to Readiness.absent))
+        val removed = reconcile(null, emptyMap(), absent, from = reopened)
+        assertNull(removed.changes)
+        assertEquals(setOf("examReturn"), removed.pending.keys)
+        val disabled = reconcile(null, emptyMap(), Availability(Readiness.unavailable), emptySet(), false, reopened)
+        assertTrue(disabled.pending.isEmpty())
+        assertNull(reconcile(current, emptyMap(), everything, setOf("4_XY"), from = reopened).changeNotice())
+    }
+
+    @Test fun hexadecimalMatchesTheFormattedDigest() {
+        val bytes = ByteArray(256) { it.toByte() }
+        assertEquals(bytes.joinToString("") { "%02x".format(it) }, bytes.hexadecimal)
+        assertEquals("", ByteArray(0).hexadecimal)
+    }
+
+    @Test fun preparedChangesHoldTheAcceptedRowsAndMatchOnlyTheSameResult() {
+        val records = ChangeNormalizer.parse(listOf(
+            header, listOf("6", "IT", "2026-06-04", "1,3", "架空科目A"), listOf("5", "IT", "2026-06-04", "2", "架空科目B"),
+        ), defaultYear = 2026)
+        val at = Instant.ofEpochSecond(1_780_000_000)
+        fun analysis(records: List<ScheduleChange>, at: Instant) = ChangeAnalysis(
+            sourceDigest = "synthetic-A", sourceName = "synthetic.xlsx", defaultYear = 2026, parsedAt = at, records = records)
+        val accepted = analysis(records, at)
+        val prepared = PreparedChanges(accepted)
+        assertEquals(records.map { Change.from(it) }.toSet(), prepared.changes)
+        assertEquals(prepared.changes, prepared.rows.keys)
+        assertTrue(prepared.previousRows.isEmpty())
+        assertTrue(prepared.matches(accepted))
+        assertFalse(prepared.matches(analysis(records.dropLast(1), at)))
+        assertFalse(prepared.matches(analysis(records, at.plusSeconds(1))))
+    }
+
+    @Test fun invalidDateCannotNotify() {
+        val saved = ScheduleNotificationSnapshot(changes = emptySet())
+        assertEquals(0, saved.changeCount(setOf(change("a", date = "invalid")), today, classes))
+    }
+
+    @Test fun failedParseCannotReplaceNotificationBaselineWithPreviousAnalysis() {
+        val analysis = ChangeAnalysis(
+            sourceDigest = "synthetic-A", sourceName = "synthetic.xlsx", defaultYear = 2032,
+            parsedAt = Instant.EPOCH, records = emptyList())
+        val record = MaterialRecord(
+            kind = MaterialKind.changes, source = MaterialSource(), originalName = "synthetic.xlsx",
+            storedName = "synthetic.xlsx", byteCount = 10, digest = "synthetic-A", acquiredAt = Instant.EPOCH)
+        fun accepted(record: MaterialRecord?, analysis: ChangeAnalysis) = ScheduleNotificationSnapshot.acceptedChanges(
+            MaterialLibraryState(records = listOfNotNull(record), changeAnalysis = analysis))
+        assertNull(accepted(null, analysis))
+        assertNotNull(accepted(record, analysis))
+        assertNull(accepted(record.copy(digest = "synthetic-B"), analysis))
+        assertNull(accepted(record, analysis.copy(version = ChangeAnalysis.parserVersion - 1)))
+    }
+}

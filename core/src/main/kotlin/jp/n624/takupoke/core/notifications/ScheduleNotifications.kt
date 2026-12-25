@@ -332,7 +332,7 @@ class ScheduleNotifications(
         suspend fun run() {
             val prepared = prepare()
             if (!mayContinue()) return
-            val scope = scope(prepared)
+            val scope = changeScope(prepared)
             if (!mayContinue()) return
             val current = loadBaseline(prepared, scope) ?: return
             if (!mayContinue()) return
@@ -371,7 +371,7 @@ class ScheduleNotifications(
         }
 
         /** What the timetable shows now. Name data replaced in the meantime is applied again. */
-        private suspend fun scope(prepared: ScheduleNotificationSnapshot.PreparedChanges?): ScheduleNotificationSnapshot.ChangeScope? {
+        private suspend fun changeScope(prepared: ScheduleNotificationSnapshot.PreparedChanges?): ScheduleNotificationSnapshot.ChangeScope? {
             if (prepared == null) return null
             while (true) {
                 val mapping = request.mapping()
@@ -440,7 +440,7 @@ class ScheduleNotifications(
             var notice = baseline?.pending?.get(kind.rawValue) ?: return true
             val shown = delivery.shownRevisions(kind.identifier)
             if (kind == ScheduleUpdateNotice.Kind.changes) {
-                val scope = scope(prepared)
+                val scope = changeScope(prepared)
                 if (!mayContinue()) return true
                 // The selection or the day may have changed since the comparison.
                 val current = (baseline ?: return true).acknowledgingHeldChanges(shown)
