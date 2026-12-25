@@ -20,6 +20,7 @@ import kotlinx.serialization.Serializable
 enum class SpecialScheduleKind {
     exam, examReturn;
 
+    val rawValue: String get() = name
     val id: String get() = name
     val title: String get() = if (this == exam) tr("試験時間割") else tr("試験返却時間割")
 
