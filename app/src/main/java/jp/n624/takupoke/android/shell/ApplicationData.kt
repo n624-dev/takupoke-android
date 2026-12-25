@@ -6,6 +6,7 @@ import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.events.legacySchoolEvents
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.events.SchoolEventsModel
+import jp.n624.takupoke.core.home.HomeScheduleClock
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
@@ -37,6 +38,7 @@ class ApplicationData(
         context.noBackupFilesDir.toPath(), network, scope, legacy = legacySchoolEvents(context),
     )
     val serviceStatus = ServiceStatusModel(network, preferences, scope)
+    val homeClock = HomeScheduleClock(scope)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 }
 
