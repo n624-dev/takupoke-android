@@ -7,22 +7,26 @@ on:
         type: choice
         options: ['36', '29']
         default: '36'
-      theme:
-        description: Screen theme
-        type: choice
-        options: [light, dark]
-        default: light
+      variants:
+        description: "Space-separated (phone|small|tablet)-(light|dark)-(ja|en)[-large]"
+        type: string
+        default: phone-light-ja phone-dark-en tablet-light-ja small-light-ja-large
+      scenes:
+        description: Regular expression for scene names (empty = all)
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
   group: android-screenshots-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   capture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     env:
-      SCREENSHOT_THEME: ${{ inputs.theme }}
+      SCREENSHOT_VARIANTS: ${{ inputs.variants }}
+      SCREENSHOT_SCENES: ${{ inputs.scenes }}
     steps:
       - name: Use disposable Gradle home
         run: echo "GRADLE_USER_HOME=$RUNNER_TEMP/takupoke-gradle" >> "$GITHUB_ENV"
@@ -51,11 +55,8 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
           script: bash scripts/capture-screenshots.sh
-      - name: Test summary
-        if: always()
-        run: bash scripts/test-summary.sh
       - name: Remove all temporary capture and build data
         if: always()
         run: |
           ./gradlew --stop || true
-          rm -rf -- "$RUNNER_TEMP/takupoke-screenshots" "$RUNNER_TEMP/takupoke-gradle" app/build core/build .gradle
+          rm -rf -- "$RUNNER_TEMP/takupoke-screenshots" "$RUNNER_TEMP"/screenshots-*.txt "$RUNNER_TEMP/takupoke-gradle" app/build core/build .gradle

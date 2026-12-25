@@ -1,0 +1,225 @@
+package jp.n624.takupoke.core.special
+
+import java.time.LocalDate
+import jp.n624.takupoke.core.pdf.PDF239Grid
+import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.PDFBox
+import jp.n624.takupoke.core.pdf.PDFGlyph
+import jp.n624.takupoke.core.pdf.PDFPageLayout
+import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.pdf.PDFParseError.Branch
+import jp.n624.takupoke.core.pdf.PDFParseError.Code
+import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.pdf.text
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser.ParsedPage
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser.Run
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser.Times
+import jp.n624.takupoke.core.timetable.TimetableSchedule
+import kotlin.math.abs
+
+private val returnGradePattern = Regex("[1-5]|AI")
+private val returnClassPattern = Regex("[1-3]|CN|ES|IT")
+private val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
+
+/** First y below the return table's headings, and the glyphs of a second heading band above it. */
+data class ReturnContentBand(val top: Double, val headings: List<PDFGlyph>)
+
+/**
+ * Matches printed grade bands to the independently identified class labels.
+ * Some exports rule each individual row even when the grade is printed once.
+ */
+internal fun returnGrades(grades: List<Run>, classes: List<Run>, page: PDFPageLayout): List<Run>? {
+    val owners = mutableListOf<Run>()
+    for (grade in grades.sortedBy { it.cy }) {
+        val rules = page.lines.filter { it.horizontal && grade.cx in (it.x1 - 0.8)..(it.x2 + 0.8) }.map { it.y1 }
+        fun members(y: Double): List<Int> {
+            val top = rules.filter { it < y - 0.5 }.maxOrNull() ?: return emptyList()
+            val bottom = rules.filter { it > y + 0.5 }.minOrNull() ?: return emptyList()
+            return classes.indices.filter { top < classes[it].cy && classes[it].cy < bottom }
+        }
+
+        val labelledBand = members(grade.cy)
+        if (labelledBand.size > 1) {
+            // Physical bounds establish membership without a fixed class list.
+            if (labelledBand != List(labelledBand.size) { owners.size + it }) return null
+            repeat(labelledBand.size) { owners.add(grade) }
+        } else {
+            // Unmerged printouts label just one row of each three-row grade
+            // (two for the advanced course). Confirm a rule around every row.
+            val group = owners.size until owners.size + (if (grade.text == "AI") 2 else 3)
+            if (group.last >= classes.size || labelledBand.size != 1 || labelledBand[0] !in group) return null
+            if (!group.all { members(classes[it].cy) == listOf(it) }) return null
+            repeat(group.count()) { owners.add(grade) }
+        }
+    }
+    return owners.takeIf { it.size == classes.size }
+}
+
+fun PDF239SpecialScheduleParser.parseReturnPage(
+    page: PDFPageLayout,
+    schoolYear: Int,
+    times: Times,
+    geometry: PDFReturnGeometryRecorder? = null,
+    check: () -> Unit,
+): ParsedPage {
+    fun unsupported(stage: Stage, branch: Branch) =
+        PDFParseError(Code.unsupported, page = 1, stage = stage, branch = branch)
+    fun ambiguous(stage: Stage, branch: Branch) =
+        PDFParseError(Code.ambiguous, page = 1, stage = stage, branch = branch)
+
+    val periods = periodHeader(page, sequence = "12345678", repeats = 5)
+    val headerY = periods[0].cy
+    val step = periods[1].cx - periods[0].cx
+    if (step <= 5) throw unsupported(Stage.periodHeading, Branch.b402)
+    val dates = runs(page.glyphs.filter { it.cy < headerY && it.cy > headerY - page.height / 20 })
+        .mapNotNull { run -> date(run.text, schoolYear, slash = true)?.let { SpecialDateLabel(run, it) } }
+        .sortedBy { it.run.cx }
+    if (dates.size != 5 || dates.distinctBy { it.day }.size != 5) throw unsupported(Stage.calendarDates, Branch.b401)
+    if (!namesDedicatedDay(page, dates.map { it.day })) throw unsupported(Stage.periodHeading, Branch.b400)
+    val ordinaryTimes = Times(
+        single = TimetableSchedule.normalPeriodTimes.withIndex().associate { (index, time) -> index + 1 to time },
+        consecutive = emptyMap(),
+    )
+    val leftColumns = runs(
+        page.glyphs.filter {
+            it.cx < periods[0].cx - step * 0.15 && it.cy > headerY + 5 && it.cy < page.height * 0.7
+        },
+    )
+    val gradeMax = periods[0].cx - step * 0.8
+    val grades = leftColumns.filter { it.cx < gradeMax && returnGradePattern.matches(it.text) }
+    val classRuns = leftColumns.filter { it.cx >= gradeMax && returnClassPattern.matches(it.text) }.sortedBy { it.cy }
+    if (grades.size != 6 || classRuns.size != 17) throw unsupported(Stage.classLabel, Branch.b399)
+
+    val grid = PDF239Grid(page)
+    val firstClass = classRuns[0]
+    val firstClassCell = grid.box(firstClass.cx, firstClass.cy)
+    val (contentTop, lowerHeadings) = returnContentBand(page, firstClass, firstClassCell, periods, check)
+    val gradeOwners = returnGrades(grades, classRuns, page)
+    if (gradeOwners == null) {
+        val farFromGrade = classRuns.any { row -> grades.none { abs(it.cy - row.cy) < step * 2.5 } }
+        throw ambiguous(Stage.gradeLabel, if (farFromGrade) Branch.b398 else Branch.b436)
+    }
+    val classRows = returnClassRows(page, grid, classRuns, periods)
+    val seenClasses = mutableSetOf<String>()
+    val result = mutableListOf<SpecialScheduleLesson>()
+    var fullScopeProven = true
+    for ((classIndex, run) in classRuns.withIndex()) {
+        check()
+        val grade = gradeOwners[classIndex]
+        val name = grade.text + "_" + run.text
+        if (!seenClasses.add(name)) throw ambiguous(Stage.duplicateClass, Branch.b397)
+        val row = classRows[classIndex]
+        val rowRegions = mutableSetOf<PDFBox>()
+        for ((dayIndex, label) in dates.withIndex()) {
+            // Only the first printed column uses the times of the document.
+            val dayTimes = if (dayIndex == 0) times else ordinaryTimes
+            val periodXs = periods.subList(dayIndex * 8, dayIndex * 8 + 8).map { it.cx }
+            for (period in 1..8) {
+                val target = geometry?.takeIf {
+                    it.className == name && it.date == label.day.toString() && it.period == period
+                }
+                val boxes = boxesInRow(page, grid, row, periodXs[period - 1])
+                for (box in boxes) {
+                    target?.begin(
+                        page = page, firstClass = firstClass.box, firstClassCell = firstClassCell,
+                        label = run.box, grade = grade.box, row = row, original = box, classRow = classIndex + 1,
+                        contentTop = contentTop, headings = periods + lowerHeadings, periodXs = periodXs,
+                    )
+                    result += lessons(
+                        page, box, label.day, name, period, periodXs, dayTimes, pageNumber = 1,
+                        contentTop = contentTop, geometry = target, dayIndex = dayIndex,
+                    )
+                }
+                rowRegions += boxes
+            }
+        }
+        fullScopeProven = fullScopeProven && coversTableRow(page, row, periods, rowRegions)
+    }
+    return ParsedPage(dates.map { it.day.toString() }, seenClasses.sorted(), result, fullScopeProven)
+}
+
+/**
+ * The table row of every class. A class label can stand in one part of a divided cell: the blank parts belong
+ * to the same class until a rule crosses all period columns. Without this, their lessons would disappear.
+ */
+private fun returnClassRows(page: PDFPageLayout, grid: PDF239Grid, classes: List<Run>, periods: List<PDFGlyph>): List<PDFBox> {
+    val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
+    val rules = page.lines.filter { it.horizontal }
+
+    fun endsRow(y: Double): Boolean {
+        var reached = periods.first().cx
+        for (rule in rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }) {
+            // Exports interrupt a row border at the thick lines between the days.
+            if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+        }
+        return reached >= periods.last().cx
+    }
+
+    for (index in 0 until rows.lastIndex) {
+        val (upper, lower) = rows[index] to rows[index + 1]
+        val edges = rules.filter {
+            it.x1 - 0.8 <= classes[index].cx && classes[index].cx <= it.x2 + 0.8 &&
+                upper.bottom - 0.5 <= it.y1 && it.y1 <= lower.top + 0.5
+        }.map { it.y1 }.distinct().sorted()
+        // Neighbouring labels, which is the usual table.
+        if (lower.top - upper.bottom < 2) continue
+        val borders = edges.filter(::endsRow)
+        if (borders.isEmpty()) {
+            throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
+        }
+        rows[index] = upper.copy(bottom = borders.first())
+        rows[index + 1] = rows[index + 1].copy(top = borders.last())
+    }
+    // Below the last label only the parts of its own cell can follow.
+    val last = rows.last()
+    if (!endsRow(last.bottom)) {
+        rules.filter { it.x1 - 0.8 <= classes.last().cx && classes.last().cx <= it.x2 + 0.8 && it.y1 > last.bottom + 0.5 }
+            .map { it.y1 }.sorted().firstOrNull(::endsRow)?.let { rows[rows.lastIndex] = last.copy(bottom = it) }
+    }
+    return rows
+}
+
+/** The notes must bind the printed clock chart to the first column and normal times to the others. */
+private fun namesDedicatedDay(page: PDFPageLayout, days: List<LocalDate>): Boolean {
+    val note = PDF239SchoolParser.key(PDF239Grid.rows(page.glyphs).flatten().text())
+        .replace("～", "~").replace("〜", "~")
+    val (special, start) = days
+    val end = days.last()
+    return start.month == end.month &&
+        "${special.monthValue}月${special.dayOfMonth}日の時間割は以下のとおり" in note &&
+        "${start.monthValue}月${start.dayOfMonth}日~${end.dayOfMonth}日は通常の授業日どおりの授業時間" in note
+}
+
+/**
+ * The class-label cell can extend upwards through a second header band.
+ * Use its actual lower rule only when it crosses all period columns and
+ * the intervening band has explicit koma headings in multiple day groups.
+ * This does not filter lesson strings or alter original cell/span geometry.
+ */
+fun PDF239SpecialScheduleParser.returnContentBand(
+    page: PDFPageLayout,
+    firstClass: Run,
+    classCell: PDFBox,
+    periods: List<PDFGlyph>,
+    check: () -> Unit,
+): ReturnContentBand {
+    val grid = PDF239Grid(page)
+    val unchanged = ReturnContentBand(classCell.top, emptyList())
+    val (firstColumn, lastColumn) = try {
+        listOf(periods.first(), periods.last()).map { grid.column(it.cx, firstClass.cy) }
+    } catch (_: PDFParseError) {
+        return unchanged
+    }
+    val separators = page.lines.filter {
+        it.horizontal && it.x1 - 0.8 <= firstColumn.left && lastColumn.right <= it.x2 + 0.8 &&
+            classCell.top + 0.3 < it.y1 && it.y1 < firstClass.box.top
+    }.map { it.y1 }.distinct().sorted()
+    for (bottom in separators) {
+        check()
+        val glyphs = grid.glyphs(PDFBox(firstColumn.left, classCell.top, lastColumn.right, bottom))
+        val days = runs(glyphs).filter { periodAnnotationPattern.matches(it.text) }
+            .map { run -> periods.indices.minBy { abs(periods[it].cx - run.cx) } / 8 }
+        if (days.distinct().size > 1) return ReturnContentBand(bottom, glyphs)
+    }
+    return unchanged
+}

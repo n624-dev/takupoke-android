@@ -1,0 +1,235 @@
+package jp.n624.takupoke.android.e2e
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import java.util.UUID
+import jp.n624.takupoke.android.testing.LaunchedApp
+import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.TestData
+import jp.n624.takupoke.android.testing.TestFile
+import jp.n624.takupoke.android.testing.answeringFileChooser
+import jp.n624.takupoke.android.testing.await
+import jp.n624.takupoke.android.testing.fill
+import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.scrollList
+import jp.n624.takupoke.android.testing.shows
+import jp.n624.takupoke.android.testing.tap
+import jp.n624.takupoke.android.testing.targetContext
+import jp.n624.takupoke.android.testing.waitUntil
+import jp.n624.takupoke.android.widget.WidgetDestination
+import jp.n624.takupoke.core.common.MainColor
+import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.iso8601
+import jp.n624.takupoke.core.common.schoolYear
+import jp.n624.takupoke.core.l10n.AppLanguage
+import jp.n624.takupoke.core.l10n.L10n
+import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.notifications.ScheduleNotifications
+import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.widget.WidgetKind
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+
+/**
+ * Whole flows through the real activity, with made-up data and no network. Expected texts come from
+ * `tr` at the time of the check, so they follow the language of the device.
+ */
+class AppFlowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private val open = mutableListOf<AutoCloseable>()
+
+    @After fun closeAll() {
+        open.asReversed().forEach { it.close() }
+        open.clear()
+    }
+
+    private fun testData() = TestData(SampleData.network()).also { open += it }
+    private fun launch(test: TestData, destination: WidgetKind? = null) =
+        LaunchedApp(test, destination?.let { WidgetDestination.intent(targetContext, it) }).also { open += it }
+
+    @Test fun firstLaunchOffersTheSetupOnce() {
+        val test = testData()
+        launch(test)
+        compose.tap(shows(tr("あとで設定")))
+        compose.await("home")
+        waitUntil("the offer is remembered") { test.data.preferences.setupPresented.value }
+    }
+
+    @Test fun chosenDocumentsAppearOnHomeAndInTheTimetable() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap(shows(tr("時間割ファイル")))
+        choose("timetable", TestFile("timetable.pdf", SampleData.timetablePdf())) {
+            test.data.materials.state.value.record(MaterialKind.timetable) != null
+        }
+        choose("changes", TestFile("changes.xlsx", SampleData.changesXlsx())) {
+            test.data.materials.state.value.record(MaterialKind.changes) != null
+        }
+        choose("exam", TestFile("exam.pdf", SampleData.examPdf())) {
+            SpecialScheduleKind.exam in test.data.specialSchedules.state.value.records
+        }
+        choose("examReturn", TestFile("return.pdf", SampleData.returnPdf())) {
+            SpecialScheduleKind.examReturn in test.data.specialSchedules.state.value.records
+        }
+
+        compose.tap("tab-home")
+        compose.await("home-lesson-row")
+        compose.await(shows("架空"))
+        compose.tap("tab-timetable")
+        compose.await("timetable-week-grid")
+        compose.await(hasTestTag("timetable-card-${SampleData.monday.iso8601}-1"))
+    }
+
+    private fun choose(row: String, file: TestFile, read: () -> Boolean) {
+        val opened = answeringFileChooser(file) {
+            compose.tap("material-row-$row")
+            waitUntil("$row is read", seconds = 30) {
+                read() && !test().materials.state.value.busy && !test().specialSchedules.state.value.busy
+            }
+        }
+        assertEquals(1, opened)
+    }
+
+    private fun test() = open.filterIsInstance<TestData>().first().data
+
+    @Test fun aBrokenFileKeepsTheLastResultAndShowsTheFailure() {
+        val test = testData()
+        SampleData.fill(test)
+        val materials = test.data.materials
+        val before = materials.state.value.record(MaterialKind.timetable)?.digest
+        TestFile("timetable.pdf", "架空の壊れたファイル".encodeToByteArray())
+        onMain { materials.refresh(MaterialKind.timetable) }
+        waitUntil("the failure is reported", seconds = 30) { materials.state.value.let { !it.busy && it.failed } }
+        assertEquals(before, materials.state.value.record(MaterialKind.timetable)?.digest)
+        val message = checkNotNull(materials.state.value.message)
+
+        launch(test)
+        compose.tap("tab-timetable")
+        compose.await(hasTestTag("timetable-card-${SampleData.monday.iso8601}-1"))
+        compose.tap("tab-settings")
+        compose.tap(shows(tr("時間割ファイル")))
+        compose.await(shows(message))
+    }
+
+    @Test fun theChangeListOpensTheDetailOfALesson() {
+        val test = testData()
+        SampleData.fill(test)
+        launch(test)
+        compose.tap("tab-timetable")
+        compose.await("timetable-week-grid")
+        // All days, because the made-up changes are in the middle of the week.
+        compose.scrollList("timetable-list", hasTestTag("change-range-all"))
+        compose.tap("change-range-all")
+        compose.scrollList("timetable-list", hasTestTag("change-list-row"))
+        compose.tap("change-list-row")
+        compose.await("timetable-detail")
+        compose.tap("timetable-detail-close")
+        compose.scrollList("timetable-list", hasTestTag("timetable-week-grid"))
+        compose.tap("timetable-card-${SampleData.monday.iso8601}-1")
+        compose.await("timetable-detail")
+        compose.await(shows(SampleData.subject(1)))
+    }
+
+    @Test fun aNewHalfYearDeletesSchoolDataAndKeepsSettings() {
+        val first = testData()
+        SampleData.fill(first)
+        val color = MainColor.entries.last().rawValue
+        onMain { first.data.preferences.mainColor.value = color }
+        // As if the saved data came from the half year before.
+        File(first.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        open.remove(first)
+        val second = first.relaunched().also { open += it }
+        launch(second)
+
+        compose.await(shows(tr("保存データを削除しました")))
+        compose.tap(shows(tr("あとで")))
+        val data = second.data
+        waitUntil("the documents are read again") {
+            data.materials.state.value.ready && data.specialSchedules.state.value.ready
+        }
+        assertNull(data.materials.state.value.record(MaterialKind.timetable))
+        assertNull(data.materials.state.value.record(MaterialKind.changes))
+        assertEquals(0, data.specialSchedules.state.value.records.size)
+        assertEquals(color, data.preferences.mainColor.value)
+        assertEquals(SampleData.mainClass, data.preferences.timetableSelectedClasses.value)
+        // Public events are not school data.
+        waitUntil("the events stay") { SampleData.today.schoolYear in data.schoolEvents.state.value.saved }
+    }
+
+    @Test fun widgetsAndNotificationsOpenTheirScreens() {
+        val test = testData()
+        SampleData.fill(test)
+        launch(test, WidgetKind.weekTimetable).also {
+            compose.await("timetable-week-grid")
+            compose.onNodeWithTag("tab-timetable").assertIsSelected()
+            it.close()
+            open.remove(it)
+        }
+        launch(test, WidgetKind.schoolEvents)
+        compose.await("events-year")
+        compose.onNodeWithTag("tab-settings").assertIsSelected()
+
+        val target = test.data.countdown.state.value.cards.first { it.id != UUID(0, 0) }.noticeTarget
+        onMain { test.data.notifications.openedCountdown.value = ScheduleNotifications.CountdownDestination(target) }
+        compose.await(shows(tr("予定の詳細")))
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+    }
+
+    @Test fun recreationKeepsTheOpenScreen() {
+        val test = testData()
+        SampleData.fill(test)
+        val app = launch(test)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.await("countdown-add")
+        app.scenario.recreate()
+        compose.await("countdown-add")
+        compose.onNodeWithTag("tab-settings").assertIsSelected()
+    }
+
+    @Test fun englishShowsNoJapaneseInterfaceTextOnTheTabs() {
+        // Before filling, so that saved messages are English too.
+        L10n.language = AppLanguage.ENGLISH
+        val test = testData()
+        SampleData.fill(test)
+        launch(test)
+        L10n.language = AppLanguage.ENGLISH
+        val left = sortedSetOf<String>()
+        for ((tab, ready) in listOf("links" to null, "timetable" to "timetable-week-grid", "settings" to "countdown-settings", "home" to "home")) {
+            compose.tap("tab-$tab")
+            if (ready != null) compose.await(ready)
+            compose.waitForIdle()
+            left += japaneseTexts().map { "$tab: $it" }
+        }
+        assertEquals("", left.joinToString("\n"))
+    }
+
+    /** Texts with Japanese characters, without those that hold made-up school data. */
+    private fun japaneseTexts(): List<String> {
+        val japanese = Regex("[\\u3041-\\u3096\\u30a1-\\u30fa\\u4e00-\\u9fff]")
+        val data = setOf("変更", "休講", "補講")
+        return compose.onAllNodes(SemanticsMatcher("any node") { true }, useUnmergedTree = true).fetchSemanticsNodes()
+            .flatMap { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+                    listOfNotNull(node.config.getOrNull(SemanticsProperties.StateDescription))
+            }
+            .filter { japanese.containsMatchIn(it) && "架空" !in it && "月曜日授業" !in it && it !in data }
+    }
+}

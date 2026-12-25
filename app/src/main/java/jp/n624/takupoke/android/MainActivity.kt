@@ -1,47 +1,66 @@
 package jp.n624.takupoke.android
 
-import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.browser.customtabs.CustomTabsIntent
-import jp.n624.takupoke.core.MaterialKind
+import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import jp.n624.takupoke.android.notifications.NotificationPermissionHost
+import jp.n624.takupoke.android.notifications.handle
+import jp.n624.takupoke.android.shell.AppNavigation
+import jp.n624.takupoke.android.shell.ApplicationData
+import jp.n624.takupoke.android.shell.ContentView
+import jp.n624.takupoke.android.shell.LocalApplicationData
+import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.android.shell.applyAppLanguage
+import jp.n624.takupoke.android.widget.WidgetDestination
+import jp.n624.takupoke.core.common.MainColor
 
 class MainActivity : ComponentActivity() {
-    private val repository get() = (application as TakupokeApplication).repository
+    private val navigation by viewModels<AppNavigation>()
+    private val data: ApplicationData get() = (application as TakupokeApplication).data
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        applyAppLanguage(this)
+        enableEdgeToEdge()
+        // A recreated activity keeps the intent it already handled.
+        if (savedInstanceState == null) open(intent)
+        val data = data
         setContent {
-            var pendingKind by rememberSaveable { mutableStateOf<String?>(null) }
-            var pendingNotificationMode by rememberSaveable { mutableStateOf<String?>(null) }
-            val picker = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                val kind = pendingKind?.let(MaterialKind::valueOf); pendingKind = null
-                val uri = result.data?.data
-                if (result.resultCode == RESULT_OK && kind != null && uri != null) repository.action(queued = true) { repository.select(kind, uri, result.data!!.flags) }
-            }
-            val permission = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                pendingNotificationMode?.let { repository.notificationChoice(it, granted && Notifications(this).allowed()) }; pendingNotificationMode = null
-            }
-            TakupokeUi(repository, pick = { kind ->
-                pendingKind = kind.name
-                picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (kind == MaterialKind.CHANGES) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
-            }, login = { repository.action { if (repository.prepareAuth()) CustomTabsIntent.Builder().build().launchUrl(this, repository.auth.begin()) } }, notifyPermission = { mode ->
-                if (pendingNotificationMode == null) {
-                    if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) { pendingNotificationMode = mode; permission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                    else repository.notificationChoice(mode, Notifications(this).allowed())
+            val color by data.preferences.mainColor.flow.collectAsState()
+            CompositionLocalProvider(LocalApplicationData provides data) {
+                TakupokeTheme(MainColor.of(color)) {
+                    NotificationPermissionHost(data.notificationCenter)
+                    ContentView(navigation)
                 }
-            })
+            }
         }
-        handleCallback(intent)
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleCallback(intent) }
-    private fun handleCallback(intent: Intent) { intent.data?.takeIf { it.scheme == "jp.n624.takupoke.android" }?.let { uri -> repository.action(queued = true) { repository.finishAuth(uri) }; intent.data = null } }
-    override fun onResume() { super.onResume(); repository.foreground(true); repository.action { repository.activate() } }
-    override fun onPause() { repository.foreground(false); super.onPause() }
-    override fun onStop() { (application as TakupokeApplication).schedule(); super.onStop() }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        open(intent)
+    }
+
+    private fun open(intent: Intent?) {
+        data.notifications.handle(intent)
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        WidgetDestination.of(intent)?.let { navigation.open(it, data) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        data.enterForeground()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) data.enterBackground()
+        super.onStop()
+    }
 }

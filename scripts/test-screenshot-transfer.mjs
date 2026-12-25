@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'takupoke-screenshot-transfer-'));
-const names = ['00-setup', '01-home', '02-links', '03-timetable', '04-settings', '05-materials'];
+const names = ['home-phone-light-ja', 'settings-phone-light-ja', 'settings-phone-light-ja-2'];
 // Independent one-pixel PNG fixture. No captured user or school information.
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5v8AAAAASUVORK5CYII=', 'base64');
 const run = args => spawnSync(process.execPath, ['scripts/screenshot-transfer.mjs', ...args], { encoding: 'utf8' });
@@ -19,12 +19,15 @@ try {
   const output = path.join(temporary, 'output');
   const decoded = run(['decode', log, output]); assert.equal(decoded.status, 0, decoded.stderr);
   names.forEach(name => assert.deepEqual(fs.readFileSync(path.join(output, `${name}.png`)), png));
+  const lines = formatted.split('\n');
   const invalid = [
     formatted.replace(/"sha256":"[a-f0-9]{64}"/, '"sha256":"' + '0'.repeat(64) + '"'),
-    formatted.slice(0, formatted.lastIndexOf('\n')),
-    formatted.replace('00-setup.png', '../outside.png'),
+    lines.slice(0, -1).join('\n'),
+    lines.slice(3).join('\n'),
+    formatted.replaceAll('home-phone-light-ja.png', '../outside.png'),
     formatted.replace('"offset":0', '"offset":1'),
     formatted.replace('"size":68', '"size":2097153'),
+    [...lines, lines[0]].join('\n'),
   ];
   invalid.forEach((value, index) => {
     fs.writeFileSync(log, value);
@@ -32,5 +35,5 @@ try {
     assert.notEqual(run(['decode', log, target]).status, 0);
     assert.equal(fs.existsSync(target), false, 'Invalid logs must not write partial screenshots');
   });
-  console.log('Screenshot transport: round-trip and 5 invalid-log checks passed');
+  console.log('Screenshot transport: round-trip and ' + invalid.length + ' invalid-log checks passed');
 } finally { fs.rmSync(temporary, { recursive: true, force: true }); }

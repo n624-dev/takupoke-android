@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_next_lesson_name">Next Lesson</string>
+    <string name="widget_next_lesson_description">Shows today’s next lesson.</string>
+    <string name="widget_today_name">Today’s Timetable</string>
+    <string name="widget_today_description">Shows today’s lessons in order.</string>
+    <string name="widget_week_name">This Week’s Timetable</string>
+    <string name="widget_week_description">Shows the timetable from Monday to Friday. On Saturday and Sunday, shows next week.</string>
+    <string name="widget_changes_name">Timetable Changes</string>
+    <string name="widget_changes_description">Shows timetable changes from today on.</string>
+    <string name="widget_events_name">School Events</string>
+    <string name="widget_events_description">Shows upcoming school events.</string>
+    <string name="widget_countdown_name">Countdown</string>
+    <string name="widget_countdown_description">Shows up to 3 of the countdowns on Home.</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_next_lesson_name">次の授業</string>
+    <string name="widget_next_lesson_description">今日の次の授業を表示します。</string>
+    <string name="widget_today_name">今日の予定</string>
+    <string name="widget_today_description">今日の授業を順に表示します。</string>
+    <string name="widget_week_name">今週の時間割</string>
+    <string name="widget_week_description">月曜から金曜までの時間割を表示します。土曜と日曜は次の週を表示します。</string>
+    <string name="widget_changes_name">時間割変更一覧</string>
+    <string name="widget_changes_description">今日以降の時間割変更を表示します。</string>
+    <string name="widget_events_name">学校行事</string>
+    <string name="widget_events_description">これからの学校行事を表示します。</string>
+    <string name="widget_countdown_name">カウントダウン</string>
+    <string name="widget_countdown_description">ホームと同じカウントダウンを最大3件表示します。</string>
+</resources>

@@ -3,15 +3,26 @@ package jp.n624.takupoke.android
 import android.app.Application
 import android.content.Context
 import androidx.test.runner.AndroidJUnitRunner
-import okhttp3.RequestBody
+import java.io.IOException
+import jp.n624.takupoke.android.shell.ApplicationData
+import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.common.HttpRequest
+import jp.n624.takupoke.core.common.HttpResponse
 
-/** Test application has no production HTTP transport, even for lifecycle/background work. */
+/** The application of the device tests cannot reach the network, not even from background work. */
 class OfflineRunner : AndroidJUnitRunner() {
-    override fun newApplication(cl: ClassLoader, className: String, context: Context): Application = super.newApplication(cl, OfflineApplication::class.java.name, context)
+    override fun newApplication(cl: ClassLoader, className: String, context: Context): Application =
+        super.newApplication(cl, OfflineApplication::class.java.name, context)
 }
+
 class OfflineApplication : TakupokeApplication() {
-    override fun createRepository() = AppRepository(this, RejectNetwork)
+    override fun createData() = ApplicationData(this, OfflineNetwork)
+
+    /** The scheduled check may become due during a test. With no files of its own it would give back the permissions of the test's files. */
+    override suspend fun refreshInBackground() = Unit
 }
-object RejectNetwork : Transport {
-    override fun request(url: String, headers: Map<String, String>, body: RequestBody?, maxBytes: Int, head: Boolean): HttpResult = throw IllegalStateException("Unexpected network request rejected by offline test transport")
+
+object OfflineNetwork : HttpNetwork {
+    override suspend fun read(request: HttpRequest, maximum: Int): HttpResponse =
+        throw IOException("Device tests have no network")
 }

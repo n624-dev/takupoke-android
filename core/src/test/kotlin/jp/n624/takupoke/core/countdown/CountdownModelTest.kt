@@ -1,0 +1,159 @@
+package jp.n624.takupoke.core.countdown
+
+import java.time.Instant
+import java.util.UUID
+import jp.n624.takupoke.core.common.MemoryDocumentStore
+import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.dateInJapan
+import jp.n624.takupoke.core.events.CountdownSourceEvidence
+import jp.n624.takupoke.core.events.SchoolEventsPayload
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+
+class CountdownModelTest {
+    private val documents = MemoryDocumentStore()
+    private val schoolData = MemoryDocumentStore()
+    private val delivery = FakeCountdownDelivery()
+    private var alarm: Instant? = null
+    private var now = day("2032-06-01").dateInJapan(12)!!
+    private var inputs: CountdownInputs? = events(
+        event("announce", "試験発表", "行事メモ", "2032-05-27"), event("exam", "架空試験", "テスト", "2032-06-10", "2032-06-12"),
+        event("fair", "架空行事", "行事メモ", "2032-06-20"),
+    )
+    private val model = open()
+
+    private fun open() = CountdownModel(
+        CountdownStore(documents, schoolData),
+        CountdownReminders(documents, delivery, { alarm = it }, { delivery.shown.keys.toSet() }, { now }),
+        delivery, { inputs }, Dispatchers.Unconfined, Dispatchers.Unconfined, { now },
+    )
+
+    private fun event(id: String, title: String, tag: String, first: String, last: String = first) =
+        SchoolEventsPayload.IdentifiedEvent(id, title, tag, listOf(SchoolEventsPayload.Range(first, last)))
+
+    private fun events(vararg events: SchoolEventsPayload.IdentifiedEvent) = CountdownInputs(
+        events = mapOf(2032 to SchoolEventsPayload(2032, "fictional", null, events.toList())),
+        sourceEvidence = mapOf(2032 to CountdownSourceEvidence(CountdownAvailability.available, null)),
+        loadedPeriod = SchoolDataPeriod(2032, 1),
+    )
+
+    private val notifying = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+
+    private fun personal(first: String) = CountdownRegistration(
+        UUID.randomUUID(), CountdownRegistration.Target.Personal(dates("架空予定A", first)), notifying,
+    )
+
+    @Test fun `registrations are shown, reserved and withdrawn`() = runBlocking {
+        model.update()
+        assertFalse(model.state.value.isConfigured)
+        val registration = personal("2032-06-05")
+        assertTrue(model.save(registration))
+        val card = model.state.value.homeCards.single()
+        assertEquals("1件予約済み", model.state.value.notificationStatuses[card.noticeTarget])
+        assertEquals(day("2032-06-04").dateInJapan(20), alarm)
+        assertNotNull(model.state.value.notificationCard(card.noticeTarget))
+        val reopened = open()
+        reopened.update()
+        assertEquals(model.state.value.cards, reopened.state.value.cards)
+        assertTrue(model.delete(registration.id))
+        assertTrue(model.state.value.cards.isEmpty())
+        assertNull(alarm)
+    }
+
+    @Test fun `a failed write keeps the previous settings`() = runBlocking {
+        model.update()
+        documents.beforeWrite = { error("fictional") }
+        assertFalse(model.save(personal("2032-06-05")))
+        assertTrue(model.state.value.library.registrations.isEmpty())
+        assertNotNull(model.state.value.feedback)
+        Unit
+    }
+
+    @Test fun `a school registration follows the published dates and holds unconfirmed ones`() = runBlocking {
+        val reference = CountdownEventReference(2032, "fair")
+        val registration = CountdownRegistration(
+            UUID.randomUUID(), CountdownRegistration.Target.School(reference, dates("架空行事", "2032-06-20")), notifying,
+        )
+        model.update()
+        assertTrue(model.save(registration))
+        assertNotNull(alarm)
+        inputs = events(event("fair", "架空行事", "行事メモ", "2032-06-25"))
+        model.update()
+        assertEquals(day("2032-06-25"), model.state.value.cards.single().dates?.start)
+        assertEquals(day("2032-06-24").dateInJapan(20), alarm)
+        inputs = inputs!!.copy(sourceEvidence = emptyMap())
+        model.update()
+        assertEquals(CountdownAvailability.sourcePending, model.state.value.cards.single().availability)
+        assertNull(alarm)
+        inputs = events()
+        model.update()
+        assertEquals(CountdownAvailability.missingEvent, model.state.value.cards.single().availability)
+        assertEquals(day("2032-06-25"), model.state.value.cards.single().dates?.start)
+    }
+
+    @Test fun `the automatic school exam takes its progress from the announcement until it is changed`() = runBlocking {
+        model.update()
+        val automatic = CountdownAutomatic(enabled = true, preferences = notifying.copy(progressEnabled = true))
+        assertTrue(model.save(automatic))
+        val progress = assertNotNull(model.state.value.automaticProgress)
+        assertEquals(day("2032-05-27"), progress.origin.date)
+        assertEquals(1, model.state.value.automaticSchoolExams.size)
+
+        val late = CountdownOriginEdit.Change(progress.key, day("2032-06-10"), useUnlinked = false)
+        assertFalse(model.save(automatic, late))
+        val other = CountdownExamProgressKey.School(CountdownEventReference(2032, "other"))
+        assertFalse(model.save(automatic, CountdownOriginEdit.Change(other, day("2032-06-01"), useUnlinked = false)))
+        assertTrue(model.save(automatic, late.copy(date = day("2032-06-01"))))
+        assertEquals(CountdownProgressOrigin.Custom(day("2032-06-01")), model.state.value.automaticProgress?.origin)
+        assertEquals(day("2032-06-01"), model.previewAutomatic(model.state.value.library.automatic).progress?.origin?.date)
+        assertTrue(model.save(automatic, late.copy(date = null)))
+        assertIs<CountdownProgressOrigin.Announcement>(model.state.value.automaticProgress?.origin)
+        Unit
+    }
+
+    @Test fun `the class exam explains missing classes and unopened documents`() = runBlocking {
+        model.update()
+        model.save(CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass))
+        assertEquals(CountdownAvailability.noClass, model.state.value.cards.single().availability)
+        inputs = inputs!!.copy(selection = CountdownClassSelection(listOf("1_1"), false))
+        model.update()
+        assertEquals(CountdownAvailability.loading, model.state.value.cards.single().availability)
+        inputs = inputs!!.copy(loadedPeriod = null)
+        model.update()
+        assertEquals(CountdownAvailability.expired, model.state.value.cards.single().availability)
+    }
+
+    @Test fun `damaged storage keeps the original until the user resets it`() = runBlocking {
+        val damaged = "{broken".encodeToByteArray()
+        documents.write("countdown/library", damaged)
+        model.update()
+        assertEquals(CountdownState.StorageState.corrupt, model.state.value.storageState)
+        assertFalse(model.save(personal("2032-06-05")))
+        model.retryStorageLoad()
+        model.stopNoticesWhileStorageIsUnavailable()
+        assertContentEquals(damaged, documents.read("countdown/library"))
+        model.recoverCorruptStorage()
+        assertEquals(CountdownState.StorageState.ready, model.state.value.storageState)
+        assertTrue(model.save(personal("2032-06-05")))
+    }
+
+    @Test fun `missing inputs keep the cards and reminders`() = runBlocking {
+        model.update()
+        model.save(personal("2032-06-05"))
+        val before = model.state.value
+        inputs = null
+        now = now.plusSeconds(60)
+        model.update()
+        assertEquals(before, model.state.value)
+        assertNotNull(alarm)
+        Unit
+    }
+}

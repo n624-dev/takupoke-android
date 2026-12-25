@@ -1,0 +1,62 @@
+package jp.n624.takupoke.android.status
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.UUID
+import jp.n624.takupoke.android.shell.ApplicationData
+import jp.n624.takupoke.core.common.SchoolDate
+import jp.n624.takupoke.core.status.AppStatusEvidence
+import jp.n624.takupoke.core.status.DeviceStatusEvidence
+import jp.n624.takupoke.core.status.DistributedEvidence
+import jp.n624.takupoke.core.status.FileStatusEvidence
+import jp.n624.takupoke.core.status.StatusCheckCenter
+import jp.n624.takupoke.core.status.StatusFileChecks
+
+/** What the status screens need from the timetable files. */
+interface StatusScreenFiles : StatusFileChecks {
+    /** Reads the files' current state and recomposes when it changes. */
+    @Composable
+    fun evidence(): FileStatusEvidence
+
+    /** Progress of the status check's own file run. */
+    @Composable
+    fun Progress(run: UUID)
+
+    /** The Timetable Files screen; null while there is none. */
+    val screen: (@Composable () -> Unit)?
+
+    /** The record of file updates, without file names, contents or addresses. */
+    fun diagnosticsReport(): String
+}
+
+/** One instance in [ApplicationData], so that the check's progress and result survive leaving the screen. */
+class AppStatusSources(private val application: ApplicationData, val files: StatusScreenFiles) {
+    val check = StatusCheckCenter(
+        application.schoolEvents, application.links, application.mappings, application.times, application.syllabus,
+        application.serviceStatus, files,
+        canCheckDistributedData = { application.state.value.readyForCurrentPeriod && !application.account.busy.value }, application.scope,
+    )
+
+    /** Recomposes with every model that the status depends on. */
+    @Composable
+    fun evidence(): AppStatusEvidence {
+        val events by application.schoolEvents.state.collectAsStateWithLifecycle()
+        val links by application.links.state.collectAsStateWithLifecycle()
+        val mappings by application.mappings.state.collectAsStateWithLifecycle()
+        val times by application.times.state.collectAsStateWithLifecycle()
+        val syllabus by application.syllabus.state.collectAsStateWithLifecycle()
+        val services by application.serviceStatus.state.collectAsStateWithLifecycle()
+        val state by application.state.collectAsStateWithLifecycle()
+        val year by application.preferences.eventsSelectedSchoolYear.flow.collectAsStateWithLifecycle()
+        // The evidence reads the events from their model; this read makes a change of them recompose.
+        events.sourcePresentationRevision
+        val device = DeviceStatusEvidence(
+            state.networkPath, state.readyForCurrentPeriod, state.loadedPeriod?.schoolYear, state.retentionFailureMessage,
+        )
+        return AppStatusEvidence(
+            application.schoolEvents, DistributedEvidence(links, mappings, times, syllabus), services, files.evidence(),
+            device, AppStatusEvidence.selectedYear(year, SchoolDate.today()),
+        )
+    }
+}

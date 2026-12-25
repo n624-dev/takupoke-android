@@ -1,0 +1,244 @@
+package jp.n624.takupoke.core.pdf
+
+import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.recovery.RecoveryManualComparison
+import jp.n624.takupoke.core.special.TimetableLessonNames
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+
+private fun text(value: String, x: Double, y: Double, step: Double = 4.0) = value.mapIndexed { index, character ->
+    PDFGlyph(character.toString(), x + index * step, y - 3, step, 6.0)
+}
+
+private fun h(y: Double) = PDFRule(10.0, y, 1100.0, y)
+private fun v(x: Double, top: Double, bottom: Double) = PDFRule(x, top, x, bottom)
+
+/** A made-up timetable with three classes; every cell but a few is empty. */
+private fun timetable(): PDFPageLayout {
+    val lines = listOf(60.0, 80.0, 100.0, 160.0, 220.0, 280.0).map(::h) +
+        listOf(20.0, 50.0, 100.0).map { v(it, 60.0, 280.0) } +
+        (0..40).map { v(100 + it * 20.0, 60.0, 80.0) } +
+        (0..20).map { v(100 + it * 40.0, 100.0, 280.0) }
+    val classes = listOf(Triple("1", "ZZ", 130.0), Triple("2", "YY", 190.0), Triple("AI", "3", 250.0))
+    val glyphs = text("令和14年度前期時間割", 200.0, 20.0) +
+        (0 until 40).flatMap { text("${it % 8 + 1}", 108 + it * 20.0, 70.0) } +
+        classes.flatMap { (grade, label, y) -> text(grade, 30.0, y) + text(label, 70.0, y) } +
+        text("架空科目Q", 104.0, 112.0) + text("架空教員Q", 104.0, 130.0) + text("架空室Q", 104.0, 148.0) +
+        text("架空X・架空Y", 104.0, 172.0) + text("教員X・教員Y", 104.0, 190.0) + text("・架空室Y", 104.0, 208.0) +
+        text("架空科目Z", 264.0, 232.0)
+    return PDFPageLayout(1100.0, 600.0, glyphs, lines)
+}
+
+private fun PDFPageLayout.replacing(top: Double, bottom: Double, glyphs: List<PDFGlyph>) =
+    copy(glyphs = this.glyphs.filterNot { it.x >= 100 && it.x < 140 && it.cy > top && it.cy < bottom } + glyphs)
+
+private fun parallelFields(fields: List<String>) =
+    timetable().replacing(160.0, 220.0, fields.flatMapIndexed { index, value -> text(value, 104.0, 172 + index * 18.0, 2.0) })
+
+private fun parse(page: PDFPageLayout, check: () -> Unit = {}) =
+    PDFSchoolParser.parse(listOf(page), MaterialKind.timetable, "synthetic-digest", "synthetic.pdf", check)
+
+private fun PDFAnalysis.lesson(className: String) = lessons.first { it.className == className }
+
+@Serializable
+private data class ReferencePage(val width: Double, val height: Double, val glyphs: List<PDFGlyph>, val lines: List<PDFRule>)
+
+class TimetablePDFTest {
+    @Test
+    fun readsPeriodsParallelLessonsAndEmptyRooms() {
+        val result = parse(timetable())
+        assertEquals(PDFAnalysis.parserVersion, result.version)
+        assertEquals(2032 to "前期", result.schoolYear to result.term)
+        assertEquals(8, result.lessons.size)
+        val parallel = result.lessons.filter { it.className == "2_YY" }
+        assertEquals(listOf(1, 1, 2, 2), parallel.map { it.period })
+        assertEquals(listOf("", "架空室Y", "", "架空室Y"), parallel.map { it.names.room })
+        assertEquals(listOf("架空X", "架空Y", "架空X", "架空Y"), parallel.map { it.names.subject })
+        assertEquals(listOf(2, 2), result.lessons.filter { it.className == "AI_3" }.map { it.weekday })
+    }
+
+    @Test
+    fun matchesTheResultsOfTheIOSParser() {
+        val json = Json { ignoreUnknownKeys = true }
+        val source = assertNotNull(javaClass.getResource("/ios-parity-pdf.json")).readText()
+        val cases = json.decodeFromString<JsonObject>(source).getValue("pdf").jsonArray.map { it as JsonObject }
+        assertEquals(9, cases.size)
+        for (case in cases) {
+            val id = case.getValue("id").jsonPrimitive.content
+            val pages = json.decodeFromJsonElement<List<ReferencePage>>(case.getValue("pages"))
+                .map { PDFPageLayout(it.width, it.height, it.glyphs, it.lines) }
+            val expected = case.getValue("expected") as JsonObject
+            fun read() = PDFSchoolParser.parse(pages, MaterialKind.timetable, "digest", "name")
+            val error = expected["error"]?.jsonPrimitive?.content
+            if (error != null) {
+                assertEquals(error, assertFailsWith<PDFParseError>(id) { read() }.stage?.diagnosticCode, id)
+                continue
+            }
+            val result = read()
+            assertEquals(expected.getValue("schoolYear").jsonPrimitive.int, result.schoolYear, id)
+            assertEquals(expected.getValue("term").jsonPrimitive.content, result.term, id)
+            assertEquals(json.decodeFromJsonElement<List<PDFLesson>>(expected.getValue("lessons")), result.lessons, id)
+        }
+    }
+
+    @Test
+    fun comparisonContainsOnlyProvenEmptySlots() {
+        val analysis = parse(timetable())
+        val previous = assertNotNull(analysis.strictComparisonSnapshot())
+        assertEquals(120, previous.scope.slots.size)
+        assertTrue(previous.complete)
+        val blank = RecoveryManualComparison.Slot("1_ZZ", "1", 3)
+        assertEquals(emptyList(), previous.entries[blank])
+        assertEquals(2, previous.entries[RecoveryManualComparison.Slot("2_YY", "1", 1)]?.size)
+        assertFailsWith<IllegalStateException> { analysis.strictComparisonSnapshot { error("stop") } }
+
+        assertNull(analysis.copy(strictTimetableSlots = analysis.strictTimetableSlots?.dropLast(1)).strictComparisonSnapshot())
+        val old = assertNotNull(analysis.copy(strictTimetableSlots = null).strictComparisonSnapshot())
+        assertNull(old.entries[blank])
+        assertFalse(RecoveryManualComparison.compare(previous, old).available)
+    }
+
+    @Test
+    fun anUnreadStripDoesNotProveAnEmptySlot() {
+        val complete = parse(timetable())
+        val page = timetable()
+        val separated = page.copy(lines = page.lines + v(103.0, 100.0, 160.0), glyphs = page.glyphs + text("未", 100.4, 112.0, 1.0))
+        val partial = parse(separated)
+        assertNotNull(complete.strictTimetableSlots)
+        assertEquals(complete.lessons, partial.lessons)
+        assertNull(partial.strictTimetableSlots)
+    }
+
+    @Test
+    fun usesTheFirstYearAndKeepsMissingTrailingFieldsEmpty() {
+        val page = timetable()
+        assertEquals(2032, parse(page.copy(glyphs = page.glyphs + text("2040年度", 500.0, 20.0))).schoolYear)
+        val lesson = parse(parallelFields(listOf("架空項目A", "架空項目B"))).lesson("2_YY")
+        assertEquals(TimetableLessonNames("架空項目A", "架空項目B", ""), lesson.names)
+        assertEquals("架空項目A\n架空項目B", lesson.sourceText)
+    }
+
+    @Test
+    fun unalignedParallelFieldsStopTheWholeTable() {
+        val error = assertFailsWith<PDFParseError> {
+            parse(parallelFields(listOf("架空科目A・架空科目B", "架空教員A・架空教員B", "架空室A")))
+        }
+        assertEquals(PDFParseError.Code.ambiguous to Stage.parallelLessons, error.code to error.stage)
+        assertEquals(2, error.cell?.classRow)
+        val emptySubject = assertFailsWith<PDFParseError> { parse(parallelFields(listOf("・架空科目B", "教員A・教員B", "室A・室B"))) }
+        assertEquals(Stage.emptySubject, emptySubject.stage)
+        val page = timetable()
+        val damaged = page.copy(glyphs = page.glyphs.map { if (it.cx > 50 && it.cx < 100 && it.text == "Y") it.copy(text = "?") else it })
+        assertFailsWith<PDFParseError> { parse(damaged) }
+    }
+
+    @Test
+    fun aSingleCompoundFieldStaysLiteral() {
+        val single = listOf("架空科目A", "架空教員A", "架空室A")
+        val compound = listOf("架空科目A・架空科目B", "架空教員A・架空教員B", "架空室A・架空室B")
+        for (role in 0..2) {
+            val fields = single.mapIndexed { index, value -> if (index == role) compound[index] else value }
+            val lessons = parse(parallelFields(fields)).lessons.filter { it.className == "2_YY" }
+            assertEquals(listOf(1, 2), lessons.map { it.period })
+            assertTrue(lessons.all { listOf(it.names.subject, it.names.teacher, it.names.room) == fields })
+        }
+    }
+
+    @Test
+    fun onlyRepeatedHalfwidthVoicingMarksOfARoomCollapse() {
+        val cases = mapOf(
+            "架空室ｶﾞﾞﾞ" to "架空室ｶﾞ", "架空室ﾊﾟﾟ" to "架空室ﾊﾟ", "架空室ﾞﾞ" to "架空室ﾞﾞ", "架空室ｶﾞﾟﾟ" to "架空室ｶﾞﾟﾟ",
+            "架空室ｶﾞXﾞﾞ" to "架空室ｶﾞXﾞﾞ", "架空室か\u3099\u3099" to "架空室か\u3099\u3099",
+        )
+        for ((input, expected) in cases) assertEquals(expected, PDF239TimetableRoomText.collapsingRepeatedVoicingMarks(input))
+    }
+
+    @Test
+    fun tallTypeKeepsTheOrderOfTheLines() {
+        val expected = listOf("架空科目A", "架空教員B", "架空教室C")
+        val tops = listOf(114.0, 110.0, 142.0)
+        val heights = listOf(4.0, 30.0, 6.0)
+        for (split in listOf(false, true)) {
+            val glyphs = expected.flatMapIndexed { row, value ->
+                value.mapIndexed { index, character ->
+                    val line = row * 10 + if (split && index >= 2) 1 else 0
+                    PDFGlyph("$character", 104 + index * 4.0, tops[row], 4.0, heights[row], line, row * 100 + index)
+                }
+            }
+            val page = timetable().replacing(100.0, 160.0, glyphs)
+            assertEquals(expected, PDF239Grid(page).timetableText(PDFBox(100.0, 100.0, 140.0, 160.0)))
+            assertEquals(expected.joinToString("\n"), parse(page).lesson("1_ZZ").sourceText)
+        }
+    }
+
+    @Test
+    fun sourceOrderKeepsOverlappingLinesOfMixedSizeSeparate() {
+        val expected = listOf("架空αQⅣ", "架空担当R", "架空部屋S")
+        val glyphs = expected.flatMapIndexed { row, value ->
+            value.mapIndexed { i, character ->
+                PDFGlyph("$character", 109.0, 110 + row * 1.5, 5.0, if (i % 2 == 0) 7.0 else 3.0, row, (2 - row) * 100 + i)
+            }
+        }
+        assertEquals(expected.joinToString("\n"), parse(timetable().replacing(100.0, 160.0, glyphs)).lesson("1_ZZ").sourceText)
+    }
+
+    @Test
+    fun lineFragmentsJoinOnlyWhenAlignedAndInOrder() {
+        val box = PDFBox(0.0, 0.0, 100.0, 100.0)
+        val left = PDFGlyph("架空", 10.0, 10.0, 8.0, 6.0, 0, 2)
+        val right = PDFGlyph("Q", 19.0, 10.0, 4.0, 6.0, 1, 1)
+        fun grid(vararg glyphs: PDFGlyph) = PDF239Grid(PDFPageLayout(100.0, 100.0, glyphs.toList(), emptyList()))
+        assertEquals(listOf("架空Q"), grid(right, left).timetableText(box))
+        assertEquals(2, grid(right, left).text(box).size)
+        val overlap = assertFailsWith<PDFParseError> { grid(left, right.copy(x = 12.0)).timetableText(box) }
+        assertEquals(Stage.fragmentOverlap, overlap.stage)
+        assertEquals(listOf("架空", "Q"), grid(right.copy(y = 11.2), left).timetableText(box))
+        assertEquals(2, grid(right.copy(height = 4.0), left).timetableText(box).size)
+        // A small overhang is accepted while the text order agrees with the positions.
+        assertEquals(listOf("架空Q"), grid(left, right.copy(x = 17.0, sourceOrder = 3)).timetableText(box))
+        assertFailsWith<PDFParseError> { grid(left, right.copy(x = 17.0)).timetableText(box) }
+    }
+
+    @Test
+    fun incompleteOrRepeatedSourceOrderIsAmbiguous() {
+        val a = PDFGlyph("架", 10.0, 10.0, 5.0, 6.0, 0, 1)
+        for (b in listOf(a.copy(text = "空"), a.copy(sourceOrder = null), a.copy(sourceLine = null, sourceOrder = 2))) {
+            assertFailsWith<PDFParseError> { PDF239Grid.contentRows(listOf(a, b)) }
+        }
+    }
+
+    @Test
+    fun firstYearLessonsMoveToTheDepartmentNamedInTheRawSubject() {
+        val subjects = mapOf(
+            "架空科目（CN）" to "1_CN", "CN架空CN" to "1_CN", "架空IT演習" to "1_IT", "架空科目 ES" to "1_ES", "架空CN／IT" to "1_1",
+            "CN ES IT" to "1_1", "架空科目" to "1_1", "架空 DESIGN" to "1_1", "架空科目 it" to "1_1",
+        )
+        for ((subject, expected) in subjects) for (source in listOf("1_1", "1_2", "2_CN", "AI_1")) {
+            val names = TimetableLessonNames(subject, "架空CN", "架空IT", subjectFullName = "架空正式ES")
+            val original = PDFLesson(source, 1, 1, names, "$subject\n架空CN\n架空IT", 1)
+            val moved = PDFClassAssignment.assign(original)
+            assertEquals(if (source.startsWith("1_") && expected != "1_1") expected else source, moved.className)
+            assertEquals(names, moved.names)
+            assertEquals(moved, PDFClassAssignment.assign(moved))
+            assertEquals(source.takeIf { it != moved.className }, moved.sourceClassName)
+        }
+    }
+
+    @Test
+    fun displayBreaksAreRemovedWithoutChangingTheStoredText() {
+        assertEquals("架空科目Q架空教員R架空部屋S", PDFDisplayText.continuous("架空\r\n科目Q\n架空教員R\u2028架空部屋S"))
+    }
+}
