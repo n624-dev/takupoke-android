@@ -62,7 +62,9 @@ internal class LessonRows(
         val timeBeside = short != null && !narrow
         val free = if (timeBeside) beside else below
         val className = if (showsClass) lesson.className else ""
-        fun details(room: String, teacher: String = "") = joined(if (narrow) lesson.periodText else "", if (timeBeside) "" else lesson.timeText, room, teacher, className)
+        fun details(room: String, teacher: String = "") = joined(
+            if (narrow) lesson.periodText else "", if (timeBeside) "" else lesson.timeText, room, teacher, className,
+        )
         val room = if (isEnlarged) lesson.room else lesson.rooms.firstOrNull { detail(details(it)) <= free } ?: lesson.rooms.last()
         // The teacher comes last: it never adds a line, shortens another name or keeps the text from being enlarged.
         val teacher = if (showsTeacher) lesson.cell?.teacher.orEmpty() else ""
@@ -137,10 +139,14 @@ internal class LessonRows(
         // The count stands beside the heading, because a line of its own would cost a lesson.
         val others = if (count < lessons.size) moreText(lessons.size - count) else null
         val rows = lessons.take(count).map { lesson ->
-            val free = width - leadingWidth(lesson.periodText, widestPeriod) - spacing - symbolWidth(lesson)
+            val whole = width - symbolWidth(lesson)
+            val besidePeriod = whole - leadingWidth(lesson.periodText, widestPeriod) - spacing
+            // The largest text sizes leave out the periods, as in `short`.
+            val showsPeriod = besidePeriod >= leastName
+            val free = if (showsPeriod) besidePeriod else whole
             val subject = lesson.subjects.firstOrNull { subjectWidth(it, 13.0) <= free } ?: lesson.subjects.last()
             val name = WidgetText(subject, 13.0, WidgetTextWeight.medium, label = lesson.subject)
-            WidgetRow(listOfNotNull(period(lesson), limited(name, free), symbol(lesson)), spacing)
+            WidgetRow(listOfNotNull(if (showsPeriod) period(lesson) else null, limited(name, free), symbol(lesson)), spacing)
         }
         return WidgetColumn(listOf(WidgetSpace(2.0), WidgetRow(listOfNotNull(heading, others), spacing, fill = 0)) + rows, 2.0)
     }
