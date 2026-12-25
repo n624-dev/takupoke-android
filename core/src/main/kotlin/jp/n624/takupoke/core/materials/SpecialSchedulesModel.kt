@@ -16,6 +16,7 @@ import jp.n624.takupoke.core.recovery.recoveryKind
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAvailability
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleSource
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,9 @@ import kotlinx.coroutines.withContext
 val SpecialScheduleKind.source: Source
     get() = if (this == SpecialScheduleKind.exam) Source.exam else Source.examReturn
 
+/** The text-free positions around one lesson, requested by the user. Never saved. */
+data class ReturnPositionsReport(val lesson: SpecialScheduleLesson, val text: String)
+
 data class SpecialSchedulesModelState(
     val records: Map<SpecialScheduleKind, SpecialScheduleRecord> = emptyMap(),
     val sources: Map<SpecialScheduleKind, SpecialScheduleSource> = emptyMap(),
@@ -37,6 +41,8 @@ data class SpecialSchedulesModelState(
     val scheduleAnalyses: List<SpecialScheduleAnalysis> = emptyList(),
     /** Changes only with [scheduleAnalyses]. */
     val scheduleGeneration: UUID = UUID.randomUUID(),
+    /** Kept only until the next operation. */
+    val returnPositions: ReturnPositionsReport? = null,
     val operation: FileOperationState = FileOperationState(),
 ) {
     val ready: Boolean get() = operation.ready
@@ -105,6 +111,7 @@ class SpecialSchedulesModel(
             analysisPDFURLs = projection.analysisPDFURLs,
             rejectedRecoveryKinds = projection.display.rejected,
             scheduleAnalyses = analyses,
+            returnPositions = null,
             scheduleGeneration = if (analyses == old.scheduleAnalyses) old.scheduleGeneration else UUID.randomUUID(),
         )
     }
@@ -130,6 +137,7 @@ class SpecialSchedulesModel(
     ) {
         if (operation.busy || isRetired) return
         reportedKind = kind
+        mutableState.update { it.copy(returnPositions = null) }
         perform(success, succeeded = { succeeded() }) { store, control ->
             control.check()
             work(store, control)
@@ -153,6 +161,28 @@ class SpecialSchedulesModel(
     fun analyzePDF(kind: SpecialScheduleKind) {
         start(kind, tr("%@を解析して保存しました。", kind.title)) { store, control ->
             pipeline(store, kind, FilePipeline.Reason.manual, control) { isolated, inner -> analyze(isolated, kind, inner) }
+        }
+    }
+
+    /** Reads the saved original of the shown return timetable again and records positions only. Saves nothing. */
+    fun diagnoseReturnLesson(lesson: SpecialScheduleLesson) {
+        var report: String? = null
+        start(
+            kind = null,
+            success = tr("位置情報を取得しました。コピーして開発相談へ貼り付けてください。"),
+            succeeded = { mutableState.update { it.copy(returnPositions = report?.let { text -> ReturnPositionsReport(lesson, text) }) } },
+        ) { store, control ->
+            val check = pdfCheck(control)
+            val url = store.savedURL(SpecialScheduleKind.examReturn)
+            val record = store.records[SpecialScheduleKind.examReturn]
+            if (url == null || record == null || lesson !in record.analysis.lessons) throw PDFParseError(PDFParseError.Code.storage)
+            val text = try {
+                files.analyzer.returnPositions(url, lesson, record.digest, record.originalName, check)
+            } catch (error: Exception) {
+                throw error as? PDFParseError ?: PDFParseError(PDFParseError.Code.unreadable)
+            }
+            check()
+            report = text ?: throw PDFParseError(PDFParseError.Code.unsupported)
         }
     }
 

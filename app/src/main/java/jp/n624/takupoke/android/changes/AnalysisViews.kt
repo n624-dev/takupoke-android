@@ -186,7 +186,16 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
             removeSelection = { model.removeSelection(kind) },
             openLesson = { lesson ->
                 val time = record?.analysis?.timeRange(lesson)
-                navigator.push("special-lesson") { SpecialLessonDetail(lesson, time, navigator::pop) }
+                navigator.push("special-lesson") {
+                    val current by model.state.collectAsState()
+                    val positions = ReturnPositionsState(
+                        current.operation.shown(), current.returnPositions?.takeIf { it.lesson == lesson }?.text, current.message, current.failed,
+                    )
+                    SpecialLessonDetail(
+                        lesson, time, navigator::pop, positions.takeIf { kind == SpecialScheduleKind.examReturn },
+                        diagnose = { model.diagnoseReturnLesson(lesson) }, cancel = { model.cancelCurrentOperation() },
+                    )
+                }
             },
             recover = {
                 navigator.push("pdf-recovery") {

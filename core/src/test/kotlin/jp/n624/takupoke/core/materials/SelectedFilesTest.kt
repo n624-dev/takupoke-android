@@ -68,6 +68,9 @@ class SelectedFilesTest {
         @Volatile
         var failure: PDFParseError? = null
 
+        @Volatile
+        var positionsAvailable = true
+
         override fun timetable(file: File, digest: String, name: String, check: () -> Unit): PDFAnalysis {
             failure?.let { throw it }
             val lesson = PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)
@@ -85,8 +88,11 @@ class SelectedFilesTest {
             check: () -> Unit,
         ): SpecialScheduleAnalysis {
             failure?.let { throw it }
-            return exam(digest, name)
+            return exam(digest, name).copy(kind = kind)
         }
+
+        override fun returnPositions(file: File, lesson: SpecialScheduleLesson, digest: String, name: String, check: () -> Unit) =
+            "positions of ${lesson.date}".takeIf { positionsAvailable }
     }
 
     private object Unobserved : SelectedFileObserving {
@@ -234,6 +240,34 @@ class SelectedFilesTest {
         val state = models.specials.state.value
         assertNull(state.sources[SpecialScheduleKind.exam])
         assertTrue(state.acquisitionAttempts.getValue(SpecialScheduleKind.exam).failedToAcquire)
+    }
+
+    @Test
+    fun positionsOfAReturnLessonAreKeptUntilTheNextOperation() {
+        val models = open()
+        val kind = SpecialScheduleKind.examReturn
+        fun state() = models.specials.state.value
+        onMain { models.specials.importPDF(ScopedMaterialSelection(EXAM), kind) }
+        models.settle()
+        val lesson = state().records.getValue(kind).analysis.lessons.first()
+
+        onMain { models.specials.diagnoseReturnLesson(lesson) }
+        models.settle()
+        assertEquals(ReturnPositionsReport(lesson, "positions of ${lesson.date}"), state().returnPositions)
+        assertFalse(state().failed)
+
+        analyzer.positionsAvailable = false
+        onMain { models.specials.diagnoseReturnLesson(lesson) }
+        models.settle()
+        assertNull(state().returnPositions)
+        assertTrue(state().failed)
+
+        analyzer.positionsAvailable = true
+        onMain { models.specials.diagnoseReturnLesson(lesson.copy(period = 6)) }
+        models.settle()
+        assertNull(state().returnPositions)
+        assertTrue(state().failed)
+        assertEquals(1, state().records.size)
     }
 
     @Test

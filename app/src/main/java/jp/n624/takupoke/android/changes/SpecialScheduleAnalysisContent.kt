@@ -10,10 +10,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.shell.DisclosureGroup
 import jp.n624.takupoke.android.shell.LabeledContent
+import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.status.StatusRow
+import jp.n624.takupoke.android.status.copyPrivately
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.pdf.PDFDisplayText
@@ -167,6 +170,9 @@ internal fun SpecialLessonDetail(
     lesson: SpecialScheduleLesson,
     time: String?,
     onBack: () -> Unit,
+    positions: ReturnPositionsState? = null,
+    diagnose: () -> Unit = {},
+    cancel: () -> Unit = {},
 ) {
     DetailPage(tr("授業詳細"), onBack) {
         section {
@@ -179,6 +185,41 @@ internal fun SpecialLessonDetail(
             LabeledContent(tr("教室"), writtenOr(lesson.room))
             DisclosureGroup(tr("元のセルの記載")) { SelectableText(lesson.lines.joinToString("\n")) }
         }
+        if (positions != null) section(tr("見出し混入の調査")) { ReturnPositionsRows(positions, diagnose, cancel) }
+    }
+}
+
+/** The state of recording positions for the shown lesson of a return timetable. */
+internal data class ReturnPositionsState(
+    val operation: OperationState = OperationState(),
+    val report: String? = null,
+    val message: String? = null,
+    val failed: Boolean = false,
+)
+
+@Composable
+private fun ReturnPositionsRows(state: ReturnPositionsState, diagnose: () -> Unit, cancel: () -> Unit) {
+    val context = LocalContext.current
+    // Messages of operations started elsewhere do not belong here.
+    var requested by rememberSaveable { mutableStateOf(false) }
+    var copied by rememberSaveable { mutableStateOf(false) }
+    val operation = state.operation
+    ActionRow(tr("位置情報を取得"), Modifier.testTag("return-positions-get"), enabled = operation.idle) {
+        requested = true
+        copied = false
+        diagnose()
+    }
+    if (state.report != null) {
+        val label = tr("位置情報をコピー")
+        ActionRow(label, Modifier.testTag("return-positions-copy"), enabled = operation.idle) {
+            copyPrivately(context, label, state.report)
+            copied = true
+        }
+        if (copied) SecondaryText(tr("位置情報をコピーしました。"))
+    }
+    if (operation.busy) LoadingRow(tr("位置情報を取得中⋯"), cancel = cancel.takeUnless { operation.cancellationRequested })
+    if (requested && state.message != null) {
+        if (state.failed) WarningRow(state.message) else SecondaryText(state.message)
     }
 }
 

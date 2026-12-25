@@ -93,5 +93,18 @@ class AnalysisContentTest {
         show { SpecialLessonDetail(lesson, "09:00〜09:50", {}) }
         compose.onNodeWithText("架空科目A").assertIsDisplayed()
         compose.onAllNodesWithText(tr("記載なし")).assertCountEquals(2)
+        compose.onAllNodesWithText(tr("見出し混入の調査")).assertCountEquals(0)
+    }
+
+    @Test fun returnLessonOffersItsPositions() {
+        var requests = 0
+        val lesson = SpecialScheduleLesson("2032-04-05", "1_ZZ", 2, 2, 2, null, listOf("架空科目A"), 1)
+        show { SpecialLessonDetail(lesson, null, {}, ReturnPositionsState(message = "架空の結果"), diagnose = { requests += 1 }) }
+        compose.onAllNodesWithText("架空の結果").assertCountEquals(0)
+        compose.onAllNodesWithText(tr("位置情報をコピー")).assertCountEquals(0)
+        revealTag("return-positions-get")
+        compose.onNodeWithTag("return-positions-get").performClick()
+        assertEquals(1, requests)
+        compose.onAllNodesWithText("架空の結果").assertCountEquals(1)
     }
 }
