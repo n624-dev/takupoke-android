@@ -33,7 +33,9 @@ fun networkPaths(context: Context): Flow<NetworkPathState> = callbackFlow {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            // Not VALIDATED: some networks block Android's own connectivity check and still work.
+            val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
             trySend(if (online) NetworkPathState.satisfied else NetworkPathState.requiresConnection)
         }
 
