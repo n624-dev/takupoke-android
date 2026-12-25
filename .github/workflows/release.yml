@@ -63,7 +63,7 @@ jobs:
           apk="takupoke-android-$TKPK_VERSION_NAME.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           sha256sum "$apk" > "$apk.sha256"
-          gh release create "v$TKPK_VERSION_NAME" "$apk" "$apk.sha256" --target "$GITHUB_SHA" --title "たくポケ Android $TKPK_VERSION_NAME" --notes '初回Android配布版。非公式アプリです。学校の原資料で重要な予定を確認してください。OneDrive・学校アカウント・通知・バックグラウンド更新は実端末の提供元や設定の影響を受けます。'
+          gh release create "v$TKPK_VERSION_NAME" "$apk" "$apk.sha256" --target "$GITHUB_SHA" --title "たくポケ Android $TKPK_VERSION_NAME" --notes-file RELEASE_NOTES.md
       - name: Remove temporary signing and build data
         if: always()
         run: |

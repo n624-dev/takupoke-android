@@ -16,9 +16,9 @@ Android 10（API 29）以降が必要です。ファイルはAndroid標準のフ
 
 ## インストール・更新
 
-[Android 0.1.1の配布ページ](https://github.com/n624-dev/takupoke-android/releases/tag/v0.1.1)から署名済みAPKを取得し、端末で開いて案内に従ってください。Android 10以降に対応します。前版0.1.0と同じ署名で、versionCodeは1から2へ更新しています。配布ページにはSHA-256確認用ファイルもあります。
+[最新版の配布ページ](https://github.com/n624-dev/takupoke-android/releases/latest)から署名済みAPKを取得し、端末で開いて案内に従ってください。以前の版に上書きして更新できます。配布ページにはSHA-256確認用ファイルもあります。
 
-配布元はコミット`ba80526`です。[配布前検証](https://github.com/n624-dev/takupoke-android/actions/runs/37019813932)は全3ジョブが成功し、core45件・API 29／36各35件、lintとdebug／releaseビルドを確認しました。[署名・配布](https://github.com/n624-dev/takupoke-android/actions/runs/37020802155)も成功しています。公開APKのバージョン・署名の前版との一致・SHA-256を確認しました。学校アカウント・実資料・OneDrive・通知・バックグラウンド更新の実機確認は継続中です。
+配布前に、単体テスト、lint、Android 10と16のエミュレータでのテスト、最適化した配布用ビルドの起動確認を行っています。学校アカウント・OneDrive・通知・バックグラウンド更新は、実機では確認していません。
 
 ## 開発・テスト
 
@@ -32,9 +32,9 @@ Kotlin / Jetpack Compose。JDK 21、Android SDK 36、Gradle Wrapperを使用し�
 
 リリースビルドは環境変数 `TKPK_KEYSTORE`、`TKPK_STORE_PASSWORD`、`TKPK_KEY_ALIAS`、`TKPK_KEY_PASSWORD` を設定した場合だけ配布用鍵で署名します。未設定なら未署名です。鍵・パスワードをコミットしないでください。バージョンは `TKPK_VERSION_NAME`、`TKPK_VERSION_CODE` で指定できます。
 
-手動の「Signed Android release」Actionsは、同じコミットの全検証成功を確認してから署名APKとSHA-256をGitHub Releasesへ公開します。署名情報はGitHub Secretsで管理し、実行後の一時ファイルを削除します。配布鍵は将来の更新にも必要なので、リポジトリ外で安全にバックアップしてください。
+手動の「Signed Android release」Actionsは、同じコミットの全検証成功を確認してから署名APKとSHA-256をGitHub Releasesへ公開します。配布ページの説明には `RELEASE_NOTES.md` を使うので、先に更新してください。署名情報はGitHub Secretsで管理し、実行後の一時ファイルを削除します。配布鍵は将来の更新にも必要なので、リポジトリ外で安全にバックアップしてください。
 
-GitHub Actionsで単体テスト、lint、debug/releaseビルド、API 29 / 36のエミュレータテストを実行します。テスト資料はコードで生成した架空データです。テスト用アプリはHTTP通信を拒否するトランスポートへ置き換え、学校サイト・本番API・実アカウントへ接続しません。
+GitHub Actionsで単体テスト、lint、debug/releaseビルド、API 29 / 36のエミュレータテストを実行します。最適化したreleaseビルドも、通信を切ったエミュレータで起動して主な画面を開きます。テスト資料はコードで生成した架空データです。テスト用アプリはHTTP通信を拒否するトランスポートへ置き換え、学校サイト・本番API・実アカウントへ接続しません。
 
 Actionsの永続キャッシュと成果物のアップロードは使用しません。ジョブ中のGradleファイルはrunnerの一時領域に置き、成功・失敗時とも削除します。実行ログとテスト要約はGitHubの標準実行履歴で確認できます。
 
