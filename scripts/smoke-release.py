@@ -92,7 +92,15 @@ def scroll_down():
 
 
 def start():
-    adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+    # After a forced stop, a start can be lost while the old process still ends.
+    for _ in range(5):
+        adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+        time.sleep(2)
+        if APP in adb("logcat", "-d", "-b", "crash"):
+            break
+        if adb("shell", "pidof", APP, check=False).strip():
+            return
+    alive()
 
 
 def main():
