@@ -84,6 +84,13 @@ def tap(*texts):
     alive()
 
 
+def scroll_down():
+    width, height = map(int, re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))[-1])
+    middle = str(width // 2)
+    adb("shell", "input", "swipe", middle, str(height * 7 // 10), middle, str(height * 4 // 10), "600")
+    time.sleep(1)
+
+
 def start():
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
 
@@ -103,6 +110,8 @@ def main():
     for tab in (("Links", "一覧"), ("Timetable", "時間割"), ("Settings", "設定")):
         tap(*tab)
         print("Opened", tab[0], flush=True)
+    # The row is below the first screen on small devices.
+    scroll_down()
     tap("Countdown", "カウントダウン")
     print("Opened Countdown", flush=True)
     adb("shell", "am", "force-stop", APP)
