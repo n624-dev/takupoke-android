@@ -57,7 +57,7 @@ internal fun ChangePreviewView(
     onBack: () -> Unit,
 ) {
     val outcome by produceState<Result<ChangeResolution>?>(null, table, edits, pending, year) {
-        value = withContext(Dispatchers.Default) {
+        val resolved = withContext(Dispatchers.Default) {
             val draft = edits + pending.associateWith { (edits[it] ?: ChangeRowEdit()).copy(excluded = true) }
             try {
                 Result.success(table.resolution(edits = draft, defaultYear = year, check = { ensureActive() }))
@@ -67,6 +67,7 @@ internal fun ChangePreviewView(
                 Result.failure(error)
             }
         }
+        withContext(Dispatchers.Main.immediate) { value = resolved }
     }
     var selectedClass by rememberSaveable { mutableStateOf("") }
     val records = outcome?.getOrNull()?.records.orEmpty()

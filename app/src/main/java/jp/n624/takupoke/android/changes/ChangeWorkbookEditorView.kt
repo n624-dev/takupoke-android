@@ -99,7 +99,8 @@ private fun EditorPages(
         val result = withContext(Dispatchers.Default) {
             ChangeWorkbookVerification.evaluate(snapshot, input.edits, draft.year) { ensureActive() }
         }
-        draft.accept(result, input)
+        // Not every caller of a composition resumes on the main thread; the draft is drawn there.
+        withContext(Dispatchers.Main.immediate) { draft.accept(result, input) }
     }
 
     val states = rememberSaveableStateHolder()

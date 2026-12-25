@@ -74,7 +74,7 @@ fun SavedPDFView(file: File, title: String, dismiss: () -> Unit) {
                 var opened: Result<SavedPDFPages>? = null
                 try {
                     withContext(Dispatchers.IO) { opened = runCatching { SavedPDFPages(file) } }
-                    value = opened
+                    withContext(Dispatchers.Main.immediate) { value = opened }
                     awaitCancellation()
                 } finally {
                     opened?.getOrNull()?.close()
@@ -156,7 +156,8 @@ private fun PDFPage(pages: SavedPDFPages, index: Int, width: Int) {
     LaunchedEffect(pages, index, width) {
         // Keep the scaled image while a zoom is in progress.
         if (bitmap != null) delay(200)
-        bitmap = pages.render(index, width) ?: bitmap
+        val rendered = pages.render(index, width)
+        withContext(Dispatchers.Main.immediate) { bitmap = rendered ?: bitmap }
     }
     Box(
         Modifier
