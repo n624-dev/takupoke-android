@@ -257,7 +257,7 @@ object SampleData {
         }
     }
 
-    /** The favourites of [links] that `fill` sets; "sample-hidden" is hidden by the user. */
+    /** Links to mark as favourites; "sample-hidden" is meant to be hidden in the test. */
     val favoriteLinks = listOf("sample-2", "sample-5")
 
     fun ScriptedNetwork.addAccountData() {

@@ -97,7 +97,7 @@ public final class TestDocuments extends DocumentsProvider {
         return DocumentsContract.buildDocumentUri("jp.n624.takupoke.android.test.files", id);
     }
 
-    /** `Control` below changes the files; this provider itself is read-only like a real one. */
+    /** Called by TestDocumentsControl; this provider itself is read-only like a real one. */
     static final class Files {
         private Files() {}
 
