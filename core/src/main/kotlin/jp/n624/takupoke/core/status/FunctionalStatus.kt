@@ -42,8 +42,8 @@ data class FunctionalStatusSnapshot(
         fun presentation(at: Instant): StatusPresentation {
             if (at < checkedAt || at >= validUntil) return unknown
             return when (state) {
-                "ok" -> StatusPresentation(tr("利用可能"), Tone.GOOD)
-                "unavailable" -> StatusPresentation(tr("利用できません"), Tone.UNAVAILABLE)
+                "ok" -> StatusPresentation(tr("利用可能"), Tone.good)
+                "unavailable" -> StatusPresentation(tr("利用できません"), Tone.unavailable)
                 else -> unknown
             }
         }
@@ -96,7 +96,7 @@ data class FunctionalStatusSnapshot(
     companion object {
         const val MAXIMUM_BYTES = 64 * 1024
         private val versionPattern = Regex("sha256-[0-9a-f]{64}")
-        val unknown: StatusPresentation get() = StatusPresentation(tr("未確認"), Tone.UNKNOWN)
+        val unknown: StatusPresentation get() = StatusPresentation(tr("未確認"), Tone.unknown)
 
         fun decode(bytes: ByteArray, service: MonitoredService): FunctionalStatusSnapshot {
             if (bytes.size > MAXIMUM_BYTES) throw InvalidServiceStatusException()

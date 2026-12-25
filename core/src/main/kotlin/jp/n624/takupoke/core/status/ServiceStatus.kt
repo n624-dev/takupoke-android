@@ -12,34 +12,34 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 enum class MonitoredService(val id: String, val functionalID: String, val featureIDs: List<String>) {
-    API("9028864", "takupoke-api", listOf("events", "links", "mappings", "timetable-times")),
-    AUTHENTICATION("9028865", "takunin", listOf("database", "oidc"));
+    api("9028864", "takupoke-api", listOf("events", "links", "mappings", "timetable-times")),
+    authentication("9028865", "takunin", listOf("database", "oidc"));
 
-    val title: String get() = if (this == API) tr("たくポケAPI") else tr("たくにん")
+    val title: String get() = if (this == api) tr("たくポケAPI") else tr("たくにん")
 }
 
 /** A service answer that does not follow its contract. */
 class InvalidServiceStatusException(cause: Throwable? = null) : Exception("Invalid service status response", cause)
 
 data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>) {
-    enum class State(val wire: String) {
-        OPERATIONAL("operational"), DEGRADED("degraded"), DOWNTIME("downtime"), MAINTENANCE("maintenance"),
-        NOT_MONITORED("not_monitored"), RECOVERED("recovered"), RECOVERED_DEGRADED("recovered_degraded"), UNKNOWN("unknown");
+    enum class State(val rawValue: String) {
+        operational("operational"), degraded("degraded"), downtime("downtime"), maintenance("maintenance"),
+        notMonitored("not_monitored"), recovered("recovered"), recoveredDegraded("recovered_degraded"), unknown("unknown");
 
         val presentation: StatusPresentation
             get() = when (this) {
-                OPERATIONAL -> StatusPresentation(tr("正常稼働"), Tone.GOOD)
-                DEGRADED -> StatusPresentation(tr("一部機能に影響"), Tone.ATTENTION)
-                DOWNTIME -> StatusPresentation(tr("停止中"), Tone.UNAVAILABLE)
-                MAINTENANCE -> StatusPresentation(tr("メンテナンス中"), Tone.ATTENTION)
-                NOT_MONITORED -> StatusPresentation(tr("監視対象外"), Tone.NEUTRAL)
-                RECOVERED -> StatusPresentation(tr("障害から復旧"), Tone.ATTENTION)
-                RECOVERED_DEGRADED -> StatusPresentation(tr("一部機能の障害から復旧"), Tone.ATTENTION)
-                UNKNOWN -> StatusPresentation(tr("未確認"), Tone.UNKNOWN)
+                operational -> StatusPresentation(tr("正常稼働"), Tone.good)
+                degraded -> StatusPresentation(tr("一部機能に影響"), Tone.attention)
+                downtime -> StatusPresentation(tr("停止中"), Tone.unavailable)
+                maintenance -> StatusPresentation(tr("メンテナンス中"), Tone.attention)
+                notMonitored -> StatusPresentation(tr("監視対象外"), Tone.neutral)
+                recovered -> StatusPresentation(tr("障害から復旧"), Tone.attention)
+                recoveredDegraded -> StatusPresentation(tr("一部機能の障害から復旧"), Tone.attention)
+                unknown -> StatusPresentation(tr("未確認"), Tone.unknown)
             }
 
         companion object {
-            fun of(wire: String?): State = entries.firstOrNull { it.wire == wire } ?: UNKNOWN
+            fun of(rawValue: String?): State = entries.firstOrNull { it.rawValue == rawValue } ?: unknown
         }
     }
 
@@ -77,9 +77,9 @@ data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>)
         fun historyPresentation(state: State): StatusPresentation {
             val current = state.presentation
             return when (state) {
-                State.DOWNTIME -> StatusPresentation(tr("停止あり"), current.tone)
-                State.DEGRADED -> StatusPresentation(tr("一部機能に影響あり"), current.tone)
-                State.MAINTENANCE -> StatusPresentation(tr("メンテナンスあり"), current.tone)
+                State.downtime -> StatusPresentation(tr("停止あり"), current.tone)
+                State.degraded -> StatusPresentation(tr("一部機能に影響あり"), current.tone)
+                State.maintenance -> StatusPresentation(tr("メンテナンスあり"), current.tone)
                 else -> current
             }
         }
@@ -131,7 +131,7 @@ data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>)
                 if (value.resourceType != "Monitor") continue
                 val state = State.of(value.status)
                 // recovered is a history-only value, not a valid current status.
-                val current = if (state == State.RECOVERED || state == State.RECOVERED_DEGRADED) State.UNKNOWN else state
+                val current = if (state == State.recovered || state == State.recoveredDegraded) State.unknown else state
                 val incidents = reports.mapNotNull { report ->
                     check()
                     uniqueNode(report)?.let { incident(it, service, uniqueNode, check) }
@@ -154,7 +154,7 @@ data class ServiceStatusSnapshot(val resources: Map<MonitoredService, Resource>)
             .groupBy({ it.first }, { it.second })
             .map { (date, sameDay) ->
                 val entry = sameDay.singleOrNull()
-                if (entry == null) Day(date, State.UNKNOWN, null, null)
+                if (entry == null) Day(date, State.unknown, null, null)
                 else Day(date, State.of(entry.status), duration(entry.downtimeDuration), duration(entry.maintenanceDuration))
             }
             .sortedBy { it.date }
@@ -302,7 +302,7 @@ data class ServiceStatusCache(
         val resource = snapshot?.resources?.get(service)
         if (resource == null || !hasCurrentResource(service, at)) {
             return StatusPresentation(
-                tr("現在の状況は未確認"), Tone.UNKNOWN,
+                tr("現在の状況は未確認"), Tone.unknown,
                 if (retained[service] == null) null else tr("前回取得した情報を詳細で確認できます。"),
             )
         }
