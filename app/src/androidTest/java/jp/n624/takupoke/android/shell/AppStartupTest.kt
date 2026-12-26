@@ -149,9 +149,12 @@ class AppStartupTest {
         val manager = targetContext.getSystemService(NotificationManager::class.java)
         val id = ScheduleUpdateNotice.Kind.changes.identifier
         fun notices() = manager.activeNotifications.filter { it.tag == id }
+        val store = MemoryDocumentStore()
+        val queued = mutableListOf<ScheduleNotificationSnapshot.Pending>()
         val sent = mutableListOf<NotificationContent>()
         val delivery = object : NotificationDelivery by center {
             override fun send(content: NotificationContent) {
+                queued += NotificationBaselineStore(store).load().pending.getValue(ScheduleNotificationSnapshot.CHANGES)
                 sent += content
                 center.send(content)
             }
@@ -161,7 +164,6 @@ class AppStartupTest {
             string("timetableSelectedClasses").value = "2_CN"
         }
         val now = Instant.parse("2032-10-15T01:00:00Z")
-        val store = MemoryDocumentStore()
         suspend fun startWith(subject: String, digest: String): ScheduleNotificationSnapshot {
             val baseline = NotificationBaselineStore(store)
             val model = ScheduleNotifications(delivery, preferences, baseline, scope, Dispatchers.Main.immediate, Dispatchers.IO) { now }
@@ -184,7 +186,13 @@ class AppStartupTest {
             val next = startWith("架空科目B", "b")
             val targets = before.changeTargets(checkNotNull(next.changes), java.time.LocalDate.of(2032, 10, 15), setOf("2_CN"))
             assertEquals(1, targets.size)
-            val revision = ScheduleNotificationSnapshot.notice(targets).fingerprint
+            // Each delivery gets a fresh identity, even if another update once had the same result.
+            val pending = queued.single()
+            val deliveryID = checkNotNull(pending.changeTargets?.single()?.deliveryID)
+            assertTrue(deliveryID.isNotBlank())
+            val revision = ScheduleNotificationSnapshot.notice(targets.map { it.copy(deliveryID = deliveryID) }).fingerprint
+            assertEquals(revision, pending.fingerprint)
+            assertTrue(next.pending.isEmpty())
             waitUntil("new revision delivered", seconds = 5) { notices().isNotEmpty() }
             val posted = notices().single()
             assertEquals(revision, posted.notification.extras.getString(NotificationCenter.REVISION))

@@ -5,6 +5,8 @@ import androidx.compose.ui.test.*
 import androidx.test.espresso.Espresso
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 import jp.n624.takupoke.android.testing.*
@@ -158,9 +160,14 @@ class CountdownOriginsTest : ScreenFlow() {
         edit()
         tap("終了日を設定")
         compose.tap("countdown-start-date")
-        compose.onNode(hasText("2") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
-            .performScrollTo().performTouchInput { click() }
+        val second = day.plusDays(1)
+        val locale = targetContext.resources.configuration.locales[0]
+        val date = second.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale))
+        val cell = hasAnyAncestor(isDialog()) and shows(date) and hasClickAction()
+        compose.await(cell, unmerged = false)
+        compose.onNode(cell).performScrollTo().assertIsDisplayed().performTouchInput { click() }
         tap("完了")
+        compose.onNodeWithTag("countdown-start-date").assert(hasText(JapaneseDateDisplay.full(second)))
         val invalid = tr("終了日は開始日以降にしてください。")
         visible(invalid)
         save.assertIsNotEnabled()

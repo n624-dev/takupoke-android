@@ -9,10 +9,12 @@ import java.util.concurrent.TimeUnit
 import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.testing.*
 import jp.n624.takupoke.core.changes.ChangeParseError
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.*
 import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.recovery.RecoveryConversion
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import org.junit.Assert.*
 import org.junit.Test
@@ -52,8 +54,7 @@ class DocumentRecoveryTest : ScreenFlow() {
         compose.onNodeWithText(problem.message).assertDoesNotExist()
     }
 
-    private fun SpecialScheduleStore.install(kind: SpecialScheduleKind) {
-        val bytes = pdf
+    private fun SpecialScheduleStore.install(kind: SpecialScheduleKind, bytes: ByteArray = pdf) {
         saveSelection(newStagingURL().apply { writeBytes(bytes) }, kind, "sample.pdf", bytes.size, digest(bytes))
     }
 
@@ -82,8 +83,9 @@ class DocumentRecoveryTest : ScreenFlow() {
             tr("%@正常な解析結果がありません。", tr("%@の資料を解析できませんでした。", kind.title))
         SpecialScheduleKind.entries.forEach { visible(message(it)) }
         compose.tap("tab-timetable")
-        compose.tap("timetable-week-notice-disclosure")
         for (kind in SpecialScheduleKind.entries) {
+            // Returning from a document recreates the week with its warnings collapsed.
+            compose.tap("timetable-week-notice-disclosure")
             compose.await(shows(message(kind)))
             compose.tap(shows(tr("%@の資料を確認", kind.title)))
             compose.await("detail-list")
@@ -115,7 +117,11 @@ class DocumentRecoveryTest : ScreenFlow() {
         }
         val store = SpecialScheduleStore(exams)
         for (kind in SpecialScheduleKind.entries) {
-            store.install(kind)
+            val bytes = if (kind == SpecialScheduleKind.exam) SampleData.examPdf() else SampleData.returnPdf()
+            store.install(kind, bytes)
+            val source = store.sources.getValue(kind)
+            val file = checkNotNull(store.selectedURL(kind))
+            store.saveAnalysis(data.files.analyzer.special(file, kind, source.digest, source.originalName) {})
             store.recordAcquisitionFailure(kind, MaterialError(MaterialError.Code.accessExpired))
         }
         launch()
@@ -153,14 +159,15 @@ class DocumentRecoveryTest : ScreenFlow() {
         val before = materials.library
         val saved = specials.records
         reopen()
-        MaterialLibrary(ordinary).recordFailure(MaterialKind.changes, problem.diagnosticMessage, problem = problem)
+        MaterialLibrary(ordinary).apply {
+            // A working grant would refresh the workbook and clear the failure on foreground entry.
+            val record = checkNotNull(state.record(MaterialKind.changes))
+            persist(state.replacing(record.copy(source = record.source.copy(grant = null))))
+            recordFailure(MaterialKind.changes, problem.diagnosticMessage, problem = problem)
+        }
         SpecialScheduleStore(exams).apply {
             install(SpecialScheduleKind.exam)
             recordFailure(failure, SpecialScheduleKind.exam)
-        }
-        onMain {
-            data.materials.pauseAutomaticChecks()
-            data.specialSchedules.pauseAutomaticChecks()
         }
         launch()
         visible(previous("時間割変更", false))
@@ -274,12 +281,35 @@ class DocumentRecoveryTest : ScreenFlow() {
         compose.await("timetable-card-${SampleData.monday}-1")
     }
 
+    // The recovery reader needs printed weekday headings as well as period numbers.
+    private fun recoveryTimetable(): ByteArray {
+        val period = SchoolDataPeriod.current()
+        val term = if (period.half == 1) "前期" else "後期"
+        val page = SyntheticPage(1750.0, 1000.0)
+        fun write(text: String, x: Double, y: Double) = page.write(text, x, y, 3.0, 4.0)
+        write("令和${period.schoolYear - 2018}年度 ${term}時間割", 20.0, 15.0)
+        "月火水木金".forEachIndexed { index, day -> write(day.toString(), 255.0 + index * 320, 48.0) }
+        for (index in 0 until 40) write("${index % 8 + 1}", 118.0 + index * 40, 68.0)
+        for (y in listOf(60.0, 80.0, 215.0)) page.horizontal(y, 0.0, 1700.0)
+        for (x in listOf(0.0, 60.0)) page.vertical(x, 60.0, 215.0)
+        for (index in 0..40) page.vertical(100.0 + index * 40, 60.0, 215.0)
+        write("1", 28.0, 145.5)
+        for (index in 0..2) {
+            write("${index + 1}", 76.0, 100.0 + index * 45)
+            if (index < 2) page.horizontal(125.0 + index * 45, 60.0, 1700.0)
+        }
+        write("架空候補", 422.0, 88.0)
+        write("架空教員乙", 422.0, 99.0)
+        write("架空室丙", 422.0, 110.0)
+        return syntheticPdf(page)
+    }
+
     @Test fun replacingTheReviewedPdfCannotOverwriteThePreviousResult() {
         SampleData.fill(test)
         val original = materials.library.pdfAnalyses
         reopen()
         val kind = MaterialKind.timetable
-        val input = SampleData.timetablePdf("架空候補")
+        val input = recoveryTimetable()
         MaterialLibrary(ordinary).apply {
             install(kind, input)
             recordPDFFailure(PDFParseError(PDFParseError.Code.unsupported, page = 1), kind)
@@ -308,12 +338,29 @@ class DocumentRecoveryTest : ScreenFlow() {
         assertEquals(digest(input), preview.source.digest)
         assertEquals(120, preview.document.requiredSlots.size)
         assertEquals(preview.document.requiredSlots.toSet(), preview.document.cells.flatMap { it.slots }.toSet())
+        val lesson = RecoveryConversion.timetable(preview).lessons.single()
+        assertEquals("1_1", lesson.className)
+        assertEquals(2, lesson.weekday)
+        assertEquals(1, lesson.period)
+        assertEquals("架空候補", lesson.names.subject)
+        assertEquals("架空教員乙", lesson.names.teacher)
+        assertEquals("架空室丙", lesson.names.room)
         local.writeBytes(pdf)
         tap("この資料全体の結果を使用")
         visible(tr("資料の選択や保存状態が変わったため採用できませんでした。元のPDFから再試行してください。"))
         compose.onNodeWithText(adopt).assertDoesNotExist()
         assertEquals(original, materials.library.pdfAnalyses)
         assertEquals(original, MaterialLibrary(ordinary).state.pdfAnalyses)
+
+        local.writeBytes(input)
+        tap("復旧を最初からやり直す")
+        tap("この資料全体の結果を使用")
+        visible(tr("復旧結果を採用しました。"))
+        val saved = materials.library.pdfAnalyses.getValue(kind.rawValue)
+        assertEquals(digest(input), saved.sourceDigest)
+        assertEquals(120, checkNotNull(saved.recovery).document.requiredSlots.size)
+        assertEquals(listOf(lesson), saved.lessons)
+        assertEquals(saved, MaterialLibrary(ordinary).state.pdfAnalyses.getValue(kind.rawValue))
     }
 
     private fun pauseChecks() {
@@ -361,12 +408,14 @@ class DocumentRecoveryTest : ScreenFlow() {
             release.countDown()
         }
         waitUntil("cancelled") { !materials.busy && data.fileCheckCenter.state.value.selectedFiles?.isFinished == true }
-        compose.onNodeWithTag("file-check-result").assert(shows(tr("更新確認を中止しました。%1\$lld/%2\$lldファイルの確認が完了しています。", 0, 1)))
+        val cancelled = tr("更新確認を中止しました。%1\$lld/%2\$lldファイルの確認が完了しています。", 0, 1)
+        compose.onNodeWithTag("file-check-result").assert(hasAnyDescendant(hasText(cancelled)))
         assertEquals(old, materials.library.pdfAnalyses)
         file.write(SampleData.timetablePdf("架空改訂"))
         detail("timetable")
         fun update() {
             reveal(hasTestTag("file-check-single"))
+            compose.await(hasTestTag("file-check-single") and isEnabled())
             compose.tap("file-check-single")
         }
         blockWrites {
@@ -529,6 +578,8 @@ class DocumentRecoveryTest : ScreenFlow() {
             Espresso.pressBack()
         }
         Espresso.pressBack()
+        // The editor delays verification for 300 ms after the last field edit.
+        compose.mainClock.advanceTimeBy(320)
         var message: String? = null
         blockWrites {
             applyEdits()

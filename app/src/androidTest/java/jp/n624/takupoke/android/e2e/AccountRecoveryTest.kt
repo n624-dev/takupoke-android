@@ -39,11 +39,12 @@ class AccountRecoveryTest : ScreenFlow() {
         val monitor = runner.addMonitor(SignInActivity::class.java.name, Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true)
         try {
             compose.tap(hasText(tr(button)) and isEnabled())
-            waitUntil("sign-in request") { monitor.hits == 1 && onMain { SignInActivity.pending != null } }
+            waitUntil("sign-in request") { monitor.hits == 1 && SignInActivity.pending != null }
             onMain { checkNotNull(SignInActivity.pending).callback.completeExceptionally(MappingError.Authentication()) }
             waitUntil("each selected service reports the error") {
                 !data.account.busy.value && sources.all { it.state.value.failed }
             }
+            assertNull(onMain { SignInActivity.pending })
         } finally {
             runner.removeMonitor(monitor)
         }
@@ -163,14 +164,18 @@ class AccountRecoveryTest : ScreenFlow() {
         tap("利用中のデータ")
         visible(tr("稼働情報を取得できませんでした。サービスの停止を示すものではありません。"))
         val api = "status-service-9028864"
-        compose.onNodeWithTag(api).performScrollTo().assert(hasText(tr("現在の状況は未確認")))
+        compose.onNodeWithTag(api, useUnmergedTree = true).performScrollTo()
+            .assert(hasAnyDescendant(hasText(tr("現在の状況は未確認"))))
         compose.tap(api)
         val unchecked = tr("情報を更新できませんでした。現在の状況は未確認です。")
         visible(unchecked)
         assertNull(data.serviceStatus.state.value.cache.snapshot)
         compose.tap("tab-links")
         compose.await(hasText(linkFailure))
+        val links = compose.onNode(hasScrollToNodeAction())
+        links.performScrollToNode(hasText("架空リンク1"))
         compose.await(hasText("架空リンク1"))
+        links.performScrollToNode(hasText(tr("リンク一覧の更新を確認")))
         tap("リンク一覧の更新を確認")
         replies.offline = false
         with(SampleData) { replies.addAccountData() }
@@ -185,7 +190,7 @@ class AccountRecoveryTest : ScreenFlow() {
         compose.onAllNodesWithText("架空リンク1").assertCountEquals(1)
         compose.onAllNodes(hasText(linkFailure)).assertCountEquals(0)
         compose.tap("tab-settings")
-        compose.await(hasTestTag("status-monitor-current") and hasText(tr("正常稼働")), unmerged = false)
+        compose.await(hasTestTag("status-monitor-current") and hasAnyDescendant(hasText(tr("正常稼働"))))
         compose.onNodeWithText(unchecked).assertDoesNotExist()
         assertFalse(data.serviceStatus.state.value.cache.failed)
     }

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
@@ -644,11 +645,16 @@ class TimetableScreenTest {
         val grid = compose.onNodeWithTag("timetable-week-grid")
         grid.performTouchInput { swipe(centerLeft, centerLeft + Offset(width * 0.05f, 0f), 200) }
         assertEquals(start, state.week)
-        // Start at the left edge so that no horizontal scrolling is needed before the pull.
+        // During a slide only part of the incoming grid is visible. Start on that part, but
+        // drag the same distance across the viewport even when the grid is clipped.
+        val distance = grid.fetchSemanticsNode().size.width * .8f
         compose.mainClock.autoAdvance = false
         try {
             for (step in 1..3) {
-                grid.performTouchInput { swipe(Offset(width * .1f, 40f), Offset(width * .9f, 40f), 110) }
+                grid.performTouchInput {
+                    val from = Offset(width * .1f, 40f)
+                    swipe(from, from + Offset(distance, 0f), 110)
+                }
                 compose.mainClock.advanceTimeBy(96)
                 assertEquals(start.minusWeeks(step.toLong()), state.week)
             }
@@ -656,6 +662,7 @@ class TimetableScreenTest {
             compose.mainClock.autoAdvance = true
         }
         compose.waitForIdle()
+        assertEquals(start.minusWeeks(3), state.week)
         val scroll = grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
         grid.performSemanticsAction(SemanticsActions.ScrollBy) { it(scroll.maxValue(), 0f) }
         grid.performTouchInput { swipe(Offset(width * .9f, 40f), Offset(width * .1f, 40f), 200) }
@@ -746,7 +753,8 @@ class TimetableScreenTest {
                     if (home.value) {
                         HomeView(input(), HomeDocumentActions({}, {}, {}), null, { home.value = false }, {})
                     } else {
-                        TimetableScreen(input(), settings, PersonalEventsState(), destinations, { SampleData.today })
+                        // Home opens today's week even on weekends, when the tab defaults to next week.
+                        TimetableScreen(input(), settings, PersonalEventsState(), destinations, { SampleData.today }, todayRequested = true)
                     }
                 }
             }
@@ -801,19 +809,23 @@ class TimetableScreenTest {
         replace("架空科目B", "架空科目C")
     }
 
-    @Test fun roomChangeHasBothRoomsReasonAndTimestampFromAllThreeRoutes() {
+    private fun roomChangeSources(kind: String?): TimetableSources {
         val before = currentSources()
         val change = ScheduleChange(
             SampleData.today.toString(), className, "1", "", "架空科目A", "架空教員A", "架空移動先B",
-            "", "", "", reason = "架空点検", updated = ChangeTimestamp("2032/04/02 08:05", true),
+            "", "", "", changeKind = kind, reason = "架空点検", updated = ChangeTimestamp("2032/04/02 08:05", true),
         )
-        val input = before.copy(materials = before.materials.copy(changeAnalysis = sources.changes!!.copy(
+        return before.copy(materials = before.materials.copy(changeAnalysis = sources.changes!!.copy(
             defaultYear = SampleData.today.schoolYear, records = listOf(change),
         )))
+    }
+
+    @Test fun roomChangeHasBothRoomsReasonAndTimestampFromAllThreeRoutes() {
+        val input = roomChangeSources(null)
         val week = homeAndWeek { input }
         val rooms = mutableListOf<Pair<List<String>?, String?>>()
-        fun inspect(tag: String) {
-            compose.onNodeWithTag(tag).assert(shows("架空移動先B")).performClick()
+        fun inspect(tag: String, label: SemanticsMatcher = shows("架空移動先B")) {
+            compose.onNodeWithTag(tag).assert(label).performClick()
             compose.onNode(hasText("変更理由") and hasText("架空点検")).performScrollTo().assertIsDisplayed()
             compose.onNode(hasText("この変更の更新日時") and hasText("2032年4月2日 08:05")).performScrollTo().assertIsDisplayed()
             val room = compose.onNodeWithTag("change-detail-room").performScrollTo().assertIsDisplayed().fetchSemanticsNode().config
@@ -823,10 +835,32 @@ class TimetableScreenTest {
         inspect("home-lesson-row")
         week()
         scrollTo("timetable-week-grid")
+        checkSingleLesson()
         inspect("timetable-card-${SampleData.today}-1")
         scrollTo("change-list-row")
-        inspect("change-list-row")
+        inspect("change-list-row", hasText("変更　架空科目A"))
         assertEquals(List(3) { listOf("教室、変更前、架空教室A、変更後、架空移動先B") to "変更前は通常時間割から補完" }, rooms)
+    }
+
+    @Test fun explicitRoomChangeAlsoNamesTheDestinationInTheList() {
+        val input = roomChangeSources("教室変更")
+        val week = homeAndWeek { input }
+        week()
+        scrollTo("timetable-week-grid")
+        checkSingleLesson()
+        compose.onNodeWithTag("timetable-card-${SampleData.today}-1").assert(shows("架空移動先B"))
+        scrollTo("change-list-row")
+        compose.onNodeWithTag("change-list-row").assert(hasText("教室変更　架空科目A　教室：架空移動先B")).performClick()
+        compose.onNodeWithTag("change-detail-room").performScrollTo().assertIsDisplayed()
+            .assert(hasText("変更後の教室") and hasText("架空移動先B"))
+    }
+
+    private fun checkSingleLesson() {
+        for (period in 1..12) periods(period).assertCountEquals(if (period <= 8) 1 else 0)
+        val cards = SemanticsMatcher("lesson card") {
+            it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("timetable-card-") == true
+        }
+        compose.onAllNodes(cards and hasAnyAncestor(hasTestTag("timetable-week-grid"))).assertCountEquals(1)
     }
 
     @OptIn(ExperimentalTestApi::class)

@@ -43,8 +43,7 @@ class BrowserReturnTest : ScreenFlow() {
         try {
             launch()
             val day = SampleData.today
-            val weekday = "月火水木金土日"[day.dayOfWeek.value - 1]
-            visible("${day.monthValue}月${day.dayOfMonth}日（$weekday）")
+            visible(JapaneseDateDisplay.monthDayWithWeekday(day))
             compose.tap("tab-links")
             val link = hasText("架空リンク2") and hasContentDescription(tr("お気に入り"))
             compose.tap(link)
@@ -52,6 +51,7 @@ class BrowserReturnTest : ScreenFlow() {
             assertEquals(listOf("https://example.invalid/sample-2"), urls)
             compose.tap("tab-timetable")
             val monday = SampleData.monday
+            compose.scrollList("timetable-list", hasTestTag("timetable-week-grid"))
             compose.await("timetable-week-grid")
             compose.tap("timetable-card-$monday-1")
             fun checkLesson() {
@@ -90,7 +90,7 @@ class BrowserReturnTest : ScreenFlow() {
         val tag = "timetable-week-calendar"
         compose.scrollList("timetable-list", hasTestTag(tag))
         val calendar = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
-        calendar.assertContentDescriptionEquals("${start.monthValue}月${start.dayOfMonth}日から${end.monthValue}月${end.dayOfMonth}日")
+        calendar.assertContentDescriptionEquals(tr("%@から%@", JapaneseDateDisplay.monthDay(start), JapaneseDateDisplay.monthDay(end)))
         val dark = targetContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val scheme = when {
             Build.VERSION.SDK_INT < 31 -> if (dark) darkColorScheme() else lightColorScheme()

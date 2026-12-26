@@ -251,8 +251,15 @@ class LocalizedScreensTest {
             when (step) {
                 1 -> title("データを取得")
                 2 -> compose.onNodeWithTag("material-row-changes").assertIsEnabled()
-                3 -> compose.onNodeWithTag("class-primary")
-                    .assert(hasText(tr("%@（保存済み・現在の資料に該当なし）", "2-CN")))
+                3 -> {
+                    val primary = compose.onNodeWithTag("class-primary")
+                    primary.assert(hasAnyDescendant(hasText("2-CN")))
+                    val selection = test.data.preferences.timetableSelectedClasses
+                    compose.runOnIdle { selection.value = "9_ZZ" }
+                    primary.assert(hasAnyDescendant(hasText("9-ZZ (Saved, Absent from Current Document)")))
+                    compose.runOnIdle { selection.value = SampleData.mainClass }
+                    primary.assert(hasAnyDescendant(hasText("2-CN")))
+                }
                 4 -> title("通知")
             }
             compose.onNodeWithText(if (step < 4) "Next" else "Set Up Later").performClick()
