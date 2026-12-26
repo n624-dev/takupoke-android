@@ -132,18 +132,19 @@ object PDF239SchoolParser {
     }
 
     private class LessonCell(
-        val column: Int, val box: PDFBox, val row: PDFBox, boxes: List<PDFBox>, val entries: List<PDFLesson>,
+        val column: Int, val box: PDFBox, val row: PDFBox, boxes: Set<PDFBox>, val entries: List<PDFLesson>,
     ) {
         private val height = row.bottom - row.top
         private val overlap = minOf(row.bottom, box.bottom) - maxOf(row.top, box.top)
         private val coversHalf = overlap * 2 >= height || overlap * 2 >= box.bottom - box.top
 
         /** Whether this is about as high as the other parts of a divided row, so that a joint lesson can belong here. */
-        private val isPart: Boolean = boxes.filter { it != box && it.top >= row.top - 1 && it.bottom <= row.bottom + 1 }
-            .let { parts -> parts.size > 1 && overlap * 4 >= parts.minOf { it.bottom - it.top } * 3 }
+        private val isPart: Boolean = boxes.size > 2 &&
+            boxes.filter { it != box && it.top >= row.top - 1 && it.bottom <= row.bottom + 1 }
+                .any { overlap * 4 >= (it.bottom - it.top) * 3 }
 
         /** Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson. */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 3 < height && claims.any {
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 5 < height * 2 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }

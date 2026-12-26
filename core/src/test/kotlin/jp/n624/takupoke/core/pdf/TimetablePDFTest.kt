@@ -182,15 +182,17 @@ class TimetablePDFTest {
     @Test
     fun aShiftedLineBesideAShortRowKeepsItsFreePeriod() {
         val page = boundaryTable()
-        // The middle row is 40 high. Its class label and lessons move with it.
-        val short = page.copy(
-            lines = page.lines.map { if (it == h(220.0)) h(200.0) else it },
-            glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 5) else it },
-        )
-        for (offset in listOf(-11, 11)) {
-            val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
-            assertNull(result.strictTimetableSlots)
-            assertEquals(boundaryLessons(), result.lessons)
+        // The class label and lessons move with the lower line of the middle row.
+        for (height in listOf(30, 40)) {
+            val short = page.copy(
+                lines = page.lines.map { if (it == h(220.0)) h(160.0 + height) else it },
+                glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 30 + height / 2) else it },
+            )
+            for (offset in listOf(-11, 11)) {
+                val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
+                assertNull(result.strictTimetableSlots)
+                assertEquals(boundaryLessons(), result.lessons)
+            }
         }
     }
 
@@ -270,6 +272,20 @@ class TimetablePDFTest {
             ) + dividers.map { PDFRule(180.0, it, 220.0, it) }
             val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, y)))
             assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+        }
+    }
+
+    @Test
+    fun jointLessonsOnBothSidesOfADividedRowKeepTheMiddleClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(160.0, 220.0).flatMap {
+            listOf(PDFRule(10.0, it, 180.0, it), PDFRule(220.0, it, 1100.0, it))
+        } + listOf(179.0, 201.0).map { PDFRule(180.0, it, 220.0, it) }
+        val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("P", 184.0, 190.0) + text("K", 184.0, 240.0)
+        val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons.filter { it.weekday == 1 && it.period in 5..6 }
+        for (period in 5..6) {
+            val classes = lessons.filter { it.period == period }.groupBy({ it.subject }, { it.className }).mapValues { it.value.toSet() }
+            assertEquals(mapOf("J" to setOf("1_ZZ", "2_YY"), "P" to setOf("2_YY"), "K" to setOf("2_YY", "AI_3")), classes)
         }
     }
 
