@@ -4,11 +4,13 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
 import java.time.Instant
+import java.util.UUID
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.countdown.countdownReminders
 import jp.n624.takupoke.android.events.legacySchoolEvents
 import jp.n624.takupoke.android.materials.FileCheckRunView
 import jp.n624.takupoke.android.materials.MaterialsView
+import jp.n624.takupoke.android.materials.PickedDocuments
 import jp.n624.takupoke.android.materials.createFileServices
 import jp.n624.takupoke.android.notifications.BackgroundRefresh
 import jp.n624.takupoke.android.notifications.NotificationCenter
@@ -21,6 +23,7 @@ import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDataRetention
 import jp.n624.takupoke.core.countdown.CountdownModel
+import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.countdown.CountdownStore
 import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.home.HomeScheduleClock
@@ -29,8 +32,10 @@ import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.materials.FileCheckCenter
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileServices
 import jp.n624.takupoke.core.materials.MaterialsModel
+import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics
 import jp.n624.takupoke.core.notifications.NotificationBaselineStore
@@ -63,8 +68,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -78,11 +85,15 @@ import kotlinx.coroutines.withContext
 class ApplicationData(
     val context: Context,
     val network: HttpNetwork = OkHttpNetwork(),
-    val preferences: AppPreferences = AppPreferences(context),
+    val preferences: AppPreferences,
     val database: SchoolDatabase = SchoolDatabase(context),
+    val backgroundRefresh: BackgroundRefresh = BackgroundRefresh(context),
+    val notificationCenter: NotificationCenter = NotificationCenter(context),
+    internal val reminders: CountdownReminders = countdownReminders(context, database.personal, notificationCenter),
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val instanceID = UUID.randomUUID()
 
     private val mutableState = MutableStateFlow(ApplicationState())
     val state: StateFlow<ApplicationState> = mutableState.asStateFlow()
@@ -101,14 +112,15 @@ class ApplicationData(
     val homeClock = HomeScheduleClock(scope)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 
-    val notificationCenter = NotificationCenter(context)
-    val backgroundRefresh = BackgroundRefresh(context)
     val notifications = ScheduleNotifications(
         notificationCenter, preferences, NotificationBaselineStore(database.school), scope,
         main = Dispatchers.Main.immediate, background = Dispatchers.IO,
     )
 
-    val files: FileServices = createFileServices(context).also { it.reservedGrants = legacy::documentAddresses }
+    internal val picked = PickedDocuments(context, scope)
+    val files: FileServices = createFileServices(context, preferences).also {
+        it.reservedGrants = { legacy.documentAddresses() + picked.addresses() }
+    }
     val materials = MaterialsModel(files) { preferences.changeDefaultSchoolYear.value.ifEmpty { null } }
     val specialSchedules = SpecialSchedulesModel(files) { kind -> notifications.removeSpecialSchedule(kind) }
     val fileCheckCenter = FileCheckCenter(files, materials, specialSchedules)
@@ -119,8 +131,7 @@ class ApplicationData(
     val projections = TimetableProjectionCache(suspended = true)
 
     val countdown = CountdownModel(
-        CountdownStore(database.personal, database.school),
-        countdownReminders(context, database.personal, notificationCenter), notificationCenter, this::countdownInputs,
+        CountdownStore(database.personal, database.school), reminders, notificationCenter, this::countdownInputs,
     )
     val personalEvents = createPersonalEventsModel(
         context, preferences, scope,
@@ -138,6 +149,18 @@ class ApplicationData(
     /** Documents of version 0.1.1 are still being read. */
     val importsDocuments: Boolean get() = legacy.documentAddresses().isNotEmpty()
 
+    internal fun needsReselection(source: Source) = legacy.needsReselection(source)
+
+    internal fun selectDocument(source: Source, selection: ScopedMaterialSelection, period: SchoolDataPeriod) {
+        picked.reserve(source, selection, period)
+        deliverDocuments()
+    }
+
+    private fun deliverDocuments() {
+        val period = state.value.loadedPeriod ?: return
+        if (readyForCurrentPeriod) picked.deliver(period, materials, specialSchedules, files)
+    }
+
     /** An activity is visible. */
     private var foreground = false
     private var preparing = false
@@ -146,7 +169,7 @@ class ApplicationData(
     private var widgetUpdateScheduled = false
 
     /** Replaced when the school data is dropped, so that an older activation cannot open the new data. */
-    private var generation = Any()
+    private var generation = UUID.randomUUID()
 
     init {
         observe()
@@ -177,22 +200,34 @@ class ApplicationData(
             preferences.timetableIncludesChanges.flow,
         )
         val documents = merge(
-            materials.state.map { listOf(it.library, it.ready, it.failed) }.distinctUntilChanged(),
-            specialSchedules.state.map { listOf(it.records, it.sources, it.ready, it.failed) }.distinctUntilChanged(),
+            materials.state.map { listOf(it.library, it.ready, it.operation.countdownReady, it.operation.documentFailed) }.distinctUntilChanged(),
+            specialSchedules.state.map {
+                listOf(it.records, it.sources, it.ready, it.operation.countdownReady, it.operation.documentFailed)
+            }.distinctUntilChanged(),
         )
         val names = mappings.state.map { it.current }.distinctUntilChanged()
         val events = schoolEvents.state.map { listOf(it.saved, it.sourcePresentationRevision, it.ready, it.failed) }.distinctUntilChanged()
 
-        onChange(merge(documents, names, events, homeClock.epoch, choices)) { if (foreground && !preparing) updateCountdown() }
+        onChange(merge(documents, names, events, homeClock.epoch, choices, reminders.deliveries)) {
+            if (foreground && !preparing) updateCountdown()
+        }
+        // A permission result can arrive as the activity leaves the foreground.
+        scope.launch { notificationCenter.grants.drop(1).collect { updateCountdown() } }
         onChange(merge(documents, names, choices)) { if (foreground) checkNotifications() }
+        val validYear = preferences.changeDefaultSchoolYear.flow.map { materials.automaticChangeSchoolYear != null }
+        scope.launch {
+            validYear.distinctUntilChanged().drop(1).collectLatest { valid -> if (valid && foreground) materials.resumePostponedUpgrade() }
+        }
         // After analysis or saving, edited countdowns, newly fetched events or names, and a new day.
         scope.launch {
             merge(materials.state, specialSchedules.state, schoolEvents.state, mappings.state, times.state, countdown.state, homeClock.epoch, choices)
                 .collect { scheduleWidgetSnapshot() }
         }
         scope.launch {
-            combine(materials.state, specialSchedules.state) { _, _ -> }.collect {
+            combine(materials.state, specialSchedules.state, state.map { it.ready }.distinctUntilChanged()) { _, _, _ -> }.collect {
+                recovery.invalidateIfSourceChanged()
                 if (readyForCurrentPeriod) legacy.importDocuments(materials, specialSchedules, scope)
+                deliverDocuments()
             }
         }
     }
@@ -232,6 +267,10 @@ class ApplicationData(
         widgetUpdate = scope.launch(Dispatchers.Main) {
             delay(500)
             widgetUpdateScheduled = false
+            if (readyForCurrentPeriod && !preparing && preferences.timetableSelectedClasses.value.isEmpty()) {
+                WidgetSnapshotStore.remove()
+                return@launch
+            }
             if (!canPublishWidgetSnapshot) return@launch
             if (personalEvents.showsInWidgets) personalEvents.prepareWidgetEvents(WidgetSnapshotBuilder.weeks(homeClock.currentDate))
             if (!canPublishWidgetSnapshot) return@launch
@@ -267,11 +306,15 @@ class ApplicationData(
             openPeriod(SchoolDataPeriod.current())
             return true
         } catch (error: CancellationException) {
-            withContext(NonCancellable) { closePrivateData(null) }
+            // An interrupted check says nothing about the validity of this half year's reservations.
+            val loaded = state.value.loadedPeriod
+            if (loaded != null && loaded != SchoolDataPeriod.current()) withContext(NonCancellable) { closePrivateData(null) }
             throw error
         } catch (error: Exception) {
             Log.w("ApplicationData", "Could not open the school data", error)
-            closePrivateData(error as? SchoolDataRetention.Failure ?: SchoolDataRetention.Failure.Cleanup())
+            withContext(NonCancellable) {
+                closePrivateData(error as? SchoolDataRetention.Failure ?: SchoolDataRetention.Failure.Cleanup())
+            }
             return false
         } finally {
             preparing = false
@@ -281,13 +324,15 @@ class ApplicationData(
     private suspend fun closePrivateData(failure: SchoolDataRetention.Failure?) {
         mutableState.update { it.copy(ready = false, loadedPeriod = null, retentionFailureReason = failure) }
         WidgetSnapshotStore.invalidate(forgetRevision = true)
+        if (foreground && failure != null) schoolEvents.setSourceChecksActive(true)
         stopPrivateWork(resetNotifications = false)
     }
 
     private suspend fun openPeriod(period: SchoolDataPeriod) {
-        val retention = SchoolDataRetention(context.noBackupFilesDir)
+        val retention = SchoolDataRetention(context.noBackupFilesDir) { picked.releaseExpired(period, files) }
         var invalid = false
         val installed = withContext(Dispatchers.IO) {
+            picked.restore(period)
             try {
                 retention.installedPeriod()
             } catch (_: SchoolDataRetention.Failure.InvalidMarker) {
@@ -301,7 +346,8 @@ class ApplicationData(
                 retention.saveProofForInstalledPeriod(period)
             }
         } else {
-            switchPeriod(retention, installed, period, invalid)
+            // Once the marker requires a switch, finish retiring the old data before another opening.
+            withContext(NonCancellable) { switchPeriod(retention, installed, period, invalid) }
         }
         withContext(Dispatchers.IO) { legacy.importAccountData(database.school) }
         materials.resumeAfterRetention()
@@ -314,7 +360,7 @@ class ApplicationData(
     private suspend fun switchPeriod(
         retention: SchoolDataRetention, installed: SchoolDataPeriod?, period: SchoolDataPeriod, invalid: Boolean,
     ) {
-        mutableState.update { it.copy(ready = false) }
+        mutableState.update { it.copy(ready = false, loadedPeriod = null) }
         // The switch is recorded only after the widgets' copy is gone. A damaged record keeps its own reason.
         val failure = if (invalid) SchoolDataRetention.Failure.InvalidMarker() else SchoolDataRetention.Failure.Cleanup()
         val had = withContext(Dispatchers.IO) { retention.hasPrivateData }
@@ -340,20 +386,25 @@ class ApplicationData(
     }
 
     private suspend fun stopPrivateWork(resetNotifications: Boolean): Boolean {
-        generation = Any()
+        generation = UUID.randomUUID()
+        // Cancelling a read retires model work, but doesn't invalidate the user's open screens.
+        if (resetNotifications || state.value.retentionFailure) {
+            mutableState.update { it.copy(schoolDataGeneration = it.schoolDataGeneration + 1) }
+        }
         projections.suspend()
         homeClock.suspend()
         recovery.cancel()
         setFileMonitoring(false)
         account.cancel()
         // Pending reads are dropped before the first suspension.
-        schoolEvents.resetForRetention()
+        if (resetNotifications || !state.value.retentionFailure) schoolEvents.resetForRetention()
         mappings.resetForRetention()
         times.resetForRetention()
         syllabus.resetForRetention()
         val countdownCleared = countdown.expirePrivateNotices(removeDelivered = resetNotifications)
         if (resetNotifications) notifications.resetForRetention() else notifications.suspendForUnavailableData()
         account.stopForRetention()
+        picked.suspendDelivery()
         materials.closeForRetention()
         specialSchedules.closeForRetention()
         links.resetForRetention()
@@ -368,12 +419,16 @@ class ApplicationData(
 
     fun enterForeground() {
         foreground = true
+        if (state.value.retentionFailure) schoolEvents.setSourceChecksActive(true)
         backgroundRefresh.noteForeground()
         scope.launch { activate() }
     }
 
     fun enterBackground() {
         foreground = false
+        mutableState.update { it.copy(foregroundPeriodVerified = false) }
+        schoolEvents.setSourceChecksActive(false)
+        recovery.cancel()
         setFileMonitoring(false)
         scope.launch { backgroundRefresh.scheduleOnEnteringBackground() }
     }
@@ -382,10 +437,11 @@ class ApplicationData(
     suspend fun activate() {
         if (!foreground) return
         // Hide the previous half even while an older refresh is unwinding.
-        if (state.value.ready && !readyForCurrentPeriod) mutableState.update { it.copy(ready = false) }
+        mutableState.update { it.copy(ready = it.readyForCurrentPeriod, foregroundPeriodVerified = false) }
         backgroundRun?.cancelAndJoin()
         val opening = !readyForCurrentPeriod
         if (!prepare() || !foreground) return
+        mutableState.update { it.copy(foregroundPeriodVerified = true) }
         resumeAccountData()
         // These read on their own queues, alongside the saved names and times.
         materials.loadIfNeeded()
@@ -437,7 +493,6 @@ class ApplicationData(
     }
 
     private fun setFileMonitoring(active: Boolean) {
-        schoolEvents.setSourceChecksActive(active)
         if (active) homeClock.start() else homeClock.pause()
         materials.setFileMonitoring(active && state.value.ready)
         specialSchedules.setFileMonitoring(active && state.value.ready)
@@ -461,7 +516,7 @@ class ApplicationData(
             kotlin.coroutines.coroutineContext.ensureActive()
             Log.i("ApplicationData", "The background check was stopped", error)
         } finally {
-            run.cancel()
+            withContext(NonCancellable) { run.cancelAndJoin() }
             backgroundRun = null
             backgroundRefresh.recordExecutionEnd(result)
         }

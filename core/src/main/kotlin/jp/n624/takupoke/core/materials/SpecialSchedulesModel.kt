@@ -125,8 +125,31 @@ class SpecialSchedulesModel(
     override fun failureMessage(error: Throwable): String = FileOperationOutcome.knownMessage(error)
         ?: tr("%@を保存できませんでした。", reportedKind?.title ?: tr("試験時間割・試験返却時間割"))
 
-    fun loadIfNeeded() {
-        if (!operation.ready) start(null, success = null) { _, _ -> }
+    override fun load() = start(null, success = null, work = ::recoverStoredAnalyses)
+
+    override fun outdatedAnalyses(worker: SpecialScheduleStore): Map<Source, SpecialScheduleKind> =
+        worker.records.filter { (kind, record) ->
+            record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
+                (record.digest != worker.sources[kind]?.digest || needsAnalysis(worker, kind))
+        }.keys.associateBy { it.source }
+
+    private fun recoverStoredAnalyses(store: SpecialScheduleStore, control: AcquisitionControl) {
+        val outdated = outdatedAnalyses(store)
+        control.upgradeStored(outdated.keys, files.diagnostics) { source ->
+            val kind = outdated.getValue(source)
+            val record = store.records.getValue(kind)
+            fun matches(file: File?) = file != null &&
+                MaterialFileReader.matchesStoredCopy(file, record.byteCount, record.digest, isWorkbook = false)
+            val selected = store.selectedURL(kind).takeIf { record.digest == store.sources[kind]?.digest }
+            val previous = !matches(selected)
+            if (previous) {
+                val saved = store.savedURL(kind)
+                if (saved == selected || !matches(saved)) return@upgradeStored
+            }
+            pipeline(store, kind, FilePipeline.Reason.automatic, control, previous) { isolated, inner ->
+                analyze(isolated, kind, inner, previous)
+            }
+        }
     }
 
     private fun start(
@@ -146,12 +169,13 @@ class SpecialSchedulesModel(
 
     // Selecting and checking
 
-    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind) = select(selection, kind)
+    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind, finished: SelectionCompletion = { null }) =
+        select(selection, kind, finished)
 
     override fun startSelection(kind: SpecialScheduleKind, selection: ScopedMaterialSelection): Boolean {
         start(kind, tr("%@を解析して保存しました。", kind.title)) { store, control ->
             pipeline(store, kind, FilePipeline.Reason.selection, control) { isolated, inner ->
-                acquire(isolated, kind, selection.url, null, inner)
+                acquire(isolated, kind, selection.url, null, inner, requestID = selection.requestID)
                 analyze(isolated, kind, inner)
             }
         }
@@ -205,6 +229,7 @@ class SpecialSchedulesModel(
         reportedKind = null
         return BackgroundCheck(
             success = null,
+            load = ::recoverStoredAnalyses,
             granted = { store -> store.sources.filterValues { it.grant != null }.keys.map { it.source }.toSet() },
             refresh = { store, requested, control ->
                 refreshSelectedFiles(store, requested, control, FilePipeline.Reason.background)
@@ -235,6 +260,7 @@ class SpecialSchedulesModel(
         kind: SpecialScheduleKind,
         reason: FilePipeline.Reason,
         control: AcquisitionControl,
+        previous: Boolean = false,
         operation: (SpecialScheduleStore, AcquisitionControl) -> Unit,
     ) {
         class Outcome(val store: SpecialScheduleStore, val failure: Exception?, val acquired: Set<Source>)
@@ -261,7 +287,7 @@ class SpecialSchedulesModel(
                 ticket.check()
                 val inner = AcquisitionControl(control.provider, period = control.period, pipelineTicket = ticket)
                 val failure = files.recordedFailure(ticket, reason) { operation(isolated, inner) }
-                if (failure != null) record(failure, isolated, kind)
+                if (failure != null && !previous) record(failure, isolated, kind)
                 Outcome(isolated, failure, inner.acquiredProviderSources)
             },
             cleanup = workspace::removeAll,
@@ -299,12 +325,13 @@ class SpecialSchedulesModel(
         grant: SourceGrant?,
         control: AcquisitionControl,
         keepsUnchanged: Boolean = false,
+        requestID: String? = null,
     ): Boolean {
         val staged = store.newStagingURL()
         try {
             val file = control.copyProviderFile(url, staged, kind.source, "pdf")
             control.pipelineTicket?.enter(FilePipeline.Stage.access)
-            val permission = grant ?: control.provider.grant(url, file.name)
+            val permission = grant ?: control.provider.grant(url, file.name).copy(requestID = requestID)
             val same = grant != null && file.digest == store.sources[kind]?.digest
             if (grant != null) files.diagnostics.record(if (same) Step.hashSame else Step.hashChanged, kind.source)
             control.pipelineTicket?.enter(FilePipeline.Stage.validating)
@@ -324,21 +351,22 @@ class SpecialSchedulesModel(
         }
     }
 
-    private fun analyze(store: SpecialScheduleStore, kind: SpecialScheduleKind, control: AcquisitionControl) {
+    private fun analyze(store: SpecialScheduleStore, kind: SpecialScheduleKind, control: AcquisitionControl, previous: Boolean = false) {
         val check = pdfCheck(control)
         val source = store.sources[kind]
-        val url = store.selectedURL(kind)
+        val saved = if (previous) store.records[kind] else null
+        val url = if (previous) store.savedURL(kind) else store.selectedURL(kind)
         if (source == null || url == null) throw PDFParseError(PDFParseError.Code.unreadable)
         control.pipelineTicket?.enter(FilePipeline.Stage.parsing)
         val analysis = try {
-            files.analyzer.special(url, kind, source.digest, source.originalName, check)
+            files.analyzer.special(url, kind, saved?.digest ?: source.digest, saved?.originalName ?: source.originalName, check)
         } catch (error: Exception) {
             throw error as? PDFParseError ?: PDFParseError(PDFParseError.Code.unreadable)
         }
         control.pipelineTicket?.enter(FilePipeline.Stage.validating)
         check()
         try {
-            store.acceptParsedAnalysis(analysis, url, check)
+            if (saved != null) store.upgradePreviousAnalysis(saved, analysis) else store.acceptParsedAnalysis(analysis, url, check)
         } catch (error: Exception) {
             throw error as? PDFParseError ?: PDFParseError(PDFParseError.Code.storage)
         }

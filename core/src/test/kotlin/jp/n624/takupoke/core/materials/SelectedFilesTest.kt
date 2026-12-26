@@ -4,11 +4,46 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeParseAttempt
+import jp.n624.takupoke.core.changes.ChangeParseError
+import jp.n624.takupoke.core.changes.ChangeRowEdit
+import jp.n624.takupoke.core.changes.acquire
+import jp.n624.takupoke.core.changes.changeEditor
+import jp.n624.takupoke.core.changes.exampleRows
+import jp.n624.takupoke.core.changes.read
+import jp.n624.takupoke.core.changes.reconcileChangeEdits
+import jp.n624.takupoke.core.changes.record
+import jp.n624.takupoke.core.changes.replacing
+import jp.n624.takupoke.core.changes.saveChangeEditor
+import jp.n624.takupoke.core.changes.workbook
+import jp.n624.takupoke.core.common.MemoryDocumentStore
+import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.countdown.CountdownAutomatic
+import jp.n624.takupoke.core.countdown.CountdownAvailability
+import jp.n624.takupoke.core.countdown.CountdownClassSelection
+import jp.n624.takupoke.core.countdown.CountdownExamMode
+import jp.n624.takupoke.core.countdown.CountdownExamSources
+import jp.n624.takupoke.core.countdown.CountdownInputs
+import jp.n624.takupoke.core.countdown.CountdownLibrary
+import jp.n624.takupoke.core.countdown.CountdownModel
+import jp.n624.takupoke.core.countdown.CountdownPreferences
+import jp.n624.takupoke.core.countdown.CountdownReminder
+import jp.n624.takupoke.core.countdown.CountdownReminders
+import jp.n624.takupoke.core.countdown.CountdownStore
+import jp.n624.takupoke.core.countdown.FakeCountdownDelivery
+import jp.n624.takupoke.core.countdown.countdownAvailability
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -26,8 +61,12 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /** Selecting, checking and removing files, from the provider to the saved state. All documents are invented. */
@@ -36,11 +75,21 @@ class SelectedFilesTest {
     private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val provider = FakeProvider()
     private val analyzer = FakeAnalyzer()
+    private val preferences = MemoryPreferences()
 
     private class FakeProvider : SelectedFileProviding {
         val documents = ConcurrentHashMap<String, ByteArray>()
         val failures = ConcurrentHashMap<String, MaterialError>()
         val reads = AtomicInteger()
+        val sweeps = ConcurrentLinkedQueue<Set<String>>()
+        val permissions = CopyOnWriteArraySet<String>()
+        val released = ConcurrentLinkedQueue<String>()
+
+        @Volatile
+        var beforeRead: (String) -> Unit = {}
+
+        @Volatile
+        var beforeRelease: (String) -> Unit = {}
 
         @Volatile
         var used: Set<String>? = null
@@ -50,17 +99,33 @@ class SelectedFilesTest {
 
         override fun copy(url: String, to: File, source: Source?, workbook: Boolean, control: AcquisitionControl): SelectedFileCopy {
             reads.incrementAndGet()
+            beforeRead(url)
             blocked?.await(10, TimeUnit.SECONDS)
             failures[url]?.let { throw it }
             val bytes = documents[url] ?: throw MaterialError(MaterialError.Code.bookmarkUnresolved)
             val receipt = control.read(bytes.inputStream(), to, workbook)
-            return SelectedFileCopy("架空資料.pdf", receipt.count, receipt.digest, null)
+            return SelectedFileCopy(if (workbook) "架空資料.xlsx" else "架空資料.pdf", receipt.count, receipt.digest, null)
         }
 
         override fun grant(url: String, name: String) = SourceGrant(url, name)
 
-        override fun releaseGrants(used: Set<String>) {
-            this.used = used
+        override fun persistedGrants() = permissions.toSet()
+
+        override fun takeGrant(url: String) {
+            permissions.add(url)
+        }
+
+        override fun releaseGrant(url: String) {
+            beforeRelease(url)
+            permissions.remove(url)
+            released.add(url)
+        }
+
+        override fun releaseGrants(used: () -> Set<String>) {
+            super.releaseGrants(used)
+            val kept = used()
+            sweeps.add(kept)
+            this.used = kept
         }
     }
 
@@ -71,7 +136,14 @@ class SelectedFilesTest {
         @Volatile
         var positionsAvailable = true
 
+        @Volatile
+        var beforeSpecial: () -> Unit = {}
+
+        @Volatile
+        var beforeTimetable: () -> Unit = {}
+
         override fun timetable(file: File, digest: String, name: String, check: () -> Unit): PDFAnalysis {
+            beforeTimetable()
             failure?.let { throw it }
             val lesson = PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)
             return PDFAnalysis(
@@ -87,6 +159,7 @@ class SelectedFilesTest {
             name: String,
             check: () -> Unit,
         ): SpecialScheduleAnalysis {
+            beforeSpecial()
             failure?.let { throw it }
             return if (kind == SpecialScheduleKind.exam) exam(digest, name) else examReturn(digest, name)
         }
@@ -95,8 +168,11 @@ class SelectedFilesTest {
             "positions of ${lesson.date}".takeIf { positionsAvailable }
     }
 
-    private object Unobserved : SelectedFileObserving {
-        override fun start(requestInitialRefresh: Boolean) = Unit
+    private class QuietDocument(private val events: ObservationEvents) : SelectedFileObserving {
+        override fun start() {
+            events.registered(true)
+            events.registrationEnded()
+        }
         override fun stop() = Unit
         override fun refreshCompleted() = Unit
     }
@@ -107,15 +183,22 @@ class SelectedFilesTest {
 
     private fun <T> onMain(body: suspend () -> T): T = runBlocking(main) { body() }
 
-    private fun open(removed: (SpecialScheduleKind) -> Unit = {}): Models {
+    private fun open(
+        load: Boolean = true,
+        year: () -> String = { "2032" },
+        limits: FilePipeline.Limits = FilePipeline.Limits(retryDelay = 0.02),
+        removed: (SpecialScheduleKind) -> Unit = {},
+    ): Models {
         val models = onMain {
             val files = FileServices(
-                root, provider, analyzer, observe = { _, _ -> Unobserved }, main = main, limits = FilePipeline.Limits(retryDelay = 0.02),
+                root, provider, analyzer, observe = { _, events -> QuietDocument(events) }, main = main,
+                limits = limits, preferences = preferences,
             )
-            Models(files, MaterialsModel(files) { "2032" }, SpecialSchedulesModel(files, removed)).also {
-                // Registrations are not simulated here, so only the pipeline is followed.
-                it.materials.loadIfNeeded()
-                it.specials.loadIfNeeded()
+            Models(files, MaterialsModel(files, year), SpecialSchedulesModel(files, removed)).also {
+                if (load) {
+                    it.materials.loadIfNeeded()
+                    it.specials.loadIfNeeded()
+                }
             }
         }
         models.settle()
@@ -176,7 +259,295 @@ class SelectedFilesTest {
         assertEquals("架空科目A", state.library.pdfAnalyses.getValue("timetable").lessons.single().names.subject)
         assertNotNull(state.analysisPDFURLs[MaterialKind.timetable])
         assertEquals(1, second.specials.state.value.scheduleAnalyses.size)
-        assertEquals(setOf(TIMETABLE, EXAM), provider.used)
+        waitFor("both grants protected") { provider.used == setOf(TIMETABLE, EXAM) }
+    }
+
+    private fun saveOldSpecial(kind: SpecialScheduleKind = SpecialScheduleKind.exam, at: Instant? = null): StoredSpecialSchedule {
+        val file = root.resolve("${FileServices.SPECIALS}/${kind.name}.json")
+        val saved = storageJson.decodeFromString(StoredSpecialSchedule.serializer(), file.readText())
+        val source = assertNotNull(saved.source)
+        val record = assertNotNull(saved.record)
+        val old = saved.copy(
+            source = source.copy(acquiredAt = at ?: source.acquiredAt, attemptParserVersion = 39),
+            record = record.copy(acquiredAt = at ?: record.acquiredAt, analysis = record.analysis.copy(version = 39)),
+        )
+        file.writeText(storageJson.encodeToString(StoredSpecialSchedule.serializer(), old))
+        return old
+    }
+
+    @Test
+    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() = checkExamUpgrade()
+
+    @Test
+    fun reopeningDuringACancelledExamUpgradeKeepsTheReservation() = checkExamUpgrade(Interruption.Background)
+
+    @Test
+    fun retryAfterRetentionWaitsForTheOldExamParser() = checkExamUpgrade(Interruption.Retention)
+
+    @Test
+    fun theReturnTimetableOpensWhileTheExamUpgradeKeepsItsReservation() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true)
+
+    @Test
+    fun cancellingAnExamUpgradeKeepsTheReservationUntilRetry() = checkExamUpgrade(Interruption.User)
+
+    @Test
+    fun cancellingADeferredExamUpgradeKeepsTheReservationUntilRetry() = checkExamUpgrade(Interruption.Deferred)
+
+    @Test
+    fun reanalyzingAfterCancellingADeferredExamUpgradeRestoresCountdowns() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Reanalyze)
+
+    @Test
+    fun removingAfterCancellingADeferredExamUpgradeClearsTheReservation() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Remove)
+
+    @Test
+    fun replacingAfterCancellingADeferredExamUpgradeWaitsForANewResult() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Replace)
+
+    @Test
+    fun aFailedBackgroundRetryKeepsTheDeferredExamUpgrade() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Background)
+
+    private enum class Interruption { Background, Retention, User, Deferred }
+    private enum class AfterCancel { Reanalyze, Remove, Replace, Background }
+
+    private fun checkExamUpgrade(interrupt: Interruption? = null, withReturn: Boolean = false, afterCancel: AfterCancel? = null) {
+        val first = open()
+        first.selectExam()
+        if (withReturn) first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val now = Instant.parse("2032-06-01T03:00:00Z")
+        val record = first.specials.state.value.records.getValue(SpecialScheduleKind.exam).copy(acquiredAt = now)
+        saveOldSpecial(at = now)
+        provider.documents.clear()
+
+        val documents = MemoryDocumentStore()
+        val store = CountdownStore(documents, MemoryDocumentStore())
+        val preferences = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+        store.save(CountdownLibrary(automatic = CountdownAutomatic(true, CountdownExamMode.selectedClass, preferences)))
+        val delivery = FakeCountdownDelivery()
+        var alarm: Instant? = null
+        val reminders = CountdownReminders(documents, delivery, { alarm = it }, { emptySet() }, root.resolve("receipt")) { now }
+        var state = first.specials.state.value.copy(records = mapOf(SpecialScheduleKind.exam to record))
+        val countdown = CountdownModel(store, reminders, delivery, {
+            CountdownInputs(
+                loadedPeriod = SchoolDataPeriod(2032, 1), selection = CountdownClassSelection(listOf("3_1"), false),
+                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.countdownAvailability, state.scheduleAnalyses),
+            )
+        }, main = main, now = { now })
+        onMain { countdown.update() }
+        val expected = assertNotNull(alarm)
+        val next = open(load = false)
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeSpecial = {
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            val background = if (interrupt == Interruption.Background || interrupt == Interruption.Deferred) {
+                next.files.scope.launch { next.specials.refreshInBackground() }
+            } else null
+            if (background == null) onMain { next.specials.loadIfNeeded() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            if (interrupt != null) {
+                onMain {
+                    if (background != null) background.cancelAndJoin()
+                    if (interrupt == Interruption.Retention) {
+                        next.specials.closeForRetention()
+                        next.specials.resumeAfterRetention()
+                    }
+                    assertTrue(next.files.pipeline.isRecovering(Source.exam))
+                    if (interrupt != Interruption.User) next.specials.loadIfNeeded()
+                    if (interrupt == Interruption.User || interrupt == Interruption.Deferred) next.specials.cancelCurrentOperation()
+                }
+                waitFor("the interrupted operation ends") { !next.specials.state.value.busy }
+                if (withReturn) {
+                    val opened = next.specials.state.value
+                    assertTrue(opened.ready && !opened.failed)
+                    val kind = SpecialScheduleKind.examReturn
+                    assertEquals(first.specials.state.value.records.getValue(kind), opened.records[kind])
+                    if (afterCancel != null) onMain { next.specials.cancelCurrentOperation() }
+                } else assertFalse(next.specials.state.value.ready)
+            }
+            state = next.specials.state.value
+            onMain { countdown.update() }
+            assertEquals(CountdownAvailability.loading, countdown.state.value.cards.single().availability)
+            assertEquals(expected, alarm)
+            if (interrupt == Interruption.User || interrupt == Interruption.Deferred) {
+                assertTrue(state.failed && state.operation.lastOperationWasCancelled)
+                onMain { next.specials.loadIfNeeded() }
+            }
+        } finally {
+            resume.countDown()
+        }
+        if (afterCancel != null) {
+            next.settle()
+            val kind = SpecialScheduleKind.exam
+            assertEquals(setOf(Source.exam), next.specials.state.value.operation.pendingUpgrades)
+            when (afterCancel) {
+                AfterCancel.Reanalyze -> onMain { next.specials.analyzePDF(kind) }
+                AfterCancel.Remove -> onMain { next.specials.removeSelection(kind) }
+                AfterCancel.Replace -> {
+                    analyzer.failure = PDFParseError(PDFParseError.Code.unreadable)
+                    next.selectExam("B")
+                    assertEquals(setOf(Source.exam), next.specials.state.value.operation.pendingUpgrades)
+                    analyzer.failure = null
+                    next.selectExam("C")
+                }
+                AfterCancel.Background -> {
+                    analyzer.failure = PDFParseError(PDFParseError.Code.storage)
+                    assertFalse(onMain { next.specials.refreshInBackground() })
+                    state = next.specials.state.value
+                    assertEquals(PDFParseError.Code.storage, state.sources.getValue(kind).failure?.code)
+                    assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
+                    onMain { countdown.update() }
+                    assertEquals(expected, alarm)
+                    return
+                }
+            }
+            next.settle()
+            state = next.specials.state.value
+            assertTrue(state.countdownAvailability.ready && state.operation.pendingUpgrades.isEmpty())
+            onMain { countdown.update() }
+            if (afterCancel == AfterCancel.Remove) {
+                assertEquals(CountdownAvailability.noDocument, countdown.state.value.cards.single().availability)
+                assertNull(alarm)
+            } else {
+                assertEquals(SpecialScheduleAnalysis.parserVersion, state.records.getValue(kind).analysis.version)
+                if (afterCancel == AfterCancel.Reanalyze) {
+                    assertEquals(CountdownAvailability.available, countdown.state.value.cards.single().availability)
+                    assertEquals(expected, alarm)
+                }
+            }
+            return
+        }
+        waitFor("the local exam upgrade resumes") { next.specials.state.value.countdownAvailability.ready }
+        next.settle()
+        state = next.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(expected, alarm)
+        assertEquals(LocalDate.of(2032, 6, 7), countdown.state.value.automaticCandidates.single().dates?.start)
+        assertEquals(if (withReturn) 2 else 1, state.scheduleAnalyses.size)
+        assertEquals(SpecialScheduleAnalysis.parserVersion, state.scheduleAnalyses.single { it.kind == SpecialScheduleKind.exam }.version)
+        assertEquals(if (withReturn) 2 else 1, provider.reads.get())
+        assertFalse(onMain { next.specials.refreshInBackground() })
+        state = next.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(CountdownAvailability.available, countdown.state.value.cards.single().availability)
+        assertEquals(expected, alarm)
+    }
+
+    @Test
+    fun coldBackgroundCheckUpgradesLocalFilesAndKeepsWorkbookCorrections() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = first.materials
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        first.settle()
+        onMain { model.openChangeEditor() }
+        first.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val edit = ChangeRowEdit(values = mapOf(0 to "2"))
+        assertNull(onMain { model.savePersonalChanges(preview, assertNotNull(preview.editor), mapOf(2 to edit)) })
+        first.settle()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val before = library.state
+        val workbook = assertNotNull(before.changeAnalysis)
+        assertEquals("2_ZZ", workbook.records.first().className)
+        library.persist(before.copy(
+            pdfAnalyses = before.pdfAnalyses.mapValues { it.value.copy(version = 34) },
+            changeAnalysis = workbook.copy(version = 17),
+            changeParseAttempt = before.changeParseAttempt?.copy(parserVersion = 17),
+        ))
+        for (kind in SpecialScheduleKind.entries) saveOldSpecial(kind)
+        provider.documents.clear()
+        val next = open(load = false)
+        onMain {
+            assertFalse(next.materials.refreshInBackground())
+            assertFalse(next.specials.refreshInBackground())
+        }
+        val after = next.materials.state.value.library
+        assertEquals(PDFAnalysis.parserVersion, after.pdfAnalyses.values.single().version)
+        assertEquals(ChangeAnalysis.parserVersion, after.changeAnalysis?.version)
+        assertEquals("2_ZZ", after.changeAnalysis?.records?.first()?.className)
+        val source = assertNotNull(after.record(MaterialKind.changes)?.source)
+        assertEquals(before.record(MaterialKind.changes)?.source?.selectionID, source.selectionID)
+        assertEquals(edit.values, source.personalChanges?.rows?.entries?.single()?.edit?.values)
+        val specials = next.specials.state.value.scheduleAnalyses
+        assertEquals(2, specials.size)
+        assertTrue(specials.all { it.version == SpecialScheduleAnalysis.parserVersion })
+    }
+
+    @Test
+    fun wrongLocalBytesCannotUpgradeAnExamRecord() {
+        val first = open()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val old = saveOldSpecial()
+        saveOldSpecial(SpecialScheduleKind.examReturn)
+        first.specials.state.value.urls.getValue(SpecialScheduleKind.exam).writeBytes(pdf("B"))
+        provider.documents.clear()
+        val records = open().specials.state.value.records
+        assertEquals(old.record, records[SpecialScheduleKind.exam])
+        assertEquals(SpecialScheduleAnalysis.parserVersion, records[SpecialScheduleKind.examReturn]?.analysis?.version)
+    }
+
+    @Test
+    fun aDamagedReselectionWithTheSameDigestKeepsTheAcceptedExamCopy() {
+        val first = open()
+        first.selectExam()
+        analyzer.failure = PDFParseError(PDFParseError.Code.unreadable)
+        first.selectExam()
+        analyzer.failure = null
+        val old = saveOldSpecial()
+        val source = assertNotNull(old.source)
+        val record = assertNotNull(old.record)
+        assertEquals(record.digest, source.digest)
+        assertFalse(record.storedName == source.storedName)
+        first.specials.state.value.urls.getValue(SpecialScheduleKind.exam).writeBytes(pdf("B"))
+        provider.documents.clear()
+
+        val state = open().specials.state.value
+        val upgraded = state.records.getValue(SpecialScheduleKind.exam)
+        assertEquals(SpecialScheduleAnalysis.parserVersion, upgraded.analysis.version)
+        assertEquals(record.storedName, upgraded.storedName)
+        assertEquals(source, state.sources[SpecialScheduleKind.exam])
+        assertEquals(PDFParseError.Code.unreadable, source.failure?.code)
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun upgradeOfLastGoodPdfsDoesNotReplaceTheNewerFailedSelections() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        first.selectTimetable("B")
+        first.selectExam("B")
+        analyzer.failure = null
+        provider.documents.clear()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val before = library.state
+        library.persist(before.copy(pdfAnalyses = before.pdfAnalyses.mapValues { it.value.copy(version = 34) }))
+        val saved = saveOldSpecial()
+        val record = assertNotNull(saved.record)
+        val next = open()
+        val regular = next.materials.state.value
+        assertEquals(PDFAnalysis.parserVersion, regular.library.pdfAnalyses.values.single().version)
+        assertEquals(before.records, regular.library.records)
+        assertEquals(PDFParseError.Code.unsupported, regular.library.pdfParseAttempts.values.single().failure?.code)
+        assertEquals(first.materials.state.value.analysisPDFURLs, regular.analysisPDFURLs)
+        val special = next.specials.state.value
+        assertEquals(SpecialScheduleAnalysis.parserVersion, special.scheduleAnalyses.single().version)
+        assertEquals(record.digest, special.records.values.single().digest)
+        assertEquals(saved.source?.digest, special.sources.values.single().digest)
+        assertEquals(PDFParseError.Code.unsupported, special.sources.values.single().failure?.code)
     }
 
     @Test
@@ -193,6 +564,351 @@ class SelectedFilesTest {
         onMain { models.center.check(Source.exam) }
         waitFor("single check") { models.center.state.value.singleFiles[Source.exam]?.isFinished == true }
         assertEquals("1ファイルを更新しました。", models.center.state.value.singleFiles[Source.exam]?.resultMessage)
+    }
+
+    private val workbookUrl = "content://example/editions"
+    private val header = listOf("学 年", "学科・クラス", "月日", "時限", "変更後")
+    private val lessonA = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+    private val lessonB = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B")
+    private val lessonC = listOf("3", "ZZ", "2032/6/4", "3", "架空科目C")
+    private val repeatedHeader = listOf(header, lessonC, header, lessonA, lessonB)
+    private val correction = ChangeRowEdit(values = mapOf(4 to "架空科目X"))
+    private val exclusion = ChangeRowEdit(excluded = true)
+    private val oldCorrection = ChangeRowEdit(values = mapOf(4 to "架空科目Y"))
+
+    private fun Models.refreshWorkbook(rows: List<List<String>>) {
+        provider.documents[workbookUrl] = workbook(rows).read { it.readBytes() }
+        onMain { materials.refresh(MaterialKind.changes) }
+        settle()
+    }
+
+    private fun storedWorkbook() = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+
+    private fun MaterialLibrary.assertWorkbook(
+        headerRow: Int,
+        edits: Map<Int, ChangeRowEdit>,
+        vararg lessons: Triple<Int, String, String>,
+    ) {
+        val analysis = assertNotNull(state.changeAnalysis)
+        assertEquals(lessons.toList(), analysis.scheduleRecords.map {
+            assertEquals("2032-06-04", it.changeDate)
+            assertEquals("3_ZZ", it.displayClassName)
+            Triple(assertNotNull(it.sourceRow), it.period, it.afterSubject)
+        })
+        assertEquals(edits.filterValues { it.excluded }.keys.sorted(), state.excludedChangeRows(2032))
+        val view = changeEditor(2032)
+        assertEquals(headerRow, view.table.headerRow)
+        assertFalse(view.requiresLayoutConfirmation)
+        assertEquals(emptySet(), view.conflicts)
+        assertEquals(edits, view.edits)
+        assertEquals(listOf(Triple(4, lessonC, oldCorrection)), view.previous.map { Triple(it.row, it.original.values, it.edit) })
+        assertEquals(record.digest, analysis.sourceDigest)
+        assertNull(state.changeParseAttempt?.failure)
+    }
+
+    private fun awaitingHeader(rows: List<List<String>>): Models {
+        val models = open()
+        val model = models.materials
+        provider.documents[workbookUrl] = workbook(listOf(header, lessonA, lessonB, lessonC)).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        models.settle()
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val active = mapOf(2 to correction, 3 to exclusion)
+        assertNull(onMain { model.savePersonalChanges(preview, assertNotNull(preview.editor), active + (4 to oldCorrection)) })
+        models.settle()
+
+        // Only C has already moved to history in a confirmed edition.
+        models.refreshWorkbook(listOf(header, lessonA, lessonB))
+        val accepted = storedWorkbook()
+        accepted.assertWorkbook(1, active, Triple(2, "1", "架空科目X"))
+        models.refreshWorkbook(rows)
+        val waiting = storedWorkbook()
+        assertEquals(ChangeParseError.Code.staleConfirmation, waiting.state.changeParseAttempt?.failure?.code)
+        assertEquals(accepted.state.changeAnalysis, waiting.state.changeAnalysis)
+        assertTrue(waiting.changeEditor(2032).requiresLayoutConfirmation)
+        return models
+    }
+
+    private fun Models.confirmHeader(row: Int, extra: Map<Int, ChangeRowEdit> = emptyMap()) {
+        onMain { materials.openChangeEditor() }
+        settle()
+        val suggested = assertNotNull(materials.state.value.changePreview?.editor)
+        assertTrue(suggested.requiresLayoutConfirmation)
+        assertEquals(1, suggested.table.headerRow)
+        if (row != suggested.table.headerRow) {
+            onMain { materials.openChangeEditor(suggested.table.sheet, row) }
+            settle()
+        }
+        val preview = assertNotNull(materials.state.value.changePreview)
+        val view = assertNotNull(preview.editor)
+        assertEquals(row, view.table.headerRow)
+        val confirmed = view.copy(requiresLayoutConfirmation = false)
+        assertNull(onMain { materials.savePersonalChanges(preview, confirmed, view.edits + extra) })
+        settle()
+    }
+
+    @Test
+    fun confirmingTheSuggestedHeaderKeepsEditsAndHistory() {
+        val models = awaitingHeader(repeatedHeader)
+        models.confirmHeader(1, mapOf(3 to exclusion))
+        storedWorkbook().assertWorkbook(
+            1, mapOf(3 to exclusion, 4 to correction, 5 to exclusion),
+            Triple(2, "3", "架空科目C"), Triple(4, "1", "架空科目X"),
+        )
+    }
+
+    @Test
+    fun choosingTheSecondHeaderKeepsEditsBelowIt() {
+        val models = awaitingHeader(repeatedHeader)
+        models.confirmHeader(3)
+        storedWorkbook().assertWorkbook(3, mapOf(4 to correction, 5 to exclusion), Triple(4, "1", "架空科目X"))
+    }
+
+    private fun checkNextEdition(intermediate: List<List<String>>) {
+        awaitingHeader(intermediate).refreshWorkbook(listOf(header, lessonB, lessonA, lessonC))
+        storedWorkbook().assertWorkbook(
+            1, mapOf(2 to exclusion, 3 to correction),
+            Triple(3, "1", "架空科目X"), Triple(4, "3", "架空科目C"),
+        )
+    }
+
+    @Test
+    fun editsSurviveAnUnconfirmedRepeatedHeaderWithUniqueRows() = checkNextEdition(repeatedHeader)
+
+    @Test
+    fun anUnconfirmedHeadingChangeDoesNotRetireEditsBeforeTheNextEdition() =
+        checkNextEdition(listOf(header, lessonA, lessonB).replacing(0, 3, "校時"))
+
+    @Test
+    fun aDuplicateAboveAnUnconfirmedHeaderDoesNotBlockTheNextEdition() =
+        checkNextEdition(listOf(header, lessonA, header, lessonA, lessonB))
+
+    @Test
+    fun workbookUpgradeWithdrawsOnlyUnambiguousLegacyResets() {
+        val library = storedWorkbook()
+        val headings = header + "備考"
+        val literal = "架空科目B | 備考:架空メモ"
+        val joined = lessonB.dropLast(1) + literal
+        val split = lessonB + "架空メモ"
+        val pending = lessonA.toMutableList().also { it[1] = "全" }
+        val first = library.acquire(workbook(listOf(headings, joined, lessonC)))
+        val period = ChangeRowEdit(values = mapOf(3 to "1"))
+        library.saveChangeEditor(
+            library.changeEditor(2032), 2032, first.selectionIdentity, first.digest, mapOf(2 to period, 3 to period), true,
+        )
+        val second = library.acquire(workbook(listOf(headings, pending, split, lessonC)))
+        library.saveChangeEditor(library.changeEditor(2032), 2032, second.selectionIdentity, second.digest, emptyMap(), false)
+        val analysis = assertNotNull(library.state.changeAnalysis)
+        val retained = analysis.retainedRecords.single()
+        val legacy = analysis.copy(
+            version = 17, records = analysis.records.map { it.copy(originalRowFingerprint = null) },
+            retainedEditions = listOf(retained.copy(
+                parserVersion = 17, records = retained.records.map { it.copy(originalRowFingerprint = null) },
+            )),
+        )
+        val attempt = assertNotNull(library.state.changeParseAttempt).copy(parserVersion = 17)
+        library.persist(library.state.copy(changeAnalysis = legacy, changeParseAttempt = attempt))
+
+        val upgraded = assertNotNull(open().materials.state.value.library.changeAnalysis)
+        assertEquals(ChangeAnalysis.parserVersion, upgraded.version)
+        assertTrue(upgraded.records.all { it.originalRowFingerprint != null })
+        val lessons = upgraded.scheduleRecords.map { it.afterSubject to it.period }
+        assertEquals(listOf(literal to "1", "架空科目B" to "2", "架空科目C" to "3"), lessons)
+    }
+
+    @Test
+    fun storedWorkbookRecoveryDoesNotConfirmALegacyHeaderMismatch() {
+        val year = 2032
+        val edits = storeLegacyHeaderMismatch(year)
+        val saved = MaterialLibrary(File(root, FileServices.MATERIALS))
+        val accepted = saved.state.changeAnalysis
+        val legacy = saved.record.source.personalChanges
+
+        val model = open().materials
+        val recovered = model.state.value.library
+        assertEquals(ChangeAnalysis.parserVersion, recovered.changeParseAttempt?.parserVersion)
+        assertEquals(ChangeParseError(ChangeParseError.Code.staleConfirmation), recovered.changeParseAttempt?.failure)
+        assertEquals(accepted, recovered.changeAnalysis)
+        assertEquals(legacy, recovered.record(MaterialKind.changes)?.source?.personalChanges)
+        val reopened = MaterialLibrary(File(root, FileServices.MATERIALS)).changeEditor(year)
+        assertTrue(reopened.requiresLayoutConfirmation)
+        assertEquals(edits, reopened.edits)
+    }
+
+    @Test
+    fun aDelayedWorkbookUpgradeThatNeedsAHeaderConfirmationStillOpensTheEditor() {
+        val models = open()
+        val model = models.materials
+        val url = "content://example/changes"
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(url), MaterialKind.changes) }
+        models.settle()
+        val resume = CountDownLatch(1)
+        provider.beforeRead = { resume.await(10, TimeUnit.SECONDS) }
+        var edits = emptyMap<Int, ChangeRowEdit>()
+        try {
+            onMain { model.refresh(MaterialKind.changes) }
+            waitFor("the workbook refresh starts") { provider.reads.get() == 2 }
+            onMain { model.closeForRetention() }
+            edits = storeLegacyHeaderMismatch(2032)
+            onMain {
+                model.resumeAfterRetention()
+                model.loadIfNeeded()
+            }
+            waitFor("the upgrade waits for the old refresh") { !model.state.value.busy }
+            assertFalse(model.state.value.ready)
+            assertTrue(models.files.pipeline.isRecovering(Source.changes))
+        } finally {
+            resume.countDown()
+        }
+        waitFor("the upgrade asks for a confirmation") {
+            val state = model.state.value
+            !state.busy && state.library.changeParseAttempt?.parserVersion == ChangeAnalysis.parserVersion
+        }
+        models.settle()
+        assertEquals(ChangeParseError.Code.staleConfirmation, model.state.value.library.changeParseAttempt?.failure?.code)
+        assertTrue(model.state.value.ready)
+
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val editor = assertNotNull(model.state.value.changePreview?.editor)
+        assertTrue(editor.requiresLayoutConfirmation)
+        assertEquals(edits, editor.edits)
+    }
+
+    /** Corrections of a workbook whose header moved afterwards, saved by an older version. */
+    private fun storeLegacyHeaderMismatch(year: Int): Map<Int, ChangeRowEdit> {
+        val library = MaterialLibrary(File(root, FileServices.MATERIALS))
+        val rows = exampleRows.replacing(1, 3, "3") + exampleRows
+        val first = library.acquire(workbook(rows))
+        val view = library.changeEditor(year, headerRow = 3)
+        val edits = mapOf(4 to ChangeRowEdit(values = mapOf(3 to "4")))
+        library.saveChangeEditor(view.copy(requiresLayoutConfirmation = false), year, first.selectionIdentity, first.digest, edits, true)
+        val accepted = assertNotNull(library.state.changeAnalysis).copy(version = 17)
+
+        library.acquire(workbook(rows.replacing(1, 3, "5")))
+        library.reconcileChangeEdits(library.changeEditor(year), year)
+        val record = library.record
+        val legacy = assertNotNull(record.source.personalChanges).copy(reviewedDigest = record.digest)
+        assertEquals(3, legacy.layout.headerRow)
+        assertEquals(1, legacy.rows?.reviewedHeaderRow)
+        val stale = ChangeParseError(ChangeParseError.Code.staleConfirmation)
+        library.persist(
+            library.state.replacing(record.copy(source = record.source.copy(personalChanges = legacy))).copy(
+                changeAnalysis = accepted, changeParseAttempt = ChangeParseAttempt(Instant.now(), record.digest, year, stale, 17),
+            ),
+        )
+        return edits
+    }
+
+    @Test
+    fun openingTheEditorKeepsTheTimeAndOutcomeOfATimedOutCheck() {
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 0))
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = models.materials
+        val pipeline = models.files.pipeline
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        models.settle()
+        val acquired = assertNotNull(model.state.value.library.attempts["changes"])
+        assertTrue(pipeline.observation.providerAttempts[Source.changes]?.acquiredThisAttempt == true)
+
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.checkForUpdates(MaterialKind.changes) }
+            waitFor("provider timeout") { pipeline.snapshot[Source.changes]?.stage == FilePipeline.Stage.timedOut }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        val timeout = pipeline.observation.providerAttempts.getValue(Source.changes)
+        assertEquals(FilePipeline.Stage.timedOut, timeout.stage)
+        assertNotNull(timeout.finishedAt)
+        assertEquals(FileCheckRun.Outcome.Failed, FileCheckRun.outcome(timeout))
+        assertEquals(acquired, model.state.value.library.attempts["changes"])
+
+        onMain { model.openChangeEditor() }
+        models.settle()
+        assertNotNull(model.state.value.changePreview?.editor)
+        assertEquals(FilePipeline.Stage.succeeded, pipeline.snapshot[Source.changes]?.stage)
+        assertEquals(timeout, pipeline.observation.providerAttempts[Source.changes])
+        onMain { model.closeForRetention() }
+        assertNull(pipeline.observation.providerAttempts[Source.changes])
+    }
+
+    @Test
+    fun checksPreserveTheOpenEditorAndRejectASaveAfterTheWorkbookChanges() {
+        val models = open()
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = models.materials
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        models.settle()
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val editor = assertNotNull(preview.editor)
+
+        assertTrue(onMain { model.refreshInBackground() })
+        assertSame(preview, model.state.value.changePreview)
+        assertNull(onMain { model.changePreviewActionFailure(preview) })
+        provider.failures[changes] = MaterialError(MaterialError.Code.accessExpired)
+        assertFalse(onMain { model.refreshInBackground() })
+        assertSame(preview, model.state.value.changePreview)
+        provider.failures.remove(changes)
+        models.checkAll()
+        assertSame(preview, model.state.value.changePreview)
+        provider.documents[changes] = workbook(exampleRows.replacing(1, 3, "3")).read { it.readBytes() }
+        models.checkAll()
+        assertSame(preview, model.state.value.changePreview)
+        assertNotNull(onMain { model.savePersonalChanges(preview, editor, emptyMap()) })
+    }
+
+    @Test
+    fun returningToTheForegroundReadsEqualLengthContentWithoutANotification() {
+        val models = open()
+        onMain { models.materials.setFileMonitoring(true) }
+        models.selectTimetable()
+        val before = assertNotNull(models.materials.state.value.record(MaterialKind.timetable))
+        waitFor("registered") { !models.materials.fileMonitor.isRegistering(Source.timetable) }
+        assertFalse(models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.scheduled })
+
+        onMain { models.materials.setFileMonitoring(false) }
+        provider.documents[TIMETABLE] = pdf("B")
+        onMain { models.materials.setFileMonitoring(true) }
+        waitFor("new digest") { models.materials.state.value.record(MaterialKind.timetable)?.digest != before.digest }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun automaticWorkBetweenPollsKeepsTheManualAnswer() {
+        val models = open()
+        models.selectTimetable()
+        val pipeline = models.files.pipeline
+        val source = Source.timetable
+        val read = CountDownLatch(1)
+        provider.blocked = read
+        val id = onMain {
+            val run = assertNotNull(models.center.checkSelectedFiles())
+            val request = models.materials.checkOperations.getValue(source).id
+            read.countDown()
+            // Keep the main thread between polls while both jobs finish on their owner queues.
+            val replaced = CountDownLatch(1)
+            OwnerQueue("test-refresh").async {
+                val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (pipeline.observation.completed[source]?.requestID != request && System.nanoTime() < limit) Thread.sleep(5)
+                pipeline.run(source, FilePipeline.Reason.automatic, models.files.currentPeriod(), {}, work = {}, cleanup = {}) { _, _ -> }
+                replaced.countDown()
+            }
+            assertTrue(replaced.await(10, TimeUnit.SECONDS))
+            run
+        }
+        waitFor("manual answer") { !models.center.isRunning(id) }
+        assertEquals(FileCheckRun.Outcome.Unchanged, models.center.run(id)?.outcome(source))
     }
 
     @Test
@@ -230,16 +946,244 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun aNewerPickReplacesAQueuedRetryWithoutChangingWorkbookIdentity() {
+        val models = open()
+        val url = "content://example/changes"
+        val kind = MaterialKind.changes
+        val model = models.materials
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        val finished = ConcurrentLinkedQueue<String>()
+        fun pick(id: String) = model.selectFile(ScopedMaterialSelection(url, id), kind) {
+            finished.add(id)
+            null
+        }
+        onMain { pick("original") }
+        models.settle()
+        val original = assertNotNull(model.state.value.record(kind))
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.refresh(kind) }
+            waitFor("the original is being read") { provider.reads.get() == 2 }
+            onMain {
+                pick("superseded")
+                pick("latest")
+            }
+            assertEquals(listOf("original", "superseded"), finished.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("the latest pick finishes") { "latest" in finished }
+        models.settle()
+        assertEquals(listOf("original", "superseded", "latest"), finished.toList())
+        assertEquals(3, provider.reads.get())
+        val saved = assertNotNull(open().materials.state.value.record(kind))
+        assertEquals("latest", saved.source.grant?.requestID)
+        assertEquals(original.selectionIdentity, saved.selectionIdentity)
+    }
+
+    @Test
+    fun cancellingAQueuedPickWaitsForRemovalAndLetsANewerPickProceedAfterFailure() {
+        val models = open()
+        val model = models.materials
+        val kind = MaterialKind.timetable
+        val removal = CompletableDeferred<Boolean>()
+        val resume = CountDownLatch(1)
+        provider.documents[TIMETABLE] = pdf("replacement")
+        provider.blocked = resume
+        try {
+            onMain { model.selectFile(ScopedMaterialSelection(TIMETABLE), kind) }
+            waitFor("the first read") { provider.reads.get() == 1 }
+            onMain { model.cancelCurrentOperation() }
+            waitFor("the owner stops waiting for the provider") { !model.state.value.busy }
+            onMain {
+                model.selectFile(ScopedMaterialSelection(TIMETABLE, "queued"), kind) { removal }
+                assertFalse(model.state.value.busy)
+                model.cancelCurrentOperation()
+                val waiting = model.state.value.operation
+                assertTrue(waiting.busy && waiting.cancellationRequested && !waiting.lastOperationWasCancelled)
+                model.selectFile(ScopedMaterialSelection(TIMETABLE, "latest"), kind)
+            }
+        } finally {
+            resume.countDown()
+        }
+        waitFor("the old provider exits") { !models.files.pipeline.isRecovering(Source.timetable) }
+        assertEquals(1, provider.reads.get())
+        removal.complete(false)
+        waitFor("the newer pick starts") { model.state.value.record(kind)?.source?.grant?.requestID == "latest" }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun cancellingAgainWaitsForTheFailedRemovalEvenWhenIdle() {
+        val models = open()
+        val model = models.materials
+        val retry = CompletableDeferred<Boolean>()
+        var attempts = 0
+        onMain {
+            model.selectFile(ScopedMaterialSelection(TIMETABLE, "pending"), MaterialKind.timetable) {
+                if (++attempts == 1) CompletableDeferred(false) else retry
+            }
+            model.cancelCurrentOperation()
+        }
+        models.settle()
+        assertTrue(model.state.value.failed && !model.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            model.cancelCurrentOperation()
+            assertEquals(2, attempts)
+            assertTrue(model.state.value.busy && !model.state.value.operation.lastOperationWasCancelled)
+        }
+        retry.complete(true)
+        models.settle()
+        assertTrue(model.state.value.operation.lastOperationWasCancelled && !model.state.value.failed)
+    }
+
+    @Test
+    fun aRemovalStillBeingSavedAtRetentionCanBeRetriedAfterReopening() {
+        val models = open()
+        val model = models.materials
+        val removal = CompletableDeferred<Boolean>()
+        var attempts = 0
+        onMain {
+            model.selectFile(ScopedMaterialSelection(TIMETABLE, "pending"), MaterialKind.timetable) {
+                when (++attempts) {
+                    1 -> CompletableDeferred(false)
+                    2 -> removal
+                    else -> CompletableDeferred(true)
+                }
+            }
+            model.cancelCurrentOperation()
+        }
+        models.settle()
+        onMain {
+            model.cancelCurrentOperation()
+            assertTrue(model.state.value.busy)
+            model.closeForRetention()
+            removal.complete(false)
+            model.resumeAfterRetention()
+            model.loadIfNeeded()
+        }
+        models.settle()
+        onMain {
+            assertTrue(model.state.value.failed)
+            model.cancelCurrentOperation()
+            assertEquals(3, attempts)
+            assertTrue(model.state.value.operation.lastOperationWasCancelled)
+        }
+    }
+
+    @Test
     fun temporaryProviderFailureIsRetriedTwice() {
         val models = open()
         onMain { models.specials.setFileMonitoring(true) }
         provider.failures[EXAM] = MaterialError(MaterialError.Code.providerReadFailed)
-        models.selectExam()
-        waitFor("result of the retries") { models.specials.state.value.failed }
+        val finished = ConcurrentLinkedQueue<Int>()
+        onMain {
+            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam) {
+                finished.add(provider.reads.get())
+                null
+            }
+        }
+        waitFor("result of the retries") {
+            val state = models.specials.state.value
+            state.failed && SpecialScheduleKind.exam in state.acquisitionAttempts
+        }
         assertEquals(3, provider.reads.get())
+        assertEquals(listOf(3), finished.toList())
         val state = models.specials.state.value
         assertNull(state.sources[SpecialScheduleKind.exam])
         assertTrue(state.acquisitionAttempts.getValue(SpecialScheduleKind.exam).failedToAcquire)
+    }
+
+    @Test
+    fun cleanupKeepsNewReservationsAndSelectionsWhileTheProviderIsBlocked() {
+        val models = open()
+        waitFor("initial cleanup") { provider.used != null }
+        val pending = "content://example/pending"
+        val expired = "content://example/expired"
+        val releasing = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val reserved = CountDownLatch(1)
+        provider.documents[TIMETABLE] = pdf("new")
+        provider.beforeRelease = { url ->
+            if (url == pending) {
+                releasing.countDown()
+                proceed.await(10, TimeUnit.SECONDS)
+            }
+        }
+        provider.permissions.addAll(listOf(pending, TIMETABLE, expired))
+        models.files.post { models.files.releaseUnusedGrants() }
+        try {
+            assertTrue(releasing.await(5, TimeUnit.SECONDS))
+            models.files.post {
+                models.files.reservedGrants = { setOf(pending) }
+                models.materials.selectFile(ScopedMaterialSelection(TIMETABLE), MaterialKind.timetable)
+                reserved.countDown()
+            }
+            assertTrue(reserved.await(5, TimeUnit.SECONDS))
+        } finally {
+            proceed.countDown()
+        }
+        models.settle()
+        waitFor("obsolete permission released") { expired in provider.released }
+        assertEquals(setOf(pending, TIMETABLE), provider.permissions.toSet())
+        assertFalse(TIMETABLE in provider.released)
+    }
+
+    @Test
+    fun rejectedRestoredWorkbookReleasesOnlyItsUnusedPermission() {
+        val models = open(year = { "203" })
+        waitFor("initial cleanup") { provider.used != null }
+        val changes = "content://example/changes"
+        val legacy = "content://example/legacy"
+        onMain {
+            models.files.reservedGrants = { setOf(changes, legacy) }
+            provider.permissions.addAll(models.files.reservedGrants())
+            models.materials.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) {
+                models.files.reservedGrants = { setOf(legacy) }
+                null
+            }
+        }
+        assertTrue(models.materials.state.value.failed)
+        assertNull(models.materials.state.value.record(MaterialKind.changes))
+        assertEquals(0, provider.reads.get())
+        waitFor("rejected permission released") { changes in provider.released }
+        assertEquals(setOf(legacy), provider.permissions.toSet())
+    }
+
+    @Test
+    fun aSelectionRetriedInTheBackgroundKeepsItsGrantDuringAnotherImport() {
+        val models = open()
+        waitFor("initial cleanup") { provider.used != null }
+        val exam = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        provider.documents[EXAM] = pdf("exam")
+        provider.documents[TIMETABLE] = pdf("regular")
+        provider.beforeRead = { url ->
+            if (url == EXAM) exam.await(10, TimeUnit.SECONDS)
+            if (url == TIMETABLE && attempts.incrementAndGet() == 1) throw MaterialError(MaterialError.Code.providerReadFailed)
+        }
+        val legacy = "content://example/pending"
+        onMain {
+            models.files.reservedGrants = { setOf(legacy) }
+            provider.sweeps.clear()
+            models.materials.setFileMonitoring(true)
+            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam)
+            models.materials.selectFile(ScopedMaterialSelection(TIMETABLE), MaterialKind.timetable)
+            models.materials.setFileMonitoring(false)
+        }
+        try {
+            waitFor("retry committed") {
+                attempts.get() == 2 && !models.files.pipeline.isRecovering(Source.timetable)
+            }
+        } finally {
+            exam.countDown()
+        }
+        models.settle()
+        waitFor("grant release") { provider.sweeps.isNotEmpty() }
+        assertTrue(provider.sweeps.all { it == setOf(TIMETABLE, EXAM, legacy) })
+        assertEquals(TIMETABLE, models.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark)
     }
 
     @Test
@@ -274,6 +1218,7 @@ class SelectedFilesTest {
         val removed = mutableListOf<SpecialScheduleKind>()
         val models = open { removed += it }
         models.selectExam()
+        waitFor("exam grant protected") { provider.used == setOf(EXAM) }
         val copy = assertNotNull(models.specials.state.value.urls[SpecialScheduleKind.exam])
         onMain { models.specials.removeSelection(SpecialScheduleKind.exam) }
         models.settle()
@@ -281,7 +1226,7 @@ class SelectedFilesTest {
         assertEquals(listOf(SpecialScheduleKind.exam), removed)
         assertTrue(models.specials.state.value.sources.isEmpty() && models.specials.state.value.records.isEmpty())
         assertFalse(copy.exists())
-        assertEquals(emptySet(), provider.used)
+        waitFor("exam grant released") { provider.used == emptySet<String>() }
         assertTrue(open().specials.state.value.sources.isEmpty())
     }
 
@@ -307,6 +1252,136 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun cancellingTheInitialTimetableUpgradeOffersARetryFromTheSavedCopy() {
+        open().selectTimetable()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val state = library.state
+        library.persist(state.copy(pdfAnalyses = state.pdfAnalyses.mapValues { it.value.copy(version = 34) }))
+        provider.documents.clear()
+        val models = open(load = false)
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeTimetable = {
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            onMain { models.materials.loadIfNeeded() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            onMain { models.materials.cancelCurrentOperation() }
+        } finally {
+            resume.countDown()
+        }
+        models.settle()
+        val stopped = models.materials.state.value.operation
+        assertTrue(stopped.lastOperationWasCancelled)
+        assertFalse(stopped.ready)
+        assertTrue(stopped.failed && !stopped.busy)
+        assertFalse(stopped.documentFailed)
+
+        onMain { models.materials.loadIfNeeded() }
+        models.settle()
+        val loaded = models.materials.state.value
+        assertTrue(loaded.ready && !loaded.failed)
+        assertEquals(PDFAnalysis.parserVersion, loaded.library.pdfAnalyses.values.single().version)
+    }
+
+    @Test
+    fun aBlockedWorkbookProviderDoesNotDelayReopeningCurrentFiles() = reopenWithBlockedWorkbook(upgrade = false)
+
+    @Test
+    fun aBlockedWorkbookUpgradeKeepsCountdownsLoadingWhileTheTimetableOpens() = reopenWithBlockedWorkbook(upgrade = true)
+
+    @Test
+    fun anInvalidSchoolYearOnlyPostponesABlockedWorkbookUpgrade() =
+        reopenWithBlockedWorkbook(upgrade = true, invalidYear = InvalidYear.CorrectedWhileBlocked)
+
+    @Test
+    fun aWorkbookUpgradeSkippedForAnInvalidSchoolYearResumesWithTheCorrectedYear() =
+        reopenWithBlockedWorkbook(upgrade = true, invalidYear = InvalidYear.CorrectedAfterwards)
+
+    private enum class InvalidYear { CorrectedWhileBlocked, CorrectedAfterwards }
+
+    private fun reopenWithBlockedWorkbook(upgrade: Boolean, invalidYear: InvalidYear? = null) {
+        val year = AtomicReference("2032")
+        val models = open(year = year::get)
+        models.selectTimetable()
+        val model = models.materials
+        val url = "content://example/changes"
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(url), MaterialKind.changes) }
+        models.settle()
+        val before = model.state.value.library
+        val resume = CountDownLatch(1)
+        val timetable = CountDownLatch(1)
+        val unused = "content://example/unused"
+        provider.beforeRead = { (if (it == url) resume else timetable).await(10, TimeUnit.SECONDS) }
+        try {
+            onMain { model.refresh(MaterialKind.changes) }
+            waitFor("the workbook refresh starts") { provider.reads.get() == 3 }
+            if (upgrade) {
+                onMain { model.cancelCurrentOperation() }
+                waitFor("the owner stops waiting") { !model.state.value.busy }
+                onMain { model.refresh(MaterialKind.timetable) }
+                waitFor("the timetable refresh starts") { provider.reads.get() == 4 }
+            }
+            onMain { model.closeForRetention() }
+            if (upgrade) {
+                val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+                library.persist(before.copy(
+                    changeAnalysis = assertNotNull(before.changeAnalysis).copy(version = 17),
+                    changeParseAttempt = before.changeParseAttempt?.copy(parserVersion = 17),
+                ))
+            }
+            onMain {
+                model.resumeAfterRetention()
+                model.loadIfNeeded()
+            }
+            waitFor("the local files open") { !model.state.value.busy }
+            val opened = model.state.value
+            assertTrue(models.files.pipeline.isRecovering(Source.changes))
+            assertTrue(opened.ready && !opened.failed)
+            assertEquals(before.pdfAnalyses.getValue("timetable"), opened.library.pdfAnalyses["timetable"])
+            assertEquals(!upgrade, opened.operation.countdownReady)
+            if (!upgrade) {
+                timetable.countDown()
+                val id = assertNotNull(onMain { models.center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck) })
+                waitFor("the status check finishes") { !models.center.isRunning(id) }
+                val run = assertNotNull(onMain { models.center.run(id) })
+                assertEquals(FileCheckRun.Outcome.Unchanged, run.outcome(Source.timetable))
+                assertEquals(FileCheckRun.Outcome.Failed, run.outcome(Source.changes))
+                assertTrue(models.files.pipeline.isRecovering(Source.changes))
+            }
+            if (invalidYear != null) {
+                val pipeline = models.files.pipeline
+                year.set("2")
+                onMain { model.analyzePDF(MaterialKind.timetable) }
+                waitFor("the unrelated operation ends") { !model.state.value.busy }
+                assertTrue(pipeline.isRecovering(Source.changes) && pipeline.isRecovering(Source.timetable))
+                if (invalidYear == InvalidYear.CorrectedAfterwards) {
+                    resume.countDown()
+                    waitFor("the old refresh exits") { !pipeline.isRecovering(Source.changes) && !model.state.value.busy }
+                    assertEquals(17, model.state.value.library.changeAnalysis?.version)
+                }
+                assertEquals(setOf(Source.changes), model.state.value.operation.pendingUpgrades)
+                year.set("2032")
+                if (invalidYear == InvalidYear.CorrectedAfterwards) onMain { model.resumePostponedUpgrade() }
+            }
+            provider.permissions.add(unused)
+            resume.countDown()
+            waitFor("the workbook is current") { model.state.value.library.changeAnalysis?.version == ChangeAnalysis.parserVersion }
+            if (upgrade) assertTrue(models.files.pipeline.isRecovering(Source.timetable))
+        } finally {
+            resume.countDown()
+            timetable.countDown()
+        }
+        models.settle()
+        waitFor("the last provider exits and releases unused permissions") { unused in provider.released }
+        assertTrue(model.state.value.operation.countdownReady)
+        assertEquals(4, provider.reads.get())
+    }
+
+    @Test
     fun retentionClosesAndForgetsTheState() {
         val models = open()
         models.selectTimetable()
@@ -314,6 +1389,49 @@ class SelectedFilesTest {
         assertFalse(models.materials.state.value.ready)
         assertTrue(models.materials.state.value.library.records.isEmpty())
         assertNull(onMain { models.materials.checkForUpdates() })
+    }
+
+    @Test
+    fun recoveryReopensBackgroundChecksUnlessTheUserPausedThem() {
+        val models = open()
+        models.selectTimetable()
+        onMain {
+            models.materials.closeForRetention()
+            assertFalse(models.materials.refreshInBackground())
+            models.materials.resumeAfterRetention()
+            assertTrue(models.materials.refreshInBackground())
+            models.materials.pauseAutomaticChecks()
+            models.materials.closeForRetention()
+            models.materials.resumeAfterRetention()
+            assertFalse(models.materials.refreshInBackground())
+        }
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun explicitPauseSurvivesNewModelsUntilForegroundOrManualResume() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        onMain {
+            first.materials.pauseAutomaticChecks()
+            first.specials.pauseAutomaticChecks()
+        }
+        val second = open()
+        onMain {
+            assertFalse(second.materials.refreshInBackground())
+            assertFalse(second.specials.refreshInBackground())
+            second.materials.setFileMonitoring(true)
+            second.materials.setFileMonitoring(false)
+            second.specials.resumeAutomaticChecks()
+        }
+        assertEquals(2, provider.reads.get())
+        val third = open()
+        onMain {
+            assertTrue(third.materials.refreshInBackground())
+            assertTrue(third.specials.refreshInBackground())
+        }
+        assertEquals(4, provider.reads.get())
     }
 
     @Test

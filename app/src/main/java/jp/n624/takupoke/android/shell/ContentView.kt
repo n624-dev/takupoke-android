@@ -28,7 +28,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,9 +53,11 @@ import jp.n624.takupoke.android.settings.SetupView
 import jp.n624.takupoke.android.timetable.TimetableView
 import jp.n624.takupoke.android.timetable.TimetableWeekNotice
 import jp.n624.takupoke.android.timetable.rememberTimetableSources
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.MaterialKind
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** The whole app: the four tabs, or what stands in for them until the saved data is open. */
@@ -60,14 +65,25 @@ import kotlinx.coroutines.launch
 fun ContentView(navigation: AppNavigation) {
     val data = LocalApplicationData.current
     val state by data.state.collectAsState()
-    val ready = state.readyForCurrentPeriod
-    val holder = rememberSaveableStateHolder()
+    val generation = state.schoolDataGeneration
+    val ready = state.readyForCurrentPeriod && navigation.schoolDataGeneration == generation
+    val holder = key(SchoolDataPeriod.current()) { rememberSaveableStateHolder() }
+    // A new activity can adopt the same generation. Its number alone can repeat in a new process.
+    val revision = "${data.instanceID}/$generation"
+    val savedRevision = rememberSaveable { mutableStateOf(revision) }
+
+    LaunchedEffect(navigation, revision) {
+        if (generation != 0 && savedRevision.value != revision) holder.removeState("tabs")
+        savedRevision.value = revision
+        navigation.useSchoolData(generation)
+    }
 
     WatchPeriod(data)
     Surface {
         when {
-            ready && navigation.showingSetup -> SetupView(remember(data) { settingsDestinations(data) }) {
+            ready && navigation.showingSetup -> SetupView(remember(data) { settingsDestinations(data) }, navigation.setup) {
                 data.preferences.setupPresented.value = true
+                navigation.setup.popToRoot()
                 navigation.showingSetup = false
             }
             ready -> holder.SaveableStateProvider("tabs") { Tabs(navigation) }
@@ -75,7 +91,7 @@ fun ContentView(navigation: AppNavigation) {
         }
     }
     Setup(navigation, data, ready, state.retentionNotice)
-    OpenedNotifications(navigation, data, ready && !state.retentionNotice)
+    OpenedDestinations(navigation, data, ready && !state.retentionNotice)
     Alerts(navigation, data, state)
 }
 
@@ -237,7 +253,12 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
     val names by data.mappings.state.collectAsState()
     val presented by data.preferences.setupPresented.flow.collectAsState()
     val loaded = ready && materials.ready && specials.ready && links.ready && names.ready
-    LaunchedEffect(ready) { if (!ready) navigation.showingSetup = false }
+    LaunchedEffect(ready) {
+        if (!ready) {
+            navigation.setup.popToRoot()
+            navigation.showingSetup = false
+        }
+    }
     LaunchedEffect(loaded, retentionNotice, presented) {
         if (!loaded || retentionNotice || presented) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||
@@ -248,10 +269,23 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
 }
 
 @Composable
-private fun OpenedNotifications(navigation: AppNavigation, data: ApplicationData, ready: Boolean) {
+private fun OpenedDestinations(navigation: AppNavigation, data: ApplicationData, ready: Boolean) {
     val update by data.notifications.openedUpdate.collectAsState()
     val countdown by data.notifications.openedCountdown.collectAsState()
     val canOpen = ready && !navigation.showingSetup
+    val widget = navigation.pendingWidget
+    val generation = navigation.schoolDataGeneration
+    LaunchedEffect(widget, canOpen, generation) {
+        val opened = widget?.takeIf { canOpen } ?: return@LaunchedEffect
+        // An existing activity can still show the previous foreground state when the intent arrives.
+        data.state.first {
+            it.foregroundPeriodVerified && it.readyForCurrentPeriod && it.schoolDataGeneration == generation &&
+                !it.retentionNotice && it.recoveredRetention == null
+        }
+        if (navigation.pendingWidget != opened || navigation.showingSetup) return@LaunchedEffect
+        navigation.open(opened, data)
+        navigation.pendingWidget = null
+    }
     LaunchedEffect(update, canOpen) {
         val opened = update?.takeIf { canOpen } ?: return@LaunchedEffect
         navigation.open(opened)

@@ -22,6 +22,10 @@ import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
@@ -40,9 +44,9 @@ import jp.n624.takupoke.core.common.displayWeekStart as weekStart
 data class WidgetSnapshot(
     @Required val version: Int = currentVersion,
     val days: List<Day>,
-    /** Changes on or after the day the snapshot was written, in the order of the changes list. */
+    /** The first changes for each covered day, in the order of the changes list. */
     val changes: List<Change> = emptyList(),
-    /** School events that had not ended on the day the snapshot was written, by start date. */
+    /** The first school events still running or ahead on each covered day, by start date. */
     val events: List<Event> = emptyList(),
     val countdowns: List<Countdown> = emptyList(),
     /**
@@ -53,13 +57,14 @@ data class WidgetSnapshot(
     /** The user's choices for personal events; null in a snapshot without them (#264). */
     val personalStyle: PersonalEventExactStyle? = null,
     val personalPriority: PersonalEventWidgetPriority? = null,
+    val personalSelection: String? = null,
 ) {
     @Serializable
     data class Lesson(
         /** The class name as the app displays it. */
         val className: String,
-        @Serializable(with = EpochSecondSerializer::class) val start: Instant,
-        @Serializable(with = EpochSecondSerializer::class) val end: Instant,
+        @Serializable(with = EpochSecondSerializer::class) val start: Instant? = null,
+        @Serializable(with = EpochSecondSerializer::class) val end: Instant? = null,
         /** The same time text as the Home lesson row, or null when the time is unconfirmed. */
         val time: String? = null,
         val startPeriod: Int,
@@ -74,6 +79,8 @@ data class WidgetSnapshot(
         val otherRooms: List<String>? = null,
         /** The confirmed time as on the timetable's card, only in a snapshot with personal events (#264). */
         val minutes: Minutes? = null,
+        /** Separate intervals only when the card spans a break. */
+        val intervals: List<Minutes> = emptyList(),
     ) {
         val subjects: List<String> get() = listOf(subject) + otherSubjects.orEmpty()
         val rooms: List<String> get() = listOf(room) + otherRooms.orEmpty()
@@ -142,6 +149,12 @@ data class WidgetSnapshot(
         val personal: List<Personal>? = null,
         /** The time of each period on this day, by which the week widget places the events. */
         val periods: List<Minutes?>? = null,
+        val lessonIssue: String? = null,
+        val changesIssue: String? = null,
+        val eventsIssue: String? = null,
+        /** Totals before trimming the lists to what fits in the widget. */
+        val changeCount: Int? = null,
+        val eventCount: Int? = null,
     ) {
         val allDayEvents: List<Personal> get() = personal.orEmpty().filter { it.minutes == null }
         val timedEvents: List<Personal> get() = personal.orEmpty().filter { it.minutes != null }
@@ -164,6 +177,8 @@ data class WidgetSnapshot(
     private fun entry(day: String): Day? =
         if (readable) days.firstOrNull { it.day == day && !it.outsidePeriod } else null
 
+    internal fun entry(at: Instant): Day? = entry(dayString(at))
+
     sealed interface Today {
         /** The lessons that have not ended, the current or next one first. */
         data class Lessons(val lessons: List<Lesson>, val inProgress: Boolean, val showsClass: Boolean) : Today
@@ -174,22 +189,34 @@ data class WidgetSnapshot(
         /** The day has no lessons; `note` is its full-day event title, if any. */
         data class NoLessons(val note: String?) : Today
 
+        data class Unavailable(val message: String) : Today
+
         /** The snapshot does not cover the day; the app has to be opened to refresh it. */
         data object Stale : Today
     }
 
     /** The next-lesson widget: the current or next lesson of the day and the ones after it. */
     fun upcoming(at: Instant): Today {
-        val today = entry(dayString(at)) ?: return Today.Stale
-        if (today.lessons.isEmpty()) return Today.NoLessons(today.note)
-        val remaining = today.lessons.sortedWith(compareBy({ it.start }, { it.end })).filter { it.end > at }
-        val next = remaining.firstOrNull() ?: return Today.Finished
-        return Today.Lessons(remaining, inProgress = next.start <= at, showsClass = showsClass(today))
+        val today = entry(at) ?: return Today.Stale
+        val remaining = today.lessons.filter { it.start != null && it.end != null && it.end > at }
+            .sortedWith(compareBy({ it.start }, { it.end }))
+        val next = remaining.firstOrNull() ?: return when {
+            today.lessons.any { it.start == null || it.end == null } -> Today.Unavailable(NextLessonWidgetText.unconfirmedTime)
+            today.note != null -> Today.NoLessons(today.note)
+            today.lessonIssue != null -> Today.Unavailable(today.lessonIssue)
+            today.lessons.isEmpty() -> Today.NoLessons(null)
+            else -> Today.Finished
+        }
+        val midnight = date(today.day) ?: return Today.Stale
+        val active = if (next.intervals.isEmpty()) checkNotNull(next.start) <= at else next.intervals.any {
+            at >= midnight.addingMinutes(it.start) && at < midnight.addingMinutes(it.end)
+        }
+        return Today.Lessons(remaining, inProgress = active, showsClass = showsClass(today))
     }
 
     /** The today's-timetable widget: every lesson of the day in order, or null when the day is not covered. */
-    fun today(at: Instant): Day? = entry(dayString(at))?.let { day ->
-        day.copy(lessons = day.lessons.sortedWith(compareBy({ it.start }, { it.end }, { it.className })))
+    fun today(at: Instant): Day? = entry(at)?.let { day ->
+        day.copy(lessons = day.lessons.sortedWith(compareBy({ it.start ?: Instant.MAX }, { it.end }, { it.startPeriod }, { it.className })))
     }
 
     /** A row of the today's-timetable widget. */
@@ -204,7 +231,7 @@ data class WidgetSnapshot(
 
     /** The week's-timetable widget: Monday to Friday of the shown week, or null when a day is missing. */
     fun week(at: Instant): List<Day>? {
-        if (!readable) return null
+        if (!covers(at)) return null
         val monday = displayWeekStart(dayString(at)) ?: return null
         val week = (0 until 5).mapNotNull { offset -> day(monday, offset)?.let { text -> days.firstOrNull { it.day == text } } }
         return week.takeIf { it.size == 5 }
@@ -242,14 +269,14 @@ data class WidgetSnapshot(
     fun upcomingChanges(at: Instant): List<Change>? {
         if (!covers(at)) return null
         val today = dayString(at)
-        return changes.filter { it.day >= today }
+        return changes.filter { it.day >= today }.take(maximumListRows)
     }
 
     /** The school events widget: events that have not ended by the day of `at`. */
     fun upcomingEvents(at: Instant): List<Event>? {
         if (!covers(at)) return null
         val today = dayString(at)
-        return events.filter { it.end >= today }
+        return events.filter { it.end >= today }.take(maximumListRows)
     }
 
     /** The phase of a countdown on a day, as on Home, without the finished one. */
@@ -288,7 +315,7 @@ data class WidgetSnapshot(
     }
 
     /** Whether the snapshot was written for a range that includes the day of `at`. */
-    fun covers(at: Instant): Boolean = entry(dayString(at)) != null
+    fun covers(at: Instant): Boolean = entry(at) != null
 
     /**
      * The times after `after` at which a widget's content changes, through the end of the next day: each midnight in
@@ -299,7 +326,13 @@ data class WidgetSnapshot(
         if (!covers(after)) return emptyList()
         val midnights = listOf(1, 2).mapNotNull { count -> day(dayString(after), count)?.let(::date) }
         val end = midnights.lastOrNull() ?: return emptyList()
-        val boundaries = if (lessons) days.flatMap { day -> day.lessons.flatMap { listOf(it.start, it.end) } } else emptyList()
+        val boundaries = if (lessons) days.flatMap { day ->
+            val midnight = date(day.day) ?: return@flatMap emptyList<Instant>()
+            day.lessons.flatMap { lesson ->
+                if (lesson.intervals.isEmpty()) listOfNotNull(lesson.start, lesson.end)
+                else lesson.intervals.flatMap { listOf(midnight.addingMinutes(it.start), midnight.addingMinutes(it.end)) }
+            }
+        } else emptyList()
         val ends = if (events) eventEnds(after) else emptyList()
         return (boundaries.filter { after < it && it < end } + ends + midnights).distinct().sorted()
     }
@@ -316,15 +349,16 @@ data class WidgetSnapshot(
 
     /** The same snapshot as the app writes while the widgets show no personal events; null when it has none. */
     fun withoutPersonalEvents(): WidgetSnapshot? {
-        if (personalStyle == null && personalPriority == null && days.none { it.personal != null }) return null
+        if (personalStyle == null && personalPriority == null && personalSelection == null && days.none { it.personal != null }) return null
         val days = days.map { day ->
             day.copy(personal = null, periods = null, lessons = day.lessons.map { it.copy(minutes = null) })
         }
-        return copy(personalStyle = null, personalPriority = null, days = days)
+        return copy(personalStyle = null, personalPriority = null, personalSelection = null, days = days)
     }
 
     companion object {
-        const val currentVersion = 2
+        const val currentVersion = 3
+        internal const val maximumListRows = 20
 
         /** The most entries that personal events may add to a timeline. */
         const val maximumEventEnds = 12
@@ -357,7 +391,9 @@ data class WidgetSnapshot(
          */
         fun todayRows(day: Day, at: Instant): List<TodayRow> {
             val midnight = date(day.day) ?: at
-            val lessons = day.lessons.map { Triple(it.start, 0, TodayRow(TodayRow.Content.Lesson(it), it.end <= at)) }
+            val lessons = day.lessons.map {
+                Triple(it.start ?: Instant.MAX, 0, TodayRow(TodayRow.Content.Lesson(it), it.end != null && it.end <= at))
+            }
             val events = day.timedEvents.mapNotNull { event ->
                 event.minutes?.let {
                     val ended = midnight.addingMinutes(it.end) <= at
@@ -511,16 +547,19 @@ object WidgetAppGroup {
             ?.takeIf { it.version == WidgetSnapshot.currentVersion }
 }
 
-/**
- * Only a successful write (or an identical file) records a revision. All mutable state and final file operations share
- * the lock, including synchronous removal. Building and encoding hold no lock, so removal never waits for a build.
- */
+/** Only workers take [files]. The UI can invalidate and hide content under [lock] even during a stalled file operation. */
 class WidgetSnapshotPublication<Revision : Any> {
     data class Removal(val success: Boolean, val changed: Boolean)
+    data class Shown(val snapshot: WidgetSnapshot?, val at: Instant)
 
+    private val files = Any()
     private val lock = Any()
     private var generation: UUID = UUID.randomUUID()
     private var published: Pair<File, Revision>? = null
+    private var hidePersonal = false
+    private var removing = false
+    private val mutable = MutableStateFlow(Shown(null, Instant.EPOCH))
+    val shown = mutable.asStateFlow()
 
     fun invalidate(forgetRevision: Boolean = false): UUID = synchronized(lock) {
         if (forgetRevision) published = null
@@ -529,35 +568,103 @@ class WidgetSnapshotPublication<Revision : Any> {
     }
 
     fun prepare(revision: Revision, at: File, generation: UUID, build: () -> WidgetSnapshot): ByteArray? {
-        val needed = synchronized(lock) { this.generation == generation && (published != at to revision || !at.exists()) }
-        return if (needed) WidgetAppGroup.encode(build()) else null
+        val last = synchronized(lock) {
+            if (this.generation != generation) return null
+            published
+        }
+        return if (last != at to revision || !at.exists()) WidgetAppGroup.encode(build()) else null
     }
 
     /** True only when the widgets should be drawn again. */
-    fun publish(data: ByteArray, revision: Revision, at: File, generation: UUID): Boolean = synchronized(lock) {
-        if (generation != this.generation) return false
+    fun publish(data: ByteArray, revision: Revision, at: File, generation: UUID): Boolean = synchronized(files) {
+        if (synchronized(lock) { generation != this.generation }) return false
         val changed = read(at)?.contentEquals(data) != true
-        if (changed && !write(data, at)) return false
-        published = at to revision
-        changed
+        if (changed && !stage(data, at)) return false
+        val current = synchronized(lock) {
+            if (generation == this.generation && changed) published = null
+            generation == this.generation
+        }
+        if (!current) {
+            temporary(at).delete()
+            return false
+        }
+        if (changed && !replace(at)) return false
+        pending(at).delete()
+        synchronized(lock) {
+            // A later build can have the same bytes, so a completed replacement still needs its redraw.
+            if (generation != this.generation) return changed
+            val redraw = changed || removing || hidePersonal
+            published = at to revision
+            hidePersonal = false
+            removing = false
+            redraw
+        }
     }
 
-    /**
-     * Takes something out of the file at once, and drops a build that could bring it back. `edit` returns null when
-     * there is nothing to take out. A file that cannot be written again is removed instead. True when it changed.
-     */
-    fun rewrite(at: File, edit: (ByteArray) -> ByteArray?): Boolean = synchronized(lock) {
-        generation = UUID.randomUUID()
-        published = null
-        val edited = read(at)?.let(edit) ?: return false
-        if (!write(edited, at)) at.delete()
-        true
+    fun hasPendingRemoval(at: File): Boolean = pending(at).exists()
+
+    fun hidePersonalEvents(): Unit = synchronized(lock) {
+        invalidate(forgetRevision = true)
+        hidePersonal = true
+        val clean = mutable.value.snapshot?.withoutPersonalEvents()
+        if (clean != null) mutable.value = Shown(clean, Instant.now())
     }
 
-    fun remove(at: File): Removal = synchronized(lock) {
-        generation = UUID.randomUUID()
-        published = null
+    /** On IO, before decoding. A new publication may already have replaced the withdrawn one. */
+    fun markPersonalRemoval(at: File): Unit = synchronized(files) {
+        if (synchronized(lock) { hidePersonal } && !at.renameTo(pending(at))) at.delete()
+    }
+
+    /** A null calendar decision hides events until settings load, without withdrawing them from the file. */
+    fun load(at: File, classSelected: () -> Boolean = { true }, calendarAllowed: (String?) -> Boolean?): Boolean = synchronized(files) {
+        if (synchronized(lock) { removing }) return false
         temporary(at).delete()
+        val current = read(at)
+        val data = current ?: read(pending(at))
+        val snapshot = data?.let(WidgetAppGroup::decode)
+        val allowed = calendarAllowed(snapshot?.personalSelection)
+        val selected = classSelected()
+        val clean = synchronized(lock) {
+            if (removing) return false
+            val strip = allowed != true || hidePersonal || current == null
+            val edited = if (strip) snapshot?.withoutPersonalEvents() else null
+            if (allowed == false && !hidePersonal && current != null && (edited != null || snapshot == null)) hidePersonalEvents()
+            val visible = edited ?: snapshot
+            mutable.value = Shown(visible.takeIf { selected }, Instant.now())
+            if (data == null) return false
+            if (current == null || hidePersonal) visible else null
+        }
+        if (clean != null) {
+            if (current != null) markPersonalRemoval(at)
+            val replaced = stage(WidgetAppGroup.encode(clean), at) && replace(at)
+            if (replaced || delete(at).success) synchronized(lock) { hidePersonal = false }
+        } else if (snapshot == null && synchronized(lock) { hidePersonal }) {
+            delete(at)
+        }
+        pending(at).delete()
+        clean != null
+    }
+
+    suspend fun remove(file: () -> File): Removal {
+        val visible = synchronized(lock) {
+            invalidate(forgetRevision = true)
+            removing = true
+            val visible = mutable.value.snapshot != null
+            mutable.value = Shown(null, Instant.now())
+            visible
+        }
+        return withContext(Dispatchers.IO) {
+            val at = file()
+            synchronized(files) {
+                // A later class selection can publish before this worker gets the file lock.
+                if (synchronized(lock) { !removing }) return@synchronized Removal(success = true, changed = false)
+                val results = listOf(at, pending(at), temporary(at)).map(::delete)
+                Removal(results.all { it.success }, visible || results.any { it.changed })
+            }
+        }
+    }
+
+    private fun delete(at: File): Removal =
         try {
             Files.delete(at.toPath())
             Removal(success = true, changed = true)
@@ -566,7 +673,6 @@ class WidgetSnapshotPublication<Revision : Any> {
         } catch (_: IOException) {
             Removal(success = !at.exists(), changed = false)
         }
-    }
 
     private fun read(file: File): ByteArray? = try {
         file.readBytes()
@@ -575,11 +681,22 @@ class WidgetSnapshotPublication<Revision : Any> {
     }
 
     private fun temporary(file: File) = File(file.path + ".tmp")
+    private fun pending(file: File) = File(file.path + ".pending")
 
-    private fun write(data: ByteArray, file: File): Boolean {
+    private fun stage(data: ByteArray, file: File): Boolean {
         val temporary = temporary(file)
         return try {
             temporary.writeBytes(data)
+            true
+        } catch (_: IOException) {
+            temporary.delete()
+            false
+        }
+    }
+
+    private fun replace(file: File): Boolean {
+        val temporary = temporary(file)
+        return try {
             Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             true
         } catch (_: IOException) {

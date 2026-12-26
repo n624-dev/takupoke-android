@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.materials
 
+import java.io.File
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.changes.ChangeParseAttempt
@@ -85,7 +86,7 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
 
     fun selectFile(selection: ScopedMaterialSelection, kind: MaterialKind, control: AcquisitionControl) {
         val sameOriginal = kind == MaterialKind.changes && library.state.record(kind)?.source?.grant?.references(selection) == true
-        acquire(selection.url, null, kind, control, reuseUnchanged = sameOriginal)
+        acquire(selection.url, null, kind, control, reuseUnchanged = sameOriginal, requestID = selection.requestID)
     }
 
     fun refresh(kind: MaterialKind, control: AcquisitionControl) {
@@ -134,12 +135,19 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
         )
     }
 
-    private fun acquire(url: String, grant: SourceGrant?, kind: MaterialKind, control: AcquisitionControl, reuseUnchanged: Boolean) {
+    private fun acquire(
+        url: String,
+        grant: SourceGrant?,
+        kind: MaterialKind,
+        control: AcquisitionControl,
+        reuseUnchanged: Boolean,
+        requestID: String? = null,
+    ) {
         val staged = library.newStagingURL()
         try {
             val file = control.copyProviderFile(url, staged, kind.source, kind.fileExtension)
             control.pipelineTicket?.enter(FilePipeline.Stage.access)
-            val source = MaterialSource(grant ?: control.provider.grant(url, file.name))
+            val source = MaterialSource(grant ?: control.provider.grant(url, file.name).copy(requestID = requestID))
             control.pipelineTicket?.enter(FilePipeline.Stage.validating)
             control.check()
             val changed = library.state.record(kind)?.digest != file.digest
@@ -171,11 +179,50 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
         if (kind == MaterialKind.changes) analyzeChanges(defaultYear, control) else analyzePDF(kind, control)
     }
 
-    fun recoverStoredChanges(defaultYear: Int?, control: AcquisitionControl) {
-        if (!library.needsStoredChangeAnalysis(defaultYear)) return
-        pipeline(MaterialKind.changes, FilePipeline.Reason.automatic, control) { worker, inner ->
-            worker.analyzeChanges(defaultYear, inner)
+    internal fun outdatedAnalyses(defaultYear: Int?): Map<Source, MaterialKind> {
+        val state = library.state
+        return MaterialLibrary.kinds.filter { kind ->
+            val record = state.record(kind) ?: return@filter false
+            if (kind == MaterialKind.changes) return@filter library.needsStoredChangeAnalysis(defaultYear)
+            val saved = state.pdfAnalyses[kind.rawValue] ?: return@filter false
+            saved.recovery == null && saved.version < PDFAnalysis.parserVersion &&
+                (saved.sourceDigest != record.digest || needsAnalysis(record, defaultYear))
+        }.associateBy { it.source }
+    }
+
+    fun recoverStoredAnalyses(defaultYear: Int?, control: AcquisitionControl) {
+        val state = library.state
+        val outdated = outdatedAnalyses(defaultYear)
+        control.upgradeStored(outdated.keys, files.diagnostics) { source ->
+            val kind = outdated.getValue(source)
+            val record = checkNotNull(state.record(kind))
+            val previous = state.pdfAnalyses[kind.rawValue]?.takeIf { it.sourceDigest != record.digest }
+            val file = if (previous != null) library.analysisPDFURL(kind) else library.localURL(kind)
+            if (file == null) return@upgradeStored
+            val count = if (previous != null) file.length().toInt() else record.byteCount
+            if (!MaterialFileReader.matchesStoredCopy(file, count, previous?.sourceDigest ?: record.digest, kind == MaterialKind.changes)) {
+                return@upgradeStored
+            }
+            pipeline(kind, FilePipeline.Reason.automatic, control) { worker, inner ->
+                if (previous == null) worker.analyze(kind, defaultYear, inner)
+                else worker.upgradePreviousTimetable(file, previous, inner)
+            }
         }
+    }
+
+    private fun upgradePreviousTimetable(file: File, saved: PDFAnalysis, control: AcquisitionControl) {
+        val copy = library.files.resolve(file.name)
+        PipelineWorkspace.copyIfPresent(file, copy)
+        control.pipelineTicket?.enter(FilePipeline.Stage.parsing)
+        val parsed = files.analyzer.timetable(copy, saved.sourceDigest, saved.sourceName, pdfCheck(control))
+        control.pipelineTicket?.enter(FilePipeline.Stage.validating)
+        control.check()
+        if (parsed.kind != saved.kind || parsed.sourceDigest != saved.sourceDigest || parsed.sourceName != saved.sourceName ||
+            parsed.version != PDFAnalysis.parserVersion || !MaterialLibrary.validPDFAnalysis(parsed)
+        ) throw PDFParseError(PDFParseError.Code.storage)
+        // Leave the failed attempt for the newer selection intact.
+        library.persist(library.state.copy(pdfAnalyses = library.state.pdfAnalyses + (saved.kind.rawValue to parsed)))
+        control.pipelineTicket?.parsed()
     }
 
     private fun parseCheck(control: AcquisitionControl): () -> Unit = {
@@ -217,7 +264,7 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
 
     private fun reapplyPersonalChanges(record: MaterialRecord, year: Int, check: () -> Unit) {
         val view = library.changeEditor(year, check = check)
-        library.reconcileChangeEdits(view, year)
+        if (!view.requiresLayoutConfirmation) library.reconcileChangeEdits(view, year)
         if (view.requiresLayoutConfirmation || view.conflicts.isNotEmpty()) {
             throw ChangeParseError(ChangeParseError.Code.staleConfirmation)
         }

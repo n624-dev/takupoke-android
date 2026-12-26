@@ -31,7 +31,7 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
                 val seen = mutableSetOf<PDFBox>()
                 for (x in centers) {
                     builder.work.stopIfNeeded()
-                    val main = sheet.grid.box(x, vertical.position)
+                    val main = sheet.grid.lessonBox(x, vertical.position)
                     if (seen.add(main)) readCell(sheet, vertical, group, main, x, centers, references)
                 }
             }
@@ -49,7 +49,7 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
         val cuts = sheet.page.lines.filter {
             it.horizontal && it.x1 <= x && x <= it.x2 && row.top + 1 < it.y1 && it.y1 < row.bottom - 1
         }.map { it.y1 }.distinct().sorted()
-        val parts = (listOf(row.top) + cuts + row.bottom).zipWithNext { top, bottom -> sheet.grid.box(x, (top + bottom) / 2) }
+        val parts = (listOf(row.top) + cuts + row.bottom).zipWithNext { top, bottom -> sheet.grid.lessonBox(x, (top + bottom) / 2) }
             .distinct().sortedBy { it.top }
         val exam = builder.kind == RecoveryDocumentKind.exam
         val classAxis = if (exam) horizontal else vertical

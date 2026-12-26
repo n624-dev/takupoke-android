@@ -4,6 +4,7 @@ import java.time.Instant
 import jp.n624.takupoke.core.changes.ChangeParseError.Code
 import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets.Scope
 import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.timetable.TimetableSchedule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -135,6 +136,31 @@ class ChangeRetentionTest {
 
     private fun version(digest: String, vararg rows: List<String>) =
         ChangeAnalysis(digest, "架空資料.xlsx", 2026, Instant.now(), ChangeNormalizer.resolve(listOf(headers) + rows, 2026))
+
+    @Test
+    fun retainedLessonsStayNewestFirstAcrossReanalysisAndParserUpgrade() {
+        val lesson = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目C")
+        val a = version("a", lesson).copy(version = 17, parsedAt = Instant.EPOCH)
+        val b = version("b", lesson.dropLast(1) + "架空科目B", pending)
+            .copy(version = 17, parsedAt = Instant.ofEpochSecond(1)).retainLastKnown(a)
+        val c = version("c", pending).copy(parsedAt = Instant.ofEpochSecond(2))
+        var current = c.retainLastKnown(b)
+        repeat(3) {
+            assertEquals(listOf("b", "a"), current.retainedRecords.map { it.sourceDigest })
+            assertEquals(listOf("架空科目A", "架空科目B"), current.scheduleRecords.map { it.afterSubject })
+            assertEquals("架空科目B", TimetableSchedule.effectiveChange(current.scheduleRecords)?.afterSubject)
+            current = c.retainLastKnown(current)
+        }
+
+        val reversed = current.retainedRecords.reversed()
+        val legacy = current.copy(version = 17, retainedEditions = reversed)
+        assertEquals(current.scheduleRecords, legacy.scheduleRecords)
+        assertEquals(current.retainedRecords, c.retainLastKnown(legacy).retainedRecords)
+        val tied = reversed.map { it.copy(parsedAt = Instant.EPOCH) }
+        assertEquals(tied, legacy.copy(retainedEditions = tied).retainedRecords)
+        assertEquals(reversed, legacy.copy(parsedAt = Instant.EPOCH).retainedRecords)
+    }
 
     @Test
     fun retainedPeriodsFollowUnknownTimesAndCannotReturnAfterWithdrawal() {

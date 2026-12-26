@@ -153,7 +153,12 @@ private fun SpecialDetail(selection: SpecialSelection) {
         LabeledContent(tr("科目"), TimetableDisplayText.continuous(lesson.subject))
         LabeledContent(tr("教員"), written(lesson.teacher))
         LabeledContent(tr("教室"), written(lesson.room))
-        DisclosureGroup(tr("元のセルの記載")) { SourceText(TimetableDisplayText.kana(lesson.lines.joinToString("\n"))) }
+        DisclosureGroup(tr("元のセルの記載")) {
+            for ((lines, periods) in selection.originalCells) {
+                if (selection.originalCells.size > 1) Caption(TimetableDisplayText.periodListLabel(periods))
+                SourceText(TimetableDisplayText.kana(lines.joinToString("\n")))
+            }
+        }
     }
 }
 

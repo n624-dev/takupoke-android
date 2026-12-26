@@ -7,12 +7,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import jp.n624.takupoke.android.pdf.SavedPDFView
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LabeledContent
 import jp.n624.takupoke.android.shell.ListRow
@@ -21,9 +18,7 @@ import jp.n624.takupoke.android.shell.PickerRow
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.AcquisitionAttempt
-import jp.n624.takupoke.core.materials.SavedPDFLease
 import jp.n624.takupoke.core.pdf.PDFParseError
-import java.io.File
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.format.TextStyle
@@ -34,6 +29,7 @@ internal data class OperationState(
     val busy: Boolean = false,
     val cancellationRequested: Boolean = false,
     val lastOperationWasCancelled: Boolean = false,
+    val failureMessage: String? = null,
 ) {
     val idle: Boolean get() = ready && !busy
 }
@@ -47,6 +43,7 @@ internal class FileCheckParts(
 
 @Composable
 internal fun OperationRows(operation: OperationState, cancel: () -> Unit) {
+    operation.failureMessage?.let { WarningRow(it) }
     if (!operation.busy) return
     LoadingRow(
         tr(if (operation.cancellationRequested) "中止して処理の終了を待っています⋯" else "ファイルを処理中⋯"),
@@ -117,17 +114,6 @@ internal fun ClassFilter(classes: List<String>, selected: String, className: (St
         onSelect = onSelect,
     )
     if (missing) WarningRow(tr("選択したクラスは現在の解析結果にありません。選択は保持しています。"))
-}
-
-/** Whether the saved original can be opened now. */
-internal fun canOpenPDF(file: File?): Boolean = file?.let(SavedPDFLease::open)?.also { it.close() } != null
-
-/** Holds the original until the viewer closes, also when a newer file replaces it meanwhile. */
-@Composable
-internal fun LeasedPDFView(file: File, title: String, dismiss: () -> Unit) {
-    val lease = remember(file) { SavedPDFLease.open(file) }
-    DisposableEffect(lease) { onDispose { lease?.close() } }
-    SavedPDFView(lease?.url ?: file, title, dismiss)
 }
 
 @Composable

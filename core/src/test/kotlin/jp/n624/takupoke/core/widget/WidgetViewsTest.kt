@@ -132,6 +132,23 @@ class WidgetViewsTest {
     }
 
     @Test
+    fun oneLineLessonsAnnounceTheChangeOnceWithTheFullSubject() {
+        val lessons = fixture().days.first().lessons
+        val changed = lessons[1]
+        val rows = LessonRows(FixedMeasure(), 340.0, small = true)
+        for (language in AppLanguage.entries) {
+            L10n.language = language
+            val row = WidgetSnapshot.TodayRow(WidgetSnapshot.TodayRow.Content.Lesson(changed), ended = false)
+            for (node in listOf(rows.compact(changed, false), rows.later(listOf(changed), 1), rows.short(row, 0, true))) {
+                val spoken = labels(node).single { NextLessonWidgetText.changed in it }
+                assertTrue(changed.subject in spoken)
+                assertFalse(texts(node).contains(NextLessonWidgetText.changed))
+            }
+            assertFalse(labels(rows.compact(lessons.first(), false)).any { NextLessonWidgetText.changed in it })
+        }
+    }
+
+    @Test
     fun theNextLessonIsNeverReplacedByLaterOnes() {
         val now = date(21, 9, 0)
         for (place in places) for (fontScale in listOf(1.0, 1.3, 2.0)) {
@@ -159,6 +176,37 @@ class WidgetViewsTest {
             assertTrue(NextLessonWidgetText.stale in texts(view(kind, null, date(21, 9, 0), place)), "$kind")
             assertTrue(NextLessonWidgetText.stale in texts(view(kind, fixture(), date(60, 9, 0), place)), "$kind")
         }
+    }
+
+    @Test
+    fun eachEmptyWidgetNamesItsMissingSource() {
+        val snapshot = fixture()
+        val missing = snapshot.days.first().copy(
+            lessons = emptyList(), lessonIssue = "架空の時間割", changesIssue = "架空の変更", eventsIssue = "架空の行事",
+        )
+        val empty = snapshot.copy(days = listOf(missing) + snapshot.days.drop(1), changes = emptyList(), events = emptyList())
+        val now = date(21, 9, 0)
+        val place = places.first { it.name == "large" }
+        for (kind in listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable, WidgetKind.weekTimetable)) {
+            val shown = texts(view(kind, empty, now, place))
+            assertTrue("架空の時間割" in shown)
+            assertFalse(NextLessonWidgetText.noLessons in shown)
+        }
+        assertTrue("架空の変更" in texts(view(WidgetKind.timetableChanges, empty, now, place)))
+        assertTrue("架空の行事" in texts(view(WidgetKind.schoolEvents, empty, now, place)))
+    }
+
+    @Test
+    fun remainingCountsIncludeRowsOutsideTheStoredWindow() {
+        val snapshot = fixture()
+        val counted = snapshot.copy(
+            days = snapshot.days.map { it.copy(changeCount = 27, eventCount = 32) },
+            events = snapshot.events.take(1), changes = snapshot.changes.take(1),
+        )
+        val now = date(21, 9, 0)
+        val place = places.first { it.name == "large" }
+        assertTrue(NextLessonWidgetText.moreLessons(26) in texts(view(WidgetKind.timetableChanges, counted, now, place)))
+        assertTrue(NextLessonWidgetText.moreLessons(31) in texts(view(WidgetKind.schoolEvents, counted, now, place)))
     }
 
     @Test

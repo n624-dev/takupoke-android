@@ -130,6 +130,36 @@ internal fun boxesInRow(page: PDFPageLayout, grid: PDF239Grid, row: PDFBox, x: D
         .mapTo(linkedSetOf()) { (top, bottom) -> grid.box(x, (top + bottom) / 2) }
 }
 
+/** A clip can interrupt a divider at the exact height used to look up a cell. */
+internal class ExamDividers(page: PDFPageLayout, private val pageNumber: Int) {
+    private val verticals = page.lines.filter { it.vertical }.sortedBy { it.y1 }
+
+    fun cell(x: Double, box: PDFBox): PDFBox {
+        val rules = verticals.filter {
+            it.x1 in box.left..box.right && it.y1 < box.bottom - 0.8 && it.y2 > box.top + 0.8
+        }
+        fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = pageNumber, stage = Stage.gridCell)
+        if (rules.any { abs(it.x1 - x) <= 0.5 }) ambiguous()
+        fun edge(position: Double?): Double {
+            if (position == null) ambiguous()
+            var reached = box.top
+            var missing = 0.0
+            for (rule in rules) {
+                if (rule.x1 != position) continue
+                if (reached == box.top && rule.y1 > box.top + 0.8) ambiguous()
+                missing += maxOf(0.0, rule.y1 - reached)
+                reached = maxOf(reached, rule.y2)
+            }
+            // Only join aligned strokes reaching both borders with at most two points missing in total.
+            if (reached < box.bottom - 0.8 || missing + maxOf(0.0, box.bottom - reached) > 2) ambiguous()
+            return position
+        }
+        val left = edge(rules.filter { it.x1 < x - 0.5 }.maxOfOrNull { it.x1 })
+        val right = edge(rules.filter { it.x1 > x + 0.5 }.minOfOrNull { it.x1 })
+        return box.copy(left = left, right = right)
+    }
+}
+
 /** Whether the inspected boxes leave no gap in this row, so that a blank slot is proven to be blank. */
 internal fun coversTableRow(
     page: PDFPageLayout,
@@ -151,6 +181,7 @@ fun PDF239SpecialScheduleParser.parseExamPage(
 ): ParsedPage {
     val (periods, names, dates) = examStructure(page, schoolYear, pageNumber)
     val grid = PDF239Grid(page)
+    val dividers = ExamDividers(page, pageNumber)
     val result = mutableListOf<SpecialScheduleLesson>()
     var fullScopeProven = true
     for ((run, day) in dates) {
@@ -160,7 +191,8 @@ fun PDF239SpecialScheduleParser.parseExamPage(
         for ((column, name) in names.withIndex()) {
             val periodXs = periods.subList(column * 6, column * 6 + 6).map { it.cx }
             for (period in 1..6) {
-                val boxes = boxesInRow(page, grid, row, periodXs[period - 1])
+                val x = periodXs[period - 1]
+                val boxes = boxesInRow(page, grid, row, x).map { dividers.cell(x, it) }
                 for (box in boxes) {
                     val leavesRow = box.top < row.top - 0.8 || box.bottom > row.bottom + 0.8
                     val reachesOtherClass = periods.withIndex().any { (index, glyph) ->

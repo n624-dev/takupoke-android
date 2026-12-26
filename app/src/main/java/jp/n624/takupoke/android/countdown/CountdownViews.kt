@@ -132,7 +132,7 @@ private fun ColumnScope.Registrations(state: CountdownState) {
         NavigationRow(
             tr("試験の自動表示"), Modifier.testTag("countdown-automatic"),
             if (automatic.enabled) automatic.mode.label else tr("オフ"),
-        ) { navigator.push("countdown/automatic") { CountdownAutomaticEditor() } }
+        ) { navigator.push("countdown/automatic") { CountdownAutomaticEditor(state.library) } }
         if (automatic.enabled && state.cards.none { it.id == CountdownAutomatic.identity }) {
             ListRow { Note(tr("自動で選んだ試験は、同じ行事の固定登録にまとめています。")) }
         }
@@ -230,7 +230,10 @@ internal fun CountdownDetail(id: UUID, notificationTarget: CountdownNoticeTarget
         val registration = state.library.registrations.any { it.id == id }
         if (registration) RegistrationActions(card)
         else if (id == CountdownAutomatic.identity) AutomaticActions(card, state)
-        events.message?.takeIf { events.failed }?.let { InlineWarning(it) }
+        val year = card.reference?.year ?: state.day.schoolYear.takeIf {
+            id == CountdownAutomatic.identity && state.library.automatic.mode == CountdownExamMode.school
+        }
+        if (year != null && events.failed) events.messageFor(year)?.let { InlineWarning(it) }
     }
 }
 
@@ -302,6 +305,7 @@ private fun RegistrationActions(card: CountdownCard) {
     val state by data.countdown.state.collectAsState()
     val events by data.schoolEvents.state.collectAsState()
     val navigator = LocalNavigator.current
+    val entryID = navigator.top?.id
     val registration = state.library.registrations.firstOrNull { it.id == card.id } ?: return
     var confirming by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -320,7 +324,9 @@ private fun RegistrationActions(card: CountdownCard) {
     }
     if (confirming) {
         ConfirmDialog(tr("この予定を削除しますか？"), null, tr("削除"), { confirming = false }) {
-            data.scope.launch { if (data.countdown.delete(card.id)) navigator.pop() else failed = true }
+            data.scope.launch {
+                if (data.countdown.delete(card.id)) navigator.popIfCurrent(entryID) else failed = true
+            }
         }
     }
 }
@@ -331,7 +337,9 @@ private fun AutomaticActions(card: CountdownCard, state: CountdownState) {
     val events by data.schoolEvents.state.collectAsState()
     val navigator = LocalNavigator.current
     Section {
-        NavigationRow(tr("自動表示を設定")) { navigator.push("countdown/automatic") { CountdownAutomaticEditor() } }
+        NavigationRow(tr("自動表示を設定")) {
+            navigator.push("countdown/automatic") { CountdownAutomaticEditor(state.library) }
+        }
         if (card.availability == CountdownAvailability.missingYear) {
             ButtonRow(tr("学校行事を取得"), enabled = !events.busy) { data.schoolEvents.fetch(state.day.schoolYear) }
         }

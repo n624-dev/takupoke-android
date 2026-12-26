@@ -32,8 +32,18 @@ internal fun COSDictionary.number(key: String, fallback: Double? = null): Double
     return (value as? COSNumber)?.doubleValue()?.takeIf { it.isFinite() } ?: throw unsupportedText(Branch.b287)
 }
 
+/** All selected fonts stay cached for the page. Charge an entire range before expanding it. */
+internal class FontWidthBudget {
+    private var remaining = 131_072
+
+    fun reserve(count: Int) {
+        if (count > remaining) throw PDFParseError(Code.limit, branch = Branch.b303)
+        remaining -= count
+    }
+}
+
 /** Reads a timetable font from its dictionary: only explicit ToUnicode maps and widths are accepted. */
-internal class StrictFontReader(private val font: COSDictionary, private val check: () -> Unit) {
+internal class StrictFontReader(private val font: COSDictionary, private val budget: FontWidthBudget, private val check: () -> Unit) {
     fun read(): PDF239TextFont {
         val stream = font.value("ToUnicode") as? COSStream ?: throw unsupportedText(Branch.b288)
         val mapping = PDF239UnicodeMap.read(contents(stream), check)
@@ -95,6 +105,7 @@ internal class StrictFontReader(private val font: COSDictionary, private val che
         }
 
         fun put(code: Int, width: Double) {
+            if (widths.size % 128 == 0) check()
             val valid = code in 0..65_535 && width.isFinite() && width >= 0
             if (!valid || widths.put(code, width) != null) throw unsupportedText(Branch.b294)
         }
@@ -106,6 +117,7 @@ internal class StrictFontReader(private val font: COSDictionary, private val che
             val list = array.getObject(index) as? COSArray
             if (list != null) {
                 if (list.size() !in 1..65_536 - first) throw unsupportedText(Branch.b296)
+                budget.reserve(list.size())
                 for (offset in 0 until list.size()) {
                     put(first + offset, (list.getObject(offset) as? COSNumber)?.doubleValue() ?: throw unsupportedText(Branch.b297))
                 }
@@ -113,6 +125,7 @@ internal class StrictFontReader(private val font: COSDictionary, private val che
                 val last = integer()
                 val width = (if (index < array.size()) array.getObject(index) else null) as? COSNumber
                 if (last < first || width == null) throw unsupportedText(Branch.b298)
+                budget.reserve(last - first + 1)
                 for (code in first..last) put(code, width.doubleValue())
             }
             index += 1

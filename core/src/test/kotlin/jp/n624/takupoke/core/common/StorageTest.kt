@@ -111,6 +111,31 @@ class StorageTest {
         assertFailsWith<SchoolDataRetention.Failure.UnreadableMarker> { retention.installedPeriod() }
     }
 
+    @Test fun retentionVerifiesGrantReleaseBeforeCommittingAndProtectsProvenSelections() {
+        val root = root()
+        val old = period("2032-04-01")
+        val current = period("2032-10-01")
+        SchoolDataRetention(root).replace(old)
+        var blocked = true
+        var releases = 0
+        val retention = SchoolDataRetention(root) {
+            releases++
+            if (blocked) throw IOException()
+        }
+        assertFailsWith<SchoolDataRetention.Failure.Cleanup> { retention.replace(current) }
+        assertEquals(old, retention.installedPeriod())
+        blocked = false
+        retention.replace(current)
+        assertEquals(2, releases)
+        val marker = File(root, "school-data-period.json")
+        marker.writeText("{")
+        assertTrue(retention.restoreInvalidPeriod(current))
+        assertEquals(2, releases)
+        marker.writeText("{")
+        assertFalse(retention.restoreInvalidPeriod(period("2033-04-01")))
+        assertEquals(3, releases)
+    }
+
     @Test fun recoveryKeepsProvenDataAndSetsUnverifiedDataAside() {
         val current = period("2032-10-01")
         for (hasProof in listOf(false, true)) {

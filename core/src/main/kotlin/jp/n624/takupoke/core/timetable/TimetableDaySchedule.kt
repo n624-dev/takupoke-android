@@ -72,6 +72,33 @@ class TimetableDaySchedule(
         return times.firstOrNull()
     }
 
+    /** The row clocks for personal events in the timetable and the week widget. */
+    fun personalEventPeriods(
+        day: LocalDate,
+        days: List<LocalDate>,
+        count: Int,
+        classes: List<String>,
+        international: Boolean,
+        matchedByRule: InternationalStudentRule? = null,
+    ): List<IntRange?> {
+        val confirmed = (1..count).map { minuteRange(commonPeriodTime(it, listOf(day), classes, international, matchedByRule)) }
+        val applicable = classes.flatMap { sourceIndex.applicableSpecials(day, it) }
+        return confirmed.mapIndexed { index, time ->
+            if (time != null) return@mapIndexed time
+            val period = index + 1
+            val clock = agreed(applicable.map { it.periodTime(day.iso8601, period) })
+                ?: ordinaryPeriodTime(day, period)
+                ?: commonPeriodTime(period, days, classes, international, matchedByRule)
+            // An inferred clock must never displace a lesson whose time we know.
+            minuteRange(clock)?.takeUnless { inferred ->
+                confirmed.indices.any { other ->
+                    val lesson = confirmed[other] ?: return@any false
+                    if (other < index) lesson.last >= inferred.first else lesson.first <= inferred.last
+                }
+            }
+        }
+    }
+
     fun slotTime(
         slot: Slot,
         day: LocalDate,
@@ -172,8 +199,7 @@ class TimetableDaySchedule(
         className: String,
         period: Int,
     ): List<SpecialScheduleLesson> = source.lessons.filter {
-        it.date == day.iso8601 && it.className == className && it.period == period &&
-            it.subject == lesson.subject && it.teacher == lesson.teacher && it.room == lesson.room
+        it.date == day.iso8601 && it.className == className && it.period == period && it.sameNames(lesson)
     }
 
     /** One time for each run of consecutive periods; null where the time is not certain. */

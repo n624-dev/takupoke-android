@@ -99,6 +99,25 @@ class ServiceStatusModelTest {
     }
 
     @Test
+    fun unsafeValidatorsAreDroppedAndWeakAsciiValidatorsSurvive() {
+        for (tag in listOf("\"版1\"", "\"bad\u0000\"", "\"bad\u007f\"", "W/\"valid\"")) {
+            val network = FakeNetwork { request ->
+                if (request.url == ServiceStatusModel.ENDPOINT) HttpResponse(200, json + ("ETag" to tag), page)
+                else answer(request)
+            }
+            withModel(network) { model ->
+                model.beginObserving("screen")
+                model.refresh()
+                model.refresh()
+                val sent = network.requests.last { it.url == ServiceStatusModel.ENDPOINT }.headers["If-None-Match"]
+                assertEquals(tag.takeIf { it.startsWith("W/") }, sent)
+                assertFalse(model.state.value.cache.failed)
+                model.endObserving("screen")
+            }
+        }
+    }
+
+    @Test
     fun wrongTypesAndUnrequestedNotModifiedAreFailures() {
         val html = mapOf("Content-Type" to "text/html")
         for (response in listOf(HttpResponse(200, html, page), HttpResponse(304), HttpResponse(503))) {

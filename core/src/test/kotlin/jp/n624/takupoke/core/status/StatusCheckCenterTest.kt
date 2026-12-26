@@ -161,6 +161,16 @@ class StatusCheckCenterTest {
     }
 
     @Test
+    fun publicRevisionsWithoutInstalledDataAreNotUpdates() {
+        val missing = DistributedDataState<String>(ready = true, updateAvailable = true)
+        val result = StatusCheckResult.make(
+            cancelled = false, files = null, distributed = DistributedEvidence(missing, missing, missing, missing), events = null,
+        )
+        assertTrue(result.details.isEmpty())
+        assertEquals(Tone.good, result.tone)
+    }
+
+    @Test
     fun resultListsUpdatesFailuresAndEvents() {
         val current = DistributedDataState(current = "saved", ready = true)
         val updated = current.copy(updateAvailable = true)

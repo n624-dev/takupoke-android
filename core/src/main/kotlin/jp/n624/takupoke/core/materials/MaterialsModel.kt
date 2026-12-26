@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.changes.ChangeParseError
 import jp.n624.takupoke.core.changes.ChangePreview
 import jp.n624.takupoke.core.changes.ChangeRowEdit
 import jp.n624.takupoke.core.changes.ChangeWorkbookReview
+import jp.n624.takupoke.core.changes.hasOldChangeAnalysis
 import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.changes.saveChangeEditor
 import jp.n624.takupoke.core.common.schoolDate
@@ -26,6 +27,7 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
@@ -106,6 +108,14 @@ class MaterialsModel(
 
     override fun wasPartiallyRecovered(worker: MaterialWorker): Boolean = worker.library.wasPartiallyRecovered
 
+    override fun outdatedAnalyses(worker: MaterialWorker): Map<Source, MaterialKind> {
+        val year = automaticChangeSchoolYear
+        val outdated = worker.outdatedAnalyses(year)
+        // An invalid year only postpones the workbook's upgrade.
+        val postponed = year == null && worker.library.hasOldChangeAnalysis
+        return if (postponed) outdated + (Source.changes to MaterialKind.changes) else outdated
+    }
+
     override fun apply(projection: Projection) = mutableState.update { old ->
         val next = projection.display.state
         val key = MaterialKind.timetable.rawValue
@@ -133,15 +143,22 @@ class MaterialsModel(
     override fun failureMessage(error: Throwable): String =
         FileOperationOutcome.knownMessage(error) ?: MaterialError.Code.unavailable.localizedDescription
 
-    fun loadIfNeeded() {
-        if (operation.ready) return
+    override fun load() {
         val year = automaticChangeSchoolYear
-        performChange(success = null) { worker, control -> worker.recoverStoredChanges(year, control) }
+        performChange(success = null, preserveChangePreview = operation.ready) { worker, control ->
+            worker.recoverStoredAnalyses(year, control)
+        }
+    }
+
+    /** Call when the configured year becomes valid again. An upgrade that came due meanwhile was skipped. */
+    suspend fun resumePostponedUpgrade() {
+        while (operation.busy) state.first { !it.busy }
+        loadIfNeeded()
     }
 
     // Selecting and checking
 
-    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind) = select(url, kind)
+    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind, finished: SelectionCompletion = { null }) = select(url, kind, finished)
 
     override fun startSelection(kind: MaterialKind, selection: ScopedMaterialSelection): Boolean {
         if (!acceptsChangeYear(kind)) return false
@@ -168,7 +185,7 @@ class MaterialsModel(
 
     override fun startCheck(requested: Set<Source>) {
         val year = automaticChangeSchoolYear
-        performChange(tr("選択済みファイルの更新を確認しました。")) { worker, control ->
+        performChange(tr("選択済みファイルの更新を確認しました。"), preserveChangePreview = true) { worker, control ->
             refreshSelectedFiles(worker, requested, year, control, FilePipeline.Reason.manual)
         }
     }
@@ -183,9 +200,9 @@ class MaterialsModel(
     override fun backgroundCheck(): BackgroundCheck<MaterialWorker> {
         val year = automaticChangeSchoolYear
         changeFailureContext = null
-        dismissPreview()
         return BackgroundCheck(
             tr("保存済みファイルの変更を確認しました。"),
+            load = { worker, control -> worker.recoverStoredAnalyses(year, control) },
             granted = { worker -> worker.library.state.records.filter { it.source.grant != null }.map { it.kind.source }.toSet() },
             refresh = { worker, requested, control ->
                 refreshSelectedFiles(worker, requested, year, control, FilePipeline.Reason.background)

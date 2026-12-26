@@ -2,22 +2,25 @@ package jp.n624.takupoke.android.shell
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import android.util.Log
 import java.io.File
 import java.io.IOException
 import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.LegacyAccountData
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialsModel
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
+import jp.n624.takupoke.core.materials.source
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The school data of version 0.1.1 (`takupoke.sqlite` and `school/materials`). A value is deleted there only
@@ -29,18 +32,26 @@ class LegacyData(context: Context) {
     private val copies = File(context.noBackupFilesDir, "school/materials")
 
     /** Addresses of the selected documents by their old kind, as far as they are not taken over. */
-    @Volatile private var documents: Map<String, String> = emptyMap()
+    @Volatile private var documents: Map<String, String?> = emptyMap()
     private val requested = mutableSetOf<String>()
 
-    fun documentAddresses(): Set<String> = documents.values.toSet()
+    fun documentAddresses(): Set<String> = documents.values.filterNotNull().toSet()
+
+    fun needsReselection(source: Source): Boolean = documents.any { (kind, address) ->
+        address == null && (regularKinds[kind]?.source == source || specialKinds[kind]?.source == source)
+    }
 
     /** Deletes the data unless it belongs to [period]. True when there was any. Blocks. */
     fun discardUnless(period: SchoolDataPeriod?): Boolean {
         documents = emptyMap()
-        val expired = open { database ->
+        var found = false
+        val keep = open { database ->
             val stored = database.values("SELECT value FROM value_store WHERE key = 'period'").firstOrNull()
-            if (period != null && stored == "${period.schoolYear}-${period.half}") return@open false
-            val found = database.values("SELECT kind FROM material").isNotEmpty() ||
+            if (period != null && stored == "${period.schoolYear}-${period.half}") {
+                documents = database.documents()
+                return@open true
+            }
+            found = database.values("SELECT kind FROM material").isNotEmpty() ||
                 database.values("SELECT key FROM value_store WHERE key IN ('links', 'mapping', 'times')").isNotEmpty()
             database.beginTransaction()
             try {
@@ -50,10 +61,10 @@ class LegacyData(context: Context) {
             } finally {
                 database.endTransaction()
             }
-            found
+            false
         }
-        if (expired != false) deleteCopies()
-        return expired == true
+        if (keep != true) deleteCopies()
+        return found
     }
 
     /** Moves links, names and lesson times to [store] and reads which documents were selected. Blocks. */
@@ -64,11 +75,26 @@ class LegacyData(context: Context) {
                 for (data in LegacyAccountData.entries) data.import(rows, store)
                 database.delete("value_store", "key NOT LIKE 'events%' AND key != 'period'", null)
             }
-            documents = database.rows("SELECT kind, record FROM material").mapValues { (_, record) ->
-                Json.parseToJsonElement(record).jsonObject["uri"]?.jsonPrimitive?.content.orEmpty()
-            }
+            documents = database.documents()
         }
     }
+
+    /** Keep damaged rows and their copies until the user replaces them or the period ends. */
+    private fun SQLiteDatabase.documents(): Map<String, String?> =
+        rows("SELECT kind, record FROM material").mapValues { (_, record) ->
+            val value = try {
+                Json.parseToJsonElement(record) as? JsonObject
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            val uri = value?.get("uri") as? JsonPrimitive
+            uri?.takeIf { it.isString }?.content?.takeIf { address ->
+                val parsed = Uri.parse(address)
+                val authority = parsed.authority
+                parsed.scheme == "content" && !authority.isNullOrBlank() && authority.none { it.isWhitespace() } &&
+                    address.none { it.isISOControl() }
+            }
+        }
 
     /** Selects the old documents again. Call it on the main thread whenever a model changed. */
     fun importDocuments(materials: MaterialsModel, specials: SpecialSchedulesModel, scope: CoroutineScope) {
@@ -84,10 +110,10 @@ class LegacyData(context: Context) {
                 material == null && schedule == null -> saved += old
                 material != null && regular.ready ->
                     if (regular.record(material) != null) saved += old
-                    else if (requested.add(old)) materials.restoreSelection(material, address)
+                    else if (address != null && requested.add(old)) materials.restoreSelection(material, address)
                 schedule != null && special.ready ->
                     if (schedule in special.sources) saved += old
-                    else if (requested.add(old)) specials.restoreSelection(schedule, address)
+                    else if (address != null && requested.add(old)) specials.restoreSelection(schedule, address)
             }
         }
         if (saved.isEmpty()) return

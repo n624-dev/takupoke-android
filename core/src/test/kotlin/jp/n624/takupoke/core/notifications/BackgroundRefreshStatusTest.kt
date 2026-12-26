@@ -1,5 +1,7 @@
 package jp.n624.takupoke.core.notifications
 
+import java.time.Instant
+import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics.Execution
 import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics.Reservation
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,6 +15,11 @@ class BackgroundRefreshStatusTest {
         assertEquals(BackgroundRefreshState.unknown, derive(Reservation.scheduled, false))
         assertEquals(BackgroundRefreshState.unknown, derive(Reservation.scheduled, null))
         assertEquals(BackgroundRefreshState.scheduled, derive(null, true))
+    }
+
+    @Test fun anInterruptedCheckDoesNotClaimATimeout() {
+        val record = BackgroundRefreshDiagnostics(lastExecutionAt = Instant.EPOCH, lastExecutionResult = Execution.cancelled)
+        assertEquals("中断しました", record.executionTitle)
     }
 
     @Test fun theDeviceSettingAndFailuresComeFirst() {

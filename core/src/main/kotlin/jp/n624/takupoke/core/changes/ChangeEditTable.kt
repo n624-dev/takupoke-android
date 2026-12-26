@@ -41,6 +41,13 @@ data class ChangeEditTable(
         }
     }
 
+    /** Identifies a row by its cells and their headings. Columns added after its last value do not make it another row. */
+    internal fun originalRowFingerprint(at: Int): String {
+        val values = rows[at - 1].dropLastWhile { it.isEmpty() }
+        val labels = List(values.size) { (originalHeaders ?: headers).getOrElse(it) { "" } }
+        return sha256(lengthFramed(listOf(sheet.canonical()) + labels.canonical() + values.canonical()))
+    }
+
     fun original(at: Int): ChangeEdits.Original {
         // An omitted trailing cell and an explicit blank are the same input.
         val values = rows[at - 1].dropLastWhile { it.isEmpty() }

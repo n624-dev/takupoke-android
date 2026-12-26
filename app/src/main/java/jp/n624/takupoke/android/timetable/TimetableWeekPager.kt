@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,7 +71,7 @@ fun TimetableWeekPager(
     onWeek: (LocalDate) -> Unit,
     accent: Color,
     modifier: Modifier = Modifier,
-    page: @Composable (week: LocalDate, displayed: Boolean) -> Unit,
+    page: @Composable (week: LocalDate, displayed: Boolean, resetScroll: Boolean) -> Unit,
 ) {
     val currentWeek by rememberUpdatedState(week)
     val currentBounds by rememberUpdatedState(bounds)
@@ -89,6 +90,7 @@ fun TimetableWeekPager(
     LaunchedEffect(week) { motion.arrive(week) }
 
     val settled = motion.settled
+    val atRest by remember(week) { derivedStateOf { motion.atRest(week) } }
     val neighbors = if (neighborsReady) listOf(week.plusDays(-7), week.plusDays(7)).filter { it in bounds } else emptyList()
     val weeks = (neighbors + week + settled).distinct()
     Box(
@@ -100,7 +102,9 @@ fun TimetableWeekPager(
             content = {
                 for (shown in weeks) key(shown) {
                     val displayed = shown == week
-                    Box(if (displayed) Modifier else Modifier.clearAndSetSemantics { }) { page(shown, displayed) }
+                    Box(if (displayed) Modifier else Modifier.clearAndSetSemantics { }) {
+                        page(shown, displayed, !displayed && atRest)
+                    }
                 }
             },
             modifier = Modifier.clipToBounds().animateContentSize(tween(200)).nestedScroll(motion.connection),
@@ -146,6 +150,8 @@ private class WeekPagerMotion(
     private fun index(week: LocalDate) = (week.toEpochDay() - origin.toEpochDay()) / 7f
 
     fun offset(week: LocalDate): Float = (index(week) - slide.value) * width + pull * RUBBER
+
+    fun atRest(week: LocalDate): Boolean = pull == 0f && !slide.isRunning && slide.value == index(week)
 
     suspend fun arrive(week: LocalDate) {
         pull = 0f

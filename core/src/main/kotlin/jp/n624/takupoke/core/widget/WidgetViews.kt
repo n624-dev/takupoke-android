@@ -107,6 +107,7 @@ class WidgetViews(
     private fun list(
         total: Int,
         spacing: Double,
+        available: Int = total,
         wraps: Boolean = false,
         teacherLines: Boolean = false,
         head: (LessonRows) -> List<WidgetNode>,
@@ -116,7 +117,7 @@ class WidgetViews(
         short: List<WidgetNode> = emptyList(),
         row: (Int, LessonRows) -> WidgetNode,
     ): WidgetNode {
-        val most = minOf(maximumRows, total)
+        val most = minOf(maximumRows, available)
         fun rows(count: Int, style: LessonRows, headed: Boolean = true): WidgetNode {
             val content = shown(count).map { row(it, style) } + listOfNotNull(more(total - count, style.scale))
             val above = if (headed) head(style) else kept(style)
@@ -147,6 +148,7 @@ class WidgetViews(
             is WidgetSnapshot.Today.Lessons -> return nextLesson(today)
             WidgetSnapshot.Today.Finished -> NextLessonWidgetText.finished
             is WidgetSnapshot.Today.NoLessons -> today.note ?: NextLessonWidgetText.noLessons
+            is WidgetSnapshot.Today.Unavailable -> today.message
             WidgetSnapshot.Today.Stale -> NextLessonWidgetText.stale
         }
         return message(NextLessonWidgetText.name, text)
@@ -223,10 +225,12 @@ class WidgetViews(
         fun head(style: LessonRows) = listOfNotNull(
             heading(NextLessonWidgetText.todayName, style.scale),
             day.note?.let { WidgetText(it, 12 * style.scale, WidgetTextWeight.semibold) },
+            day.lessonIssue?.takeIf { day.note == null && rows.isNotEmpty() }?.let { heading(it, style.scale) },
             style.allDay(day.allDayEvents))
         if (rows.isEmpty()) {
-            if (day.note == null && day.allDayEvents.isEmpty()) return message(NextLessonWidgetText.todayName, NextLessonWidgetText.noLessons)
-            val none = if (day.note == null) WidgetText(NextLessonWidgetText.noLessons, 15.0, color = WidgetTextColor.secondary, maxLines = 3) else null
+            val empty = day.lessonIssue ?: NextLessonWidgetText.noLessons
+            if (day.note == null && day.allDayEvents.isEmpty()) return message(NextLessonWidgetText.todayName, empty)
+            val none = if (day.note == null) WidgetText(empty, 15.0, color = WidgetTextColor.secondary, maxLines = 3) else null
             val content = head(LessonRows(measure, width, small = false)) + listOfNotNull(none)
             val line = content.last().let { if (it is WidgetText) it.copy(maxLines = 1) else it }
             return fitting(content.indices.asSequence().map { Candidate(WidgetColumn(content.drop(it), 6.0), true) } + Candidate(line, true))
@@ -256,9 +260,12 @@ class WidgetViews(
     private fun changes(snapshot: WidgetSnapshot?, at: Instant): WidgetNode {
         val name = NextLessonWidgetText.changesName
         val changes = snapshot?.upcomingChanges(at) ?: return message(name, NextLessonWidgetText.stale)
-        if (changes.isEmpty()) return message(name, NextLessonWidgetText.noChanges)
+        val day = snapshot.entry(at)
+        if (changes.isEmpty()) return message(name, day?.changesIssue ?: NextLessonWidgetText.noChanges)
         val lines = if (oneLine) 1 else 2
-        return list(changes.size, 5.0, wraps = true, head = { listOf(heading(name, it.scale)) }) { index, style ->
+        return list(day?.changeCount ?: changes.size, 5.0, available = changes.size, wraps = true, head = { style ->
+            listOfNotNull(heading(name, style.scale), day?.changesIssue?.let { heading(it, style.scale) })
+        }) { index, style ->
             val change = changes[index]
             WidgetColumn(listOf(
                 WidgetText(joined(change.dateText, change.period, change.classes), 11 * style.scale, color = WidgetTextColor.secondary, maxLines = lines),
@@ -269,9 +276,12 @@ class WidgetViews(
     private fun events(snapshot: WidgetSnapshot?, at: Instant): WidgetNode {
         val name = NextLessonWidgetText.eventsName
         val events = snapshot?.upcomingEvents(at) ?: return message(name, NextLessonWidgetText.stale)
-        if (events.isEmpty()) return message(name, NextLessonWidgetText.noEvents)
+        val day = snapshot.entry(at)
+        if (events.isEmpty()) return message(name, day?.eventsIssue ?: NextLessonWidgetText.noEvents)
         val beside = width >= 220 && oneLine
-        return list(events.size, 5.0, head = { listOf(heading(name, it.scale)) }) { index, style ->
+        return list(day?.eventCount ?: events.size, 5.0, available = events.size, head = { style ->
+            listOfNotNull(heading(name, style.scale), day?.eventsIssue?.let { heading(it, style.scale) })
+        }) { index, style ->
             val event = events[index]
             val date = WidgetText(event.dateText, 11 * style.scale, color = WidgetTextColor.secondary)
             if (beside) WidgetRow(listOf(WidgetText(event.title, 15.0), date), 8.0, fill = 0)

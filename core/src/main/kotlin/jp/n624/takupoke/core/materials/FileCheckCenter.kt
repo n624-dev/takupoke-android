@@ -109,6 +109,7 @@ class FileCheckCenter(
                 .map { it.id }
         }
         mutableState.update { state -> state.mapUnfinished { it.cancel(sources, now()) } }
+        if (runs.none { !it.isFinished }) files.pipeline.stopPollingManualResults()
     }
 
     /**
@@ -135,16 +136,26 @@ class FileCheckCenter(
     }
 
     private fun refresh() {
+        val results = files.pipeline.pollManualResults()
         val observation = files.pipeline.observation
         val idle = !materials.isBusy && !specials.isBusy
         val pending = materials.pendingChecks + specials.pendingChecks
         val operations = materials.checkOperations + specials.checkOperations
         mutableState.value = mutableState.value.mapUnfinished { old ->
-            val run = old.adopt(operations).update(observation.statuses, old.id in cancelled, now())
-            val stalled = !run.isFinished && idle && observation.activeSources.none { it in run.sources }
+            val adopted = old.adopt(operations)
+            val statuses = observation.statuses.mapValues { (source, current) ->
+                if (current.reason == FilePipeline.Reason.selection) current
+                else adopted.requests[source]?.firstNotNullOfOrNull { results[source to it] } ?: current
+            }
+            val run = adopted.update(statuses, old.id in cancelled, now())
+            val stalled = !run.isFinished && idle && observation.activeSources.none { source ->
+                val status = observation.statuses[source]
+                status != null && status.requestID in run.requests[source].orEmpty()
+            }
             if (stalled && (pending.none { it in run.sources } || waitedTooLong(run))) run.finishRemaining(now()) else run
         }
         val open = runs.filter { !it.isFinished }
+        if (open.isEmpty()) files.pipeline.stopPollingManualResults()
         for (run in open) if (stalls[run.id]?.completed != run.completedCount) stalls[run.id] = Stall(now(), run.completedCount)
         stalls.keys.retainAll(open.map { it.id }.toSet())
     }

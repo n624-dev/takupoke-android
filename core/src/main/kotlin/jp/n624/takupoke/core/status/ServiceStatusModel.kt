@@ -195,7 +195,7 @@ class ServiceStatusModel(
     }
 
     private fun usableETag(response: HttpResponse): String? =
-        response.header("ETag")?.takeIf { it.isNotEmpty() && it.length <= 512 && '\r' !in it && '\n' !in it }
+        response.header("ETag")?.takeIf { it.length in 1..512 && it.all { ch -> ch in '!'..'~' } }
 
     private fun stop() {
         val running = request

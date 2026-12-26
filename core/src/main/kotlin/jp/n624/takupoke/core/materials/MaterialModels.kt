@@ -14,12 +14,14 @@ import kotlinx.serialization.Serializable
 
 /** The user's lasting permission to read one document. [bookmark] is the document's address (iOS: bookmark data). */
 @Serializable
-data class SourceGrant(val bookmark: String, val name: String) {
+data class SourceGrant(val bookmark: String, val name: String, val requestID: String? = null) {
+    /** Workbook corrections follow the document across separate picks. */
     fun references(selection: ScopedMaterialSelection): Boolean = bookmark == selection.url
 }
 
 /** A document the user just picked. */
-data class ScopedMaterialSelection(val url: String)
+@Serializable
+data class ScopedMaterialSelection(val url: String, val requestID: String? = null)
 
 @Serializable
 data class MaterialSource(

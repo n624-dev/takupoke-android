@@ -1,7 +1,9 @@
 package jp.n624.takupoke.core.materials
 
+import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
+import kotlinx.coroutines.Deferred
 
 /** The original document of one selected file, never the app's saved copy. */
 data class SelectedFileSource(val id: Source, val bookmark: String?) {
@@ -9,11 +11,14 @@ data class SelectedFileSource(val id: Source, val bookmark: String?) {
 }
 
 /** Main-thread scheduling: notifications during a read wait for that read to end. */
-class FileRefreshQueue {
+class FileRefreshQueue(private val pause: Preference<Boolean>? = null) {
     var foreground = false
         private set
-    var suspended = false
-        private set
+    var suspended = pause?.value == true
+        private set(value) {
+            if (field != value) pause?.value = value
+            field = value
+        }
     private val waiting = mutableSetOf<Source>()
     val pending: Set<Source> get() = waiting.toSet()
 
@@ -94,25 +99,43 @@ class FileContentChangeGate {
     }
 }
 
+/** For a persisted pick, returns whether its removal was saved. May be called again after a failed removal. */
+typealias SelectionCompletion = () -> Deferred<Boolean>?
+
 /** Files the user picked while another operation runs. They come before any automatic check. */
 class PendingFileSelections<Kind, Selection> {
-    private val items = mutableListOf<Pair<Kind, Selection>>()
+    private class Pick<Selection>(val selection: Selection, val finished: SelectionCompletion) {
+        var started = false
+    }
+
+    private val items = linkedMapOf<Kind, Pick<Selection>>()
     val isEmpty: Boolean get() = items.isEmpty()
 
-    fun append(selection: Selection, kind: Kind) {
-        items += kind to selection
+    fun append(selection: Selection, kind: Kind, finished: SelectionCompletion) {
+        clear(kind)
+        items[kind] = Pick(selection, finished)
     }
 
     fun take(busy: Boolean, blocked: (Kind) -> Boolean = { false }): Pair<Kind, Selection>? {
         if (busy) return null
-        val index = items.indexOfFirst { !blocked(it.first) }
-        return if (index < 0) null else items.removeAt(index)
+        val (kind, pick) = items.entries.firstOrNull { !it.value.started && !blocked(it.key) } ?: return null
+        pick.started = true
+        return kind to pick.selection
     }
 
-    fun clear() = items.clear()
+    /** Once the operation ends, only a pipeline retry can still save the selection. */
+    fun finishIdle(active: (Kind) -> Boolean) {
+        for (kind in items.filter { (kind, pick) -> pick.started && !active(kind) }.keys) clear(kind)
+    }
+
+    fun clearAll(): List<SelectionCompletion> {
+        val completions = items.values.map { it.finished }
+        items.clear()
+        return completions
+    }
 
     fun clear(kind: Kind) {
-        items.removeAll { it.first == kind }
+        items.remove(kind)?.finished?.invoke()
     }
 }
 

@@ -334,9 +334,9 @@ private class TimetableScreenContent(
             val builder = remember(content, texts, width, events) { WeekGridBuilder(content, texts, width, events) }
             // Prepared weeks stay ready when the user returns to them.
             val grids = remember(builder) { HashMap<LocalDate, WeekGrid>() }
-            TimetableWeekPager(state.week, bounds, { state.week = it }, accent) { week, displayed ->
+            TimetableWeekPager(state.week, bounds, { state.week = it }, accent) { week, displayed, resetScroll ->
                 TimetableWeekPage(
-                    grids.getOrPut(week) { builder.build(week) }, builder, displayed, accent,
+                    grids.getOrPut(week) { builder.build(week) }, builder, displayed, resetScroll, accent,
                     personalEventsShown = events.showsInTimetable,
                     actions = this@TimetableScreenContent,
                     focusDay = state.focus.takeIf { displayed },
@@ -364,7 +364,9 @@ private class TimetableScreenContent(
                 is GridBlock.Content.Normal ->
                     TimetableDetail.Lesson(LessonSelection(shown.lesson, day, block.startPeriod, block.endPeriod, card.classNames))
                 is GridBlock.Content.Special -> TimetableDetail.Special(
-                    SpecialSelection(shown.item, block.startPeriod, block.endPeriod, content.cardTime(card, day), card.classNames),
+                    SpecialSelection(
+                        shown.item, block.startPeriod, block.endPeriod, content.cardTime(card, day), block.continuation, card.classNames,
+                    ),
                 )
                 is GridBlock.Content.Change -> {
                     val others = card.blocks.drop(1).mapNotNull { (it.content as? GridBlock.Content.Change)?.change }

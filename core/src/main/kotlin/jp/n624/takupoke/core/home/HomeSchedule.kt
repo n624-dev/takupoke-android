@@ -111,7 +111,7 @@ class HomeSchedule(
         is GridBlock.Content.Normal ->
             Selection.Lesson(LessonSelection(content.lesson, day, block.startPeriod, block.endPeriod))
         is GridBlock.Content.Special -> Selection.Special(
-            SpecialSelection(content.item, block.startPeriod, block.endPeriod, schedule.cardTime(block, day, className)),
+            SpecialSelection(content.item, block.startPeriod, block.endPeriod, schedule.cardTime(block, day, className), block.continuation),
         )
         is GridBlock.Content.Change -> selection(content.change)
     }

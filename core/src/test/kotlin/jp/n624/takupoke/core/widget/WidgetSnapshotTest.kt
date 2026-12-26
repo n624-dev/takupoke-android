@@ -4,13 +4,17 @@ import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.personal.PersonalEventColor
 import jp.n624.takupoke.core.personal.PersonalEventExactStyle
 import jp.n624.takupoke.core.personal.PersonalEventGrid
+import jp.n624.takupoke.core.personal.PersonalEventSettings
 import jp.n624.takupoke.core.personal.PersonalEventWidgetPriority
+import jp.n624.takupoke.core.personal.PersonalEventsState
 import jp.n624.takupoke.core.widget.WidgetSnapshot.CountdownPhase
 import jp.n624.takupoke.core.widget.WidgetSnapshot.Today
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -20,6 +24,11 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -28,7 +37,7 @@ import kotlinx.serialization.json.jsonObject
 
 /** #251: what the widgets show from the snapshot the app writes. */
 class WidgetSnapshotTest {
-    private fun withDirectory(body: (File) -> Unit) {
+    private fun withDirectory(body: suspend CoroutineScope.(File) -> Unit) = runBlocking {
         val directory = Files.createTempDirectory("widget-test").toFile()
         try {
             body(directory)
@@ -62,7 +71,7 @@ class WidgetSnapshotTest {
         assertEquals(3, builds)
         file.delete()
         assertTrue(publish(2))
-        assertTrue(store.remove(file).success)
+        assertTrue(store.remove { file }.success)
         assertTrue(publish(2))
         assertEquals(5, builds)
     }
@@ -84,11 +93,11 @@ class WidgetSnapshotTest {
         assertFalse(store.publish(stale, 1, file, interrupted))
         assertContentEquals(current, file.readBytes())
         val removing = store.invalidate()
-        assertTrue(store.remove(file).success)
+        assertTrue(store.remove { file }.success)
         assertFalse(store.publish(stale, 1, file, removing))
         assertFalse(file.exists())
         val missing = store.invalidate()
-        assertTrue(store.remove(file).success)
+        assertTrue(store.remove { file }.success)
         assertFalse(store.publish(stale, 1, file, missing))
         assertFalse(file.exists())
     }
@@ -180,6 +189,8 @@ class WidgetSnapshotTest {
         assertEquals(5, snapshot.week(time(9, 0, day = 22))?.size)
         assertEquals(Today.NoLessons(null), snapshot.upcoming(time(9, 0, day = 23)))
         assertEquals(Today.Stale, snapshot.upcoming(time(9, 0, day = 24)))
+        assertNull(snapshot.week(time(9, 0, day = 24)))
+        assertNull(snapshot.week(time(9, 0, day = 25)))
         assertNull(snapshot.today(time(9, 0, day = 24)))
         assertNull(snapshot.upcomingEvents(time(9, 0, day = 24)))
     }
@@ -264,6 +275,7 @@ class WidgetSnapshotTest {
         assertNull(WidgetAppGroup.decode("{}".encodeToByteArray()))
         assertNull(WidgetAppGroup.decode("""{"days":[]}""".encodeToByteArray()), "A file without its version")
         assertNull(WidgetAppGroup.decode("""{"version":1,"day":"2026-12-21","lessons":[]}""".encodeToByteArray()))
+        assertNull(WidgetAppGroup.decode(WidgetAppGroup.encode(snapshot.copy(version = 2))))
     }
 
     @Test
@@ -454,7 +466,138 @@ class WidgetSnapshotTest {
     }
 
     @Test
-    fun personalEventsLeaveTheFileAtOnceAndAnEarlierBuildCannotBringThemBack() = withDirectory { directory ->
+    fun fullRemovalSuspendsBehindAReadAndHidesItsResultAtOnce() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val store = WidgetSnapshotPublication<Int>()
+        file.writeBytes(WidgetAppGroup.encode(snapshot()))
+        store.load(file) { true }
+        val reading = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val reader = async(Dispatchers.IO) {
+            store.load(file) {
+                reading.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+                true
+            }
+        }
+        try {
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            val caller = Thread.currentThread()
+            val removal = async(start = CoroutineStart.UNDISPATCHED) {
+                store.remove {
+                    assertNotEquals(caller, Thread.currentThread())
+                    file
+                }
+            }
+            assertNull(store.shown.value.snapshot)
+            assertFalse(removal.isCompleted)
+            assertTrue(file.exists())
+            resume.countDown()
+            reader.await()
+            assertTrue(removal.await().success)
+            assertNull(store.shown.value.snapshot)
+            assertFalse(file.exists())
+        } finally {
+            resume.countDown()
+        }
+    }
+
+    @Test
+    fun delayedRemovalCannotEraseANewerClass() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val store = WidgetSnapshotPublication<Int>()
+        val resume = CountDownLatch(1)
+        val removal = async(start = CoroutineStart.UNDISPATCHED) {
+            store.remove {
+                check(resume.await(5, TimeUnit.SECONDS))
+                file
+            }
+        }
+        val fresh = snapshot(count = 3)
+        try {
+            assertTrue(store.publish(WidgetAppGroup.encode(fresh), 2, file, store.invalidate()))
+        } finally {
+            resume.countDown()
+        }
+        removal.await()
+        store.load(file) { true }
+        assertEquals(fresh, store.shown.value.snapshot)
+    }
+
+    @Test
+    fun unconfirmedCalendarSettingsHideEventsWithoutWithdrawingThem() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+        val bytes = WidgetAppGroup.encode(value)
+        file.writeBytes(bytes)
+        val store = WidgetSnapshotPublication<Int>()
+        store.load(file) { null }
+        assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+        assertContentEquals(bytes, file.readBytes())
+        store.load(file) { true }
+        assertEquals(value, store.shown.value.snapshot)
+
+        store.hidePersonalEvents()
+        store.load(file) { null }
+        assertEquals(value.withoutPersonalEvents(), WidgetAppGroup.decode(file.readBytes()))
+    }
+
+    @Test
+    fun deniedCalendarAccessStripsOnlyEventsOnAnIndependentRead() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談", 600, 660)) }
+        val clean = assertNotNull(value.withoutPersonalEvents())
+        file.writeBytes(WidgetAppGroup.encode(value))
+        val store = WidgetSnapshotPublication<Int>()
+        store.load(file) { false }
+        assertEquals(clean, store.shown.value.snapshot)
+        assertEquals(clean, WidgetAppGroup.decode(file.readBytes()))
+        store.load(file) { false }
+        assertEquals(clean, store.shown.value.snapshot)
+        assertEquals(clean, WidgetAppGroup.decode(file.readBytes()))
+    }
+
+    @Test
+    fun removalDuringAReadCannotRestoreTheDecodedCalendar() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+        file.writeBytes(WidgetAppGroup.encode(value))
+        val store = WidgetSnapshotPublication<Int>()
+        store.load(file) { true }
+        assertEquals(value, store.shown.value.snapshot)
+        store.load(file) {
+            // The reader has the old bytes when the user turns the setting off.
+            store.hidePersonalEvents()
+            assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+            true
+        }
+        assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+        assertEquals(value.withoutPersonalEvents(), WidgetAppGroup.decode(file.readBytes()))
+    }
+
+    @Test
+    fun restartedReaderRejectsWithdrawnCalendarsEvenBeforeTheRename() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val settings = PersonalEventsState(enabled = true, showsInWidgets = true, chosen = setOf("a", "b"))
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+            .copy(personalSelection = PersonalEventSettings.widgetSelection(settings.chosen))
+        file.writeBytes(WidgetAppGroup.encode(value))
+        val original = WidgetSnapshotPublication<Int>()
+        original.load(file, calendarAllowed = settings::allowsWidgetSelection)
+        assertEquals(value, original.shown.value.snapshot)
+        original.hidePersonalEvents()
+        assertEquals(value, WidgetAppGroup.decode(file.readBytes()))
+        for (changed in listOf(settings.copy(showsInWidgets = false), settings.copy(chosen = setOf("b")), settings.copy(enabled = false))) {
+            file.writeBytes(WidgetAppGroup.encode(value))
+            val restarted = WidgetSnapshotPublication<Int>()
+            assertTrue(restarted.load(file, calendarAllowed = changed::allowsWidgetSelection))
+            assertEquals(value.withoutPersonalEvents(), restarted.shown.value.snapshot)
+            assertEquals(value.withoutPersonalEvents(), WidgetAppGroup.decode(file.readBytes()))
+        }
+    }
+
+    @Test
+    fun personalEventsStayHiddenAcrossRestartBeforeCleanupAndLateBuilds() = withDirectory { directory ->
         val file = File(directory, "fictional.json")
         val value = snapshot().changingDay(0) { eventDay(event("架空の面談", 600, 660), event("架空の旅行")) }
             .copy(personalStyle = PersonalEventExactStyle.filled, personalPriority = PersonalEventWidgetPriority.lessons)
@@ -463,18 +606,65 @@ class WidgetSnapshotTest {
         val token = store.invalidate()
         val data = assertNotNull(store.prepare(1, file, token) { value })
         assertTrue(store.publish(data, 1, file, token))
+        store.load(file) { true }
         val late = store.invalidate()
-        fun strip() = store.rewrite(file) { bytes -> WidgetAppGroup.decode(bytes)?.withoutPersonalEvents()?.let(WidgetAppGroup::encode) }
-        assertTrue(strip())
+        store.hidePersonalEvents()
+        assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+        store.markPersonalRemoval(file)
+        assertFalse(file.exists())
         assertFalse(store.publish(data, 1, file, late))
+        val restarted = WidgetSnapshotPublication<Int>()
+        assertTrue(restarted.hasPendingRemoval(file))
+        restarted.load(file) { true }
+        assertFalse(restarted.hasPendingRemoval(file))
+        assertEquals(value.withoutPersonalEvents(), restarted.shown.value.snapshot)
+        assertEquals(listOf(file), directory.listFiles()!!.toList())
         val text = file.readText()
         for (word in listOf("架空の面談", "架空の旅行", "personal", "minutes", "periods")) assertFalse(word in text, word)
         assertEquals(listOf("架空科目A", "架空科目B"),
             WidgetAppGroup.decode(text.encodeToByteArray())?.days?.get(0)?.lessons?.map { it.subject })
-        assertFalse(strip(), "Nothing is left to take out")
         // The same revision is written again after they are shown again.
         val again = store.invalidate()
         assertNotNull(store.prepare(1, file, again) { value })
         assertNull(snapshot().withoutPersonalEvents())
+    }
+
+    @Test
+    fun pendingCleanupCannotEraseNewlyEnabledEventsOrSurviveFullRemoval() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val store = WidgetSnapshotPublication<Int>()
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+        file.writeBytes(WidgetAppGroup.encode(value))
+        store.hidePersonalEvents()
+        val fresh = value.changingDay(0) { eventDay(event("架空の旅行")) }
+        assertTrue(store.publish(WidgetAppGroup.encode(fresh), 2, file, store.invalidate()))
+        store.markPersonalRemoval(file)
+        store.load(file) { true }
+        assertEquals(fresh, store.shown.value.snapshot)
+        assertEquals(listOf(file), directory.listFiles()!!.toList())
+        store.hidePersonalEvents()
+        store.markPersonalRemoval(file)
+        assertTrue(store.remove { file }.success)
+        assertTrue(directory.listFiles()!!.isEmpty())
+        store.load(file) { true }
+        assertNull(store.shown.value.snapshot)
+    }
+
+    @Test
+    fun failedCleanupDoesNotRestoreTheOriginal() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val store = WidgetSnapshotPublication<Int>()
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+        file.writeBytes(WidgetAppGroup.encode(value))
+        store.hidePersonalEvents()
+        store.markPersonalRemoval(file)
+        val blocked = File(file.path + ".tmp")
+        blocked.mkdir()
+        File(blocked, "occupied").createNewFile()
+        store.load(file) { true }
+        assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+        val restarted = WidgetSnapshotPublication<Int>()
+        restarted.load(file) { true }
+        assertNull(restarted.shown.value.snapshot?.days?.first()?.personal)
     }
 }

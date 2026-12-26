@@ -6,7 +6,9 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.special.periodAnnotationPattern
 import kotlin.math.abs
 import kotlin.math.floor
 
@@ -90,7 +92,8 @@ object PDF239SchoolParser {
         val classRows = PDF239Grid.rows(
             page.glyphs.filter { classBox.left < it.cx && it.cx < classBox.right && it.cy > first.bottom && it.cy < bodyBottom },
         )
-        val output = mutableListOf<PDFLesson>()
+        val output = mutableListOf<LessonCell>()
+        var lessonCount = 0
         val classes = mutableSetOf<String>()
         val provenSlots = mutableListOf<PDFTimetableSlot>()
         var fullScopeProven = true
@@ -99,18 +102,23 @@ object PDF239SchoolParser {
             val y = glyphs.sumOf { it.cy } / glyphs.size
             val name = className(grid, classBox, glyphs, y)
             if (!classes.add(name)) throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.duplicateClass, branch = Branch.b376)
-            // The first class spans the supplementary period header as well. The top of
-            // its first actual subject cell excludes that header.
             val classCell = grid.box((classBox.left + classBox.right) / 2, y)
-            val row = classCell.copy(top = maxOf(classCell.top, grid.box(header[0].cx, y).top))
+            val row = if (classIndex == 0 && rightEdge != null) {
+                val belowPeriods = if (classCell.top < header[0].cy) classCell.copy(top = first.bottom) else classCell
+                firstLessonRow(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y })
+            } else classCell
             val regions = mutableSetOf<PDFBox>()
             for ((column, heading) in header.withIndex()) {
                 check()
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
-                for (box in cells(grid, row, heading.cx)) {
+                val boxes = cells(grid, row, heading.cx)
+                for (box in boxes) {
                     regions += box
-                    output += lessons(grid, box, name, slot)
-                    if (output.size > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
+                    val entries = lessons(grid, box, name, slot)
+                    if (entries.isEmpty()) continue
+                    lessonCount += entries.size
+                    if (lessonCount > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
+                    output += LessonCell(column, box, row, boxes, entries)
                 }
             }
             fullScopeProven = fullScopeProven && rightEdge != null && provenSlots.size <= maximumRecords - header.size &&
@@ -118,7 +126,51 @@ object PDF239SchoolParser {
             provenSlots += header.indices.map { PDFTimetableSlot(name, it / 8 + 1, it % 8 + 1) }
         }
         if (classes.isEmpty() || output.isEmpty()) throw PDFParseError(Code.unsupported, page = 1, branch = Branch.b370)
-        return output to provenSlots.takeIf { fullScopeProven }
+        val claims = output.groupBy { it.column to it.box }
+        val lessons = output.filterNot { it.isSpillover(claims.getValue(it.column to it.box)) }.flatMap { it.entries }
+        return lessons to provenSlots.takeIf { fullScopeProven }
+    }
+
+    private class LessonCell(
+        val column: Int, val box: PDFBox, val row: PDFBox, boxes: Set<PDFBox>, val entries: List<PDFLesson>,
+    ) {
+        private val height = row.bottom - row.top
+        private val overlap = minOf(row.bottom, box.bottom) - maxOf(row.top, box.top)
+        private val coversHalf = overlap * 2 >= height || overlap * 2 >= box.bottom - box.top
+
+        /** Whether this is about as high as the other parts of a divided row, so that a joint lesson can belong here. */
+        private val isPart: Boolean = boxes.size > 2 &&
+            boxes.filter { it != box && it.top >= row.top - 1 && it.bottom <= row.bottom + 1 }
+                .any { overlap * 4 >= (it.bottom - it.top) * 3 }
+
+        /** Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson. */
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 5 < height * 2 && claims.any {
+            it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
+        }
+    }
+
+    /** A supplementary band can be blank or contain period headings across multiple days. */
+    private fun firstLessonRow(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): PDFBox {
+        val rules = grid.page.lines.filter { it.horizontal && row.top + 0.3 < it.y1 && it.y1 < labelTop }
+        val bottom = rules.filter {
+            it.x1 <= row.right + 0.8 && it.x2 > row.right
+        }.minOfOrNull { it.y1 } ?: return row
+        var reached = row.right
+        for (rule in rules.filter { abs(it.y1 - bottom) <= 0.5 }.sortedBy { it.x1 }) {
+            if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
+        }
+        if (reached < right - 0.8) return row
+        // Some exports start the lesson columns below an empty band shared with the class label.
+        if (grid.page.glyphs.none { it.cx in row.right..right && it.cy in row.top..bottom }) {
+            val divided = grid.page.lines.any {
+                it.vertical && row.right + 0.8 < it.x1 && it.x1 < right - 0.8 && it.y1 < bottom - 0.8 && it.y2 > row.top + 0.8
+            }
+            return if (divided) row else row.copy(top = bottom)
+        }
+        val labels = PDF239SpecialScheduleParser.runs(grid.glyphs(PDFBox(row.right, row.top, right, bottom)))
+        if (labels.any { !periodAnnotationPattern.matches(it.text) }) return row
+        val days = labels.map { label -> header.indices.minBy { abs(header[it].cx - label.cx) } / 8 }
+        return if (days.distinct().size > 1) row.copy(top = bottom) else row
     }
 
     private fun className(grid: PDF239Grid, classBox: PDFBox, glyphs: List<PDFGlyph>, y: Double): String {

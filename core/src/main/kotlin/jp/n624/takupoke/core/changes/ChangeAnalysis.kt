@@ -104,16 +104,25 @@ data class ChangeAnalysis(
     val pendingTargets: List<ChangeUnresolvedTargets> get() = unresolvedTargets.orEmpty()
     val pendingSelectableClasses: List<String> get() = ChangeUnresolvedTargets.selectableClasses(pendingTargets)
     val isPartial: Boolean get() = pendingTargets.isNotEmpty()
-    val retainedRecords: List<RetainedChangeEdition> get() = retainedEditions.orEmpty()
+    val retainedRecords: List<RetainedChangeEdition>
+        get() {
+            val editions = retainedEditions.orEmpty()
+            // Older readers reversed the list on each refresh. Keep ties stable and avoid guessing after a clock rollback.
+            if (version < 18 && editions.size > 1 && editions.all { it.parsedAt <= parsedAt }) {
+                return editions.sortedByDescending { it.parsedAt }
+            }
+            return editions
+        }
     val hasOnlyUnresolvedTargets: Boolean
         get() = isPartial && records.isEmpty() && retainedRecords.all { it.records.isEmpty() }
 
     /** Kept earlier results come first, so that current rows override them. */
     val scheduleRecords: List<ScheduleChange>
         get() {
-            if (retainedRecords.isEmpty()) return records
+            val editions = retainedRecords
+            if (editions.isEmpty()) return records
             val coverage = PendingChangeCoverage(pendingTargets)
-            val retained = retainedRecords.asReversed().flatMap { edition ->
+            val retained = editions.asReversed().flatMap { edition ->
                 edition.records.map { record ->
                     val remaining = coverage.affectedTimetablePeriods(record)
                     val narrowed = remaining != null && remaining != record.detailPeriods

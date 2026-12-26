@@ -6,16 +6,22 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import java.io.File
 import java.time.Instant
+import jp.n624.takupoke.android.TakupokeApplication
 import jp.n624.takupoke.android.notifications.NotificationCenter
-import jp.n624.takupoke.android.shell.SchoolDatabase
 import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.countdown.CountdownAlarm
 import jp.n624.takupoke.core.countdown.CountdownReminders
-import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 fun countdownReminders(context: Context, documents: DocumentStore, center: NotificationCenter) =
-    CountdownReminders(documents, center, SystemCountdownAlarm(context.applicationContext), center::shownIdentifiers)
+    CountdownReminders(
+        documents, center, SystemCountdownAlarm(context.applicationContext), center::shownIdentifiers,
+        File(context.noBackupFilesDir, "countdown-delivery"),
+    )
 
 /** An inexact alarm: it needs no exact-alarm permission, but the system may delay it. */
 private class SystemCountdownAlarm(private val context: Context) : CountdownAlarm {
@@ -34,19 +40,18 @@ private class SystemCountdownAlarm(private val context: Context) : CountdownAlar
 class CountdownAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
-        val application = context.applicationContext
-        thread(name = "countdown-reminders") {
+        deliver(context, pending::finish)
+    }
+
+    internal fun deliver(context: Context, finish: () -> Unit) {
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                val database = SchoolDatabase(application)
-                try {
-                    countdownReminders(application, database.personal, NotificationCenter(application)).deliverDue()
-                } finally {
-                    database.close()
-                }
+                val application = context.applicationContext as TakupokeApplication
+                application.startup.reminders.deliverDue()
             } catch (error: Exception) {
                 Log.w("Countdown", "Could not deliver the reminders", error)
             } finally {
-                pending.finish()
+                finish()
             }
         }
     }

@@ -130,7 +130,9 @@ object ChangeNormalizer {
 
         /** The first filled column in alias order. Filled columns with different values are an error. */
         fun resolve(columns: List<Int>, cells: List<String>, row: Int, timestamp: (Int) -> ChangeTimestamp?): Int? {
-            val filled = columns.filter { ChangeNormalizer.text(cells[it]).isNotEmpty() }
+            val filled = columns.filter {
+                ChangeNormalizer.text(cells[it]).isNotEmpty() && (this != updated || columns.size == 1 || timestamp(it) != null)
+            }
             val first = filled.firstOrNull() ?: return null
             if (filled.size == 1) return first
             val expected = comparableValue(cells, first, timestamp)

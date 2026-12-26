@@ -39,7 +39,8 @@ private class EditableSheet(
         }
         val matches = if (saved == null) emptyList() else rows.indices.filter { header(it).canonical() == saved.original.canonical() }
         if (requestedRow != null && requestedRow !in 1..rows.size) throw ChangeParseError(Code.headers)
-        val position = requestedRow?.minus(1) ?: matches.singleOrNull() ?: likely
+        val confirmed = saved?.headerRow?.minus(1)?.takeIf { confirmedDigest && it in matches }
+        val position = requestedRow?.minus(1) ?: confirmed ?: matches.singleOrNull() ?: likely
             ?: rows.indices.firstOrNull { meaningfulWidth(it) > 0 } ?: 0
 
         val original = header(position)
@@ -51,7 +52,7 @@ private class EditableSheet(
             val sameRow = it.headerRow == position + 1 && (confirmedDigest || requestedRow != null)
             sameSchema && (matches.size == 1 || sameRow)
         }
-        val headers = titled(reused?.headers ?: withMissingColumns(original + List(width - original.size) { "" }))
+        val headers = reused?.headers ?: titled(withMissingColumns(original + List(width - original.size) { "" }))
         val layout = ChangeColumnLayout(
             sheet = input.name, headerRow = position + 1, original = original, headers = headers,
             physicalWidth = reused?.let(::physicalWidth) ?: width, headerSources = headerSources.ifEmpty { null },

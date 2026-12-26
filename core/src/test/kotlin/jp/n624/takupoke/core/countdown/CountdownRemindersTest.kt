@@ -1,39 +1,51 @@
 package jp.n624.takupoke.core.countdown
 
+import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.dateInJapan
+import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.notifications.NotificationCategory
 import jp.n624.takupoke.core.notifications.NotificationContent
 import jp.n624.takupoke.core.notifications.NotificationDelivery
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.encodeToString
 
 internal class FakeCountdownDelivery : NotificationDelivery {
     var allowed = true
     val shown = mutableMapOf<String, NotificationContent>()
+    val sent = mutableListOf<NotificationContent>()
 
     override fun allowed() = allowed
     override fun allowed(category: NotificationCategory) = allowed && category == NotificationCategory.countdown
     override suspend fun requestAuthorization() = allowed
     override fun shownRevisions(identifier: String) = setOfNotNull(shown[identifier]?.revision)
-    override fun send(content: NotificationContent) { shown[content.identifier] = content }
+    override fun send(content: NotificationContent) {
+        sent += content
+        shown[content.identifier] = content
+    }
     override fun remove(identifiers: Collection<String>) { identifiers.forEach(shown::remove) }
 }
 
 class CountdownRemindersTest {
     private val documents = MemoryDocumentStore()
+    private val directory = Files.createTempDirectory("reminder-test").toFile()
+    private val receipt = directory.resolve("receipt")
     private val delivery = FakeCountdownDelivery()
     private var alarm: Instant? = null
     private var now = at("2032-06-01", 12)
     private val reminders = open()
 
-    /** A new process: only the documents and the shown notifications remain. */
-    private fun open() = CountdownReminders(documents, delivery, { alarm = it }, { delivery.shown.keys.toSet() }, { now })
+    @AfterTest fun clean() { directory.deleteRecursively() }
+
+    private fun open() = CountdownReminders(documents, delivery, { alarm = it }, { delivery.shown.keys.toSet() }, receipt) { now }
 
     private fun at(date: String, hour: Int) = day(date).dateInJapan(hour)!!
 
@@ -69,6 +81,123 @@ class CountdownRemindersTest {
         assertNull(alarm)
         assertEquals("これからの通知日時はありません。", restarted.reconcile(plan(card))[card.noticeTarget])
         assertEquals(2, delivery.shown.size)
+    }
+
+    @Test fun `a failed write still arms the next reminder without repeating a dismissed delivery`() {
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        alarm = null
+        var attempts = 0
+        documents.beforeWrite = { attempts += 1; error("fictional") }
+        reminders.deliverDue()
+        assertEquals(2, attempts)
+        assertEquals(at("2032-06-10", 8), alarm)
+        assertEquals(1, delivery.sent.size)
+        delivery.shown.clear()
+        documents.beforeWrite = {}
+        now = at("2032-06-10", 8)
+        open().deliverDue()
+        assertEquals(2, delivery.sent.size)
+        assertEquals(2, delivery.sent.map { it.identifier }.distinct().size)
+        assertNull(alarm)
+        assertFalse(receipt.exists())
+    }
+
+    @Test fun `reconciliation repairs a failed delivery write and skips the same shown revision`() {
+        reminders.reconcile(plan(card))
+        val original = checkNotNull(documents.read(CountdownReminders.RESERVATIONS))
+        now = at("2032-06-09", 20)
+        documents.beforeWrite = { error("fictional") }
+        reminders.reconcile(plan(card))
+        assertEquals(at("2032-06-10", 8), alarm)
+        val shown = delivery.shown.toMap()
+        delivery.shown.clear()
+        documents.beforeWrite = {}
+        assertEquals("1件予約済み", open().reconcile(plan(card))[card.noticeTarget])
+        assertFalse(receipt.exists())
+        assertEquals(1, delivery.sent.size)
+
+        // The process ended after posting but before any record of delivery was written.
+        documents.write(CountdownReminders.RESERVATIONS, original)
+        delivery.shown.putAll(shown)
+        open().deliverDue()
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
+    }
+
+    @Test fun `a transient write failure is retried while the reservation list is locked`() {
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        var writes = 0
+        documents.beforeWrite = { check(++writes > 1) }
+        reminders.deliverDue()
+        assertEquals(2, writes)
+        assertFalse(receipt.exists())
+        delivery.shown.clear()
+        open().deliverDue()
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
+    }
+
+    @Test fun `a preallocated receipt survives a restart when neither atomic write is possible`() {
+        reminders.reconcile(plan(card))
+        val spare = directory.resolve("receipt.reserve")
+        assertTrue(spare.length() > 0)
+        val original = Files.createLink(directory.resolve("allocated").toPath(), spare.toPath())
+        now = at("2032-06-09", 20)
+        assertTrue(receipt.mkdir())
+        documents.beforeWrite = { error("fictional") }
+        reminders.deliverDue()
+        assertTrue(Files.isSameFile(original, spare.toPath()))
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
+
+        delivery.shown.clear()
+        documents.beforeWrite = {}
+        assertTrue(receipt.delete())
+        now = at("2032-06-10", 8)
+        open().deliverDue()
+        assertEquals(2, delivery.sent.size)
+        assertEquals(2, delivery.sent.map { it.identifier }.distinct().size)
+        assertNull(alarm)
+    }
+
+    @Test fun `when no write is possible the running receiver still posts and remembers the delivery`() {
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        assertTrue(receipt.mkdir())
+        val spare = directory.resolve("receipt.reserve")
+        assertTrue(spare.delete())
+        assertTrue(spare.mkdir())
+        documents.beforeWrite = { error("fictional") }
+        assertFailsWith<IllegalStateException> { reminders.deliverDue() }
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
+        documents.beforeWrite = {}
+        delivery.shown.clear()
+        reminders.reconcile(plan(card))
+        assertEquals(1, delivery.sent.size)
+    }
+
+    @Test fun `an older reservation list can recover a write and still erase private reminders`() {
+        val exam = card.copy(
+            id = CountdownAutomatic.identity, expiry = at("2032-10-01", 0), classScope = "b".repeat(64), evidence = "fictional",
+        )
+        val old = plan(exam).desired.map(::CountdownReservation)
+        val bytes = """{"reservations":${storageJson.encodeToString(old)}}""".encodeToByteArray()
+        documents.write(CountdownReminders.RESERVATIONS, bytes)
+        now = at("2032-06-09", 20)
+        documents.beforeWrite = { error("fictional") }
+        reminders.deliverDue()
+        assertEquals(1, delivery.sent.size)
+        assertTrue(receipt.exists())
+        assertFalse(reminders.expirePrivate(removeDelivered = true))
+        documents.beforeWrite = {}
+        assertTrue(open().expirePrivate(removeDelivered = true))
+        assertFalse(receipt.exists())
+        assertTrue(delivery.shown.isEmpty())
+        assertNull(alarm)
+        assertFalse(checkNotNull(documents.read(CountdownReminders.RESERVATIONS)).decodeToString().contains("fictional"))
     }
 
     @Test fun `a reminder is not delivered after its event`() {

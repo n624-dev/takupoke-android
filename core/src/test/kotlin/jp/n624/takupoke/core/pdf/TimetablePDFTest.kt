@@ -18,6 +18,8 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.TestFactory
 
 private fun text(value: String, x: Double, y: Double, step: Double = 4.0) = value.mapIndexed { index, character ->
     PDFGlyph(character.toString(), x + index * step, y - 3, step, 6.0)
@@ -109,6 +111,282 @@ class TimetablePDFTest {
         val old = assertNotNull(analysis.copy(strictTimetableSlots = null).strictComparisonSnapshot())
         assertNull(old.entries[blank])
         assertFalse(RecoveryManualComparison.compare(previous, old).available)
+    }
+
+    private fun boundaryTable(): PDFPageLayout {
+        // Monday 1–2 share a cell. Periods 3 and 4 are separate, with 4 blank in the middle.
+        val page = timetable().replacing(
+            100.0, 280.0,
+            text("AA", 104.0, 130.0) + text("BB", 104.0, 190.0) + text("CC", 104.0, 250.0),
+        )
+        return page.copy(
+            lines = page.lines + v(160.0, 100.0, 280.0),
+            glyphs = page.glyphs +
+                text("A", 144.0, 130.0) + text("B", 144.0, 190.0) + text("C", 144.0, 250.0) +
+                text("X", 164.0, 130.0) + text("Y", 164.0, 250.0) +
+                text("U", 264.0, 130.0) + text("V", 264.0, 190.0),
+        )
+    }
+
+    private fun boundaryLessons(): List<PDFLesson> {
+        fun row(name: String, pair: String, third: String, fourth: String?, tuesday: String) = buildList<PDFLesson> {
+            fun lesson(day: Int, period: Int, subject: String) =
+                PDFLesson(name, day, period, TimetableLessonNames(subject), subject, 1)
+            add(lesson(1, 1, pair))
+            add(lesson(1, 2, pair))
+            add(lesson(1, 3, third))
+            if (fourth != null) add(lesson(1, 4, fourth))
+            add(lesson(2, 1, tuesday))
+            add(lesson(2, 2, tuesday))
+        }
+        return row("1_ZZ", "AA", "A", "X", "U") + row("2_YY", "BB", "B", null, "V") +
+            row("AI_3", "CC", "C", "Y", "架空科目Z")
+    }
+
+    private fun PDFPageLayout.shiftBoundary(y: Double, offset: Int, left: Double, right: Double): PDFPageLayout {
+        val shifted = y + offset
+        return copy(lines = lines.filterNot { it.horizontal && it.y1 == y } + listOf(
+            PDFRule(10.0, y, left, y), PDFRule(left, shifted, right, shifted), PDFRule(right, y, 1100.0, y),
+        ))
+    }
+
+    @Test
+    fun alignedClassAndPeriodLinesKeepAllLessonsAndProveTheBlanks() {
+        val result = parse(boundaryTable())
+        val expected = boundaryLessons()
+        val slots = listOf("1_ZZ", "2_YY", "AI_3").flatMap { name ->
+            (1..5).flatMap { day -> (1..8).map { period -> PDFTimetableSlot(name, day, period) } }
+        }
+        assertEquals(expected, result.lessons)
+        assertEquals(slots, result.strictTimetableSlots)
+        val occupied = expected.map { PDFTimetableSlot(it.className, it.weekday, it.period) }.toSet()
+        val blanks = (slots - occupied).map { it.comparisonSlot }.toSet()
+        assertEquals(blanks, assertNotNull(result.strictComparisonSnapshot()).entries.filterValues { it.isEmpty() }.keys)
+    }
+
+    @TestFactory
+    fun shiftedPeriodLinesKeepLessonsInTheirOwnClass(): List<DynamicTest> = buildList {
+        for (y in listOf(160.0, 220.0)) {
+            for (offset in listOf(-11, -8, -3, -2, -1, 1, 2, 3, 8, 11)) {
+                for ((columns, right) in listOf("all periods" to 900.0, "Monday 1–4" to 180.0)) {
+                    add(DynamicTest.dynamicTest("class $y, $columns at ${y + offset}") {
+                        val result = parse(boundaryTable().shiftBoundary(y, offset, 100.0, right))
+                        assertNull(result.strictTimetableSlots)
+                        assertEquals(boundaryLessons(), result.lessons)
+                    })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aShiftedLineBesideAShortRowKeepsItsFreePeriod() {
+        val page = boundaryTable()
+        // The class label and lessons move with the lower line of the middle row.
+        for (height in listOf(30, 40)) {
+            val short = page.copy(
+                lines = page.lines.map { if (it == h(220.0)) h(160.0 + height) else it },
+                glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 30 + height / 2) else it },
+            )
+            for (offset in listOf(-11, 11)) {
+                val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
+                assertNull(result.strictTimetableSlots)
+                assertEquals(boundaryLessons(), result.lessons)
+            }
+        }
+    }
+
+    @TestFactory
+    fun textBetweenTheTwoLinesBelongsToItsPrintedCell(): List<DynamicTest> =
+        listOf("A" to 8, "B" to -8).map { (subject, offset) ->
+            DynamicTest.dynamicTest("Monday 3, $subject at ${160 + offset / 2}") {
+                val page = boundaryTable().shiftBoundary(160.0, offset, 140.0, 160.0)
+                // Fit the whole glyph between the class line and the period line.
+                val moved = page.glyphs.map {
+                    if (it.x == 144.0 && it.text == subject) it.copy(y = 160.0 + offset / 2 - it.height / 2) else it
+                }
+                val result = parse(page.copy(glyphs = moved))
+                assertNull(result.strictTimetableSlots)
+                assertEquals(boundaryLessons(), result.lessons)
+            }
+        }
+
+    @TestFactory
+    fun shiftedLinesBetweenBlankCellsDoNotProveEmptyPeriods(): List<DynamicTest> = buildList {
+        for (y in listOf(160.0, 220.0)) {
+            for (offset in listOf(-8, 8)) {
+                add(DynamicTest.dynamicTest("class $y, blank Monday 5–6 at ${y + offset}") {
+                    val result = parse(boundaryTable().shiftBoundary(y, offset, 180.0, 220.0))
+                    val expected = boundaryLessons()
+                    assertEquals(expected, result.lessons)
+                    assertNull(result.strictTimetableSlots)
+                    val snapshot = assertNotNull(result.strictComparisonSnapshot())
+                    val occupied = expected.map { RecoveryManualComparison.Slot(it.className, it.weekday.toString(), it.period) }
+                    assertEquals(occupied.toSet(), snapshot.entries.keys)
+                    assertTrue(snapshot.entries.values.all { it.isNotEmpty() })
+                })
+            }
+        }
+    }
+
+    @Test
+    fun shortDividerCloserToTheClassLineKeepsTheNarrowLessonInTheSecondClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+            PDFRule(10.0, 160.0, 100.0, 160.0), PDFRule(100.0, 154.0, 220.0, 154.0),
+            PDFRule(100.0, 171.0, 260.0, 171.0), PDFRule(260.0, 160.0, 900.0, 160.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("N", 184.0, 162.5)))
+        assertMondayPair(result, mondayPair("2_YY", "N"))
+    }
+
+    private fun mondayPair(name: String, subject: String) = (5..6).map {
+        PDFLesson(name, 1, it, TimetableLessonNames(subject), subject, 1)
+    }
+
+    private fun assertMondayPair(result: PDFAnalysis, expected: List<PDFLesson>) {
+        assertNull(result.strictTimetableSlots)
+        val (pair, rest) = result.lessons.partition { it.weekday == 1 && it.period in 5..6 }
+        assertEquals(expected, pair)
+        assertEquals(boundaryLessons(), rest)
+    }
+
+    @Test
+    fun jointLessonBesideAShiftedLineStaysInBothClasses() {
+        val original = boundaryTable()
+        val page = original.copy(lines = original.lines.map { if (it == h(160.0)) h(140.0) else it })
+            .shiftBoundary(140.0, 8, 100.0, 180.0)
+        val lines = page.lines.map {
+            if (it.horizontal && it.y1 == 140.0 && it.x1 == 180.0) it.copy(x1 = 220.0) else it
+        }
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, 150.0)))
+        assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+    }
+
+    @Test
+    fun jointLessonInOnePartOfADividedRowStaysInBothClasses() {
+        for ((dividers, y) in listOf(listOf(120.0, 140.0) to 180.0, listOf(180.0, 200.0) to 140.0)) {
+            val page = boundaryTable()
+            val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+                PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            ) + dividers.map { PDFRule(180.0, it, 220.0, it) }
+            val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, y)))
+            assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+        }
+    }
+
+    @Test
+    fun jointLessonsOnBothSidesOfADividedRowKeepTheMiddleClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(160.0, 220.0).flatMap {
+            listOf(PDFRule(10.0, it, 180.0, it), PDFRule(220.0, it, 1100.0, it))
+        } + listOf(179.0, 201.0).map { PDFRule(180.0, it, 220.0, it) }
+        val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("P", 184.0, 190.0) + text("K", 184.0, 240.0)
+        val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons.filter { it.weekday == 1 && it.period in 5..6 }
+        for (period in 5..6) {
+            val classes = lessons.filter { it.period == period }.groupBy({ it.sourceText }, { it.className }).mapValues { it.value.toSet() }
+            assertEquals(mapOf("J" to setOf("1_ZZ", "2_YY"), "P" to setOf("2_YY"), "K" to setOf("2_YY", "AI_3")), classes)
+        }
+    }
+
+    @Test
+    fun jointLessonReachingIntoTheThirdClassStaysInTheFirstTwo() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(
+            PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            PDFRule(10.0, 220.0, 180.0, 220.0), PDFRule(180.0, 228.0, 220.0, 228.0), PDFRule(220.0, 220.0, 1100.0, 220.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, 164.0)))
+        assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+    }
+
+    @Test
+    fun splitLessonsBesideAShiftedLineStayInOneClass() {
+        val page = boundaryTable().shiftBoundary(160.0, -8, 100.0, 180.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 190.0, 220.0, 190.0),
+            glyphs = page.glyphs + text("P", 184.0, 175.0) + text("Q", 184.0, 205.0),
+        ))
+        val split = (mondayPair("2_YY", "P") + mondayPair("2_YY", "Q")).sortedBy { it.period }
+        assertMondayPair(result, split)
+    }
+
+    @Test
+    fun aLineShiftedIntoASplitRowDoesNotAddTheUpperLesson() {
+        val page = boundaryTable().shiftBoundary(160.0, 11, 100.0, 220.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 194.0, 220.0, 194.0),
+            glyphs = page.glyphs + text("P", 184.0, 182.0) + text("Q", 184.0, 207.0) + text("R", 184.0, 130.0),
+        ))
+        val split = (mondayPair("2_YY", "P") + mondayPair("2_YY", "Q")).sortedBy { it.period }
+        assertMondayPair(result, mondayPair("1_ZZ", "R") + split)
+    }
+
+    @Test
+    fun aSmallOverlapKeepsTheLessonWhenNoOtherClassReadIt() {
+        val page = boundaryTable().shiftBoundary(160.0, 8, 100.0, 180.0)
+            .shiftBoundary(280.0, 20, 180.0, 220.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 274.0, 220.0, 274.0),
+            glyphs = page.glyphs + text("S", 184.0, 277.0),
+        ))
+        assertMondayPair(result, mondayPair("AI_3", "S"))
+    }
+
+    @Test
+    fun bothBordersOfTheMiddleRowCanShiftInOppositeDirections() {
+        for (offset in listOf(-11, 11)) {
+            val page = boundaryTable().shiftBoundary(160.0, offset, 100.0, 900.0)
+                .shiftBoundary(220.0, -offset, 100.0, 900.0)
+            val result = parse(page)
+            assertNull(result.strictTimetableSlots)
+            assertEquals(boundaryLessons(), result.lessons)
+        }
+    }
+
+    @Test
+    fun aDividerAboveTheClassLabelKeepsBothLessonsAndChecksTheWholeRow() {
+        for ((top, name) in listOf(100.0 to "1_ZZ", 160.0 to "2_YY")) {
+            val page = timetable().replacing(top, top + 60, text("架空上段", 104.0, top + 12) + text("架空下段", 104.0, top + 42))
+            for (end in listOf(140.0, 900.0)) {
+                val split = page.copy(lines = page.lines + PDFRule(100.0, top + 25, end, top + 25))
+                val result = parse(split)
+                val first = result.lessons.filter { it.className == name && it.weekday == 1 && it.period == 1 }
+                assertEquals(listOf("架空上段", "架空下段"), first.map { it.names.subject })
+                assertNotNull(result.strictTimetableSlots)
+                val unread = split.copy(lines = split.lines + v(103.0, top, top + 25))
+                assertNull(parse(unread).strictTimetableSlots)
+            }
+        }
+    }
+
+    @Test
+    fun aBlankBandAboveTheLessonColumnsKeepsAllLessonsAndCoverage() {
+        val page = timetable()
+        val merged = page.copy(lines = page.lines.map {
+            if (it.horizontal && it.y1 == 100.0) PDFRule(100.0, 100.0, 900.0, 100.0) else it
+        })
+        val original = parse(page)
+        val result = parse(merged)
+        assertEquals(original.lessons, result.lessons)
+        assertEquals(assertNotNull(original.strictTimetableSlots), result.strictTimetableSlots)
+        val populated = merged.copy(glyphs = merged.glyphs + text("架空上段", 264.0, 90.0))
+        assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { parse(populated) }.stage)
+    }
+
+    @Test
+    fun onlySupplementaryPeriodHeadingsAreSkippedInTheFirstClass() {
+        val page = timetable().replacing(100.0, 160.0, text("架空上段", 104.0, 112.0) + text("架空下段", 104.0, 142.0))
+        val merged = page.copy(
+            lines = page.lines.filterNot { it.horizontal && it.y1 == 100.0 } + listOf(
+                PDFRule(100.0, 100.0, 420.0, 100.0), PDFRule(420.0, 100.0, 900.0, 100.0), PDFRule(100.0, 125.0, 140.0, 125.0),
+            ),
+            glyphs = page.glyphs + text("1ｺﾏ", 104.0, 90.0) + text("1コマ目", 264.0, 90.0),
+        )
+        val result = parse(merged)
+        val first = result.lessons.filter { it.className == "1_ZZ" && it.period == 1 }
+        assertEquals(listOf("架空上段", "架空下段"), first.map { it.names.subject })
+        assertNotNull(result.strictTimetableSlots)
     }
 
     @Test
@@ -235,6 +513,22 @@ class TimetablePDFTest {
             assertEquals(moved, PDFClassAssignment.assign(moved))
             assertEquals(source.takeIf { it != moved.className }, moved.sourceClassName)
         }
+    }
+
+    @Test
+    fun pageTextKeepsSupplementaryCharactersAndVoicingMarksTogether() {
+        val prefix = "あ".repeat(127)
+        for (character in listOf("𠮷", "か\u3099")) {
+            val line = prefix + character + "い"
+            val parts = PDFDisplayText.pageLines("\n$line\r\n ")
+            assertEquals(listOf(prefix, character + "い"), parts)
+            assertEquals(line, parts.joinToString(""))
+            for (part in parts) part.encodeToByteArray(throwOnInvalidSequence = true)
+        }
+        val long = "か" + "\u3099".repeat(300)
+        val parts = PDFDisplayText.pageLines(long)
+        assertTrue(parts.all { it.length in 1..128 })
+        assertEquals(long, parts.joinToString(""))
     }
 
     @Test

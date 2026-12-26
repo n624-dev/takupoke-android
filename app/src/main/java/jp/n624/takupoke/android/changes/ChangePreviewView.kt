@@ -110,8 +110,7 @@ internal fun ChangeGroupEditor(
     var replacement by rememberSaveable { mutableStateOf("") }
     val targets = selected intersect active
     val finish = { action: ChangeIssueGroup.Action ->
-        draft.apply(group, action, targets)
-        onBack()
+        if (draft.apply(group, action, selected)) onBack()
     }
     DetailPage(title, onBack) {
         section {

@@ -35,6 +35,7 @@ data class ScheduleChange(
     val personallyEdited: Boolean? = null,
     val personalReason: Boolean? = null,
     val personalUpdate: Boolean? = null,
+    val originalRowFingerprint: String? = null,
 ) {
     @Serializable
     data class AllTargets(

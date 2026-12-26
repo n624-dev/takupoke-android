@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -143,6 +144,40 @@ class ScheduleNotificationsTest {
         documents.beforeWrite = {}
         model().check(state("b", "架空科目B"))
         assertEquals(1, delivery.sent.size)
+    }
+
+    @Test fun classSwitchDuringOutgoingSaveDiscardsTheOldClassNotice() = runTest {
+        enable()
+        val model = model()
+        model.check(state("a", "架空科目A"))
+        var writes = 0
+        documents.beforeWrite = {
+            writes += 1
+            if (writes == 2) preferences.string("timetableSelectedClasses").value = "4_XY"
+        }
+        model.check(state("b", "架空科目B"))
+        assertTrue(writes >= 2)
+        assertTrue(delivery.sent.isEmpty())
+        assertTrue(NotificationBaselineStore(documents).load().pending.isEmpty())
+    }
+
+    @Test fun separateWithdrawalsOfTheSameSlotBothAlertEvenWithTheFirstStillShown() = runTest {
+        enable()
+        val model = model()
+        model.check(state("a", "架空科目A"))
+        model.check(state("b"))
+        val first = delivery.sent.single()
+        val visible = preferences.boolean("timetableIncludesChanges", true)
+        visible.value = false
+        model.check(state("c", "架空科目B"))
+        visible.value = true
+        model.check(state("c", "架空科目B"))
+        assertEquals(first, delivery.shown[changes])
+        model.check(state("d"))
+        assertEquals(2, delivery.sent.size)
+        val second = assertNotNull(delivery.shown[changes])
+        assertNotEquals(first.revision, second.revision)
+        assertEquals(ScheduleUpdateNotice.digest("selection/d"), second.information[ScheduleNotifications.DOCUMENT])
     }
 
     @Test fun updatesWhileOffBecomeTheBaseline() = runTest {

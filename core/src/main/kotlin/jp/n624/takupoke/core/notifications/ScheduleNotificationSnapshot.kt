@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.notifications
 
 import java.text.Normalizer
 import java.time.LocalDate
+import java.util.UUID
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
@@ -121,13 +122,18 @@ data class ScheduleNotificationSnapshot(
         val priorDeliveryPeriod: String? = null,
         val visibilityEvidence: VisibilityEvidence? = null,
         val earlierNoticeRevisions: List<String>? = null,
+        /** Distinguishes separate updates with the same result, including withdrawals of the same slot. */
+        val deliveryID: String? = null,
     ) {
         val key: String get() = listOf(date, className, period).joinToString("|")
         internal val slot: Slot get() = Slot(date, className, period)
 
         /** The identity a notification was first queued with, so a migrated target is not sent again. */
         internal val deliveryTarget: ChangeTarget
-            get() = ChangeTarget(date, className, priorDeliveryPeriod ?: period, priorDeliveryFingerprints ?: expectedFingerprints)
+            get() = ChangeTarget(
+                date, className, priorDeliveryPeriod ?: period, priorDeliveryFingerprints ?: expectedFingerprints,
+                deliveryID = deliveryID,
+            )
 
         internal fun removingUndonePersonalRows(undone: Set<String>): ChangeTarget? {
             val remaining = expectedFingerprints.filter { it !in undone }
@@ -327,8 +333,9 @@ data class ScheduleNotificationSnapshot(
                 .pendingChangeTargets(comparison, today, classes, scope)
             val updatedSlots = updates.mapTo(mutableSetOf()) { it.slot }
             val confirmed = fingerprints(updatedSlots, nextChanges)
+            val deliveryID = if (enabled && updates.isNotEmpty()) UUID.randomUUID().toString() else null
             targets = targets.filterNot { it.earlierNoticeRevisions == null && it.slot in updatedSlots } +
-                updates.map { it.copy(expectedFingerprints = confirmed[it.slot].orEmpty()) }
+                updates.map { it.copy(expectedFingerprints = confirmed[it.slot].orEmpty(), deliveryID = deliveryID) }
         }
         targets = coalescedTargets(targets)
         var outgoing: Pending? = null

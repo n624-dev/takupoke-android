@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.callbackFlow
 data class ApplicationState(
     val ready: Boolean = false,
     val loadedPeriod: SchoolDataPeriod? = null,
+    val foregroundPeriodVerified: Boolean = false,
     val retentionFailureReason: SchoolDataRetention.Failure? = null,
     /** The period changed and saved data was deleted. */
     val retentionNotice: Boolean = false,
@@ -22,6 +23,8 @@ data class ApplicationState(
     val recoveredRetention: String? = null,
     /** Null before the first report. */
     val networkPath: NetworkPathState? = null,
+    /** Changes when the private models and any screens holding copies of their data must be discarded. */
+    val schoolDataGeneration: Int = 0,
 ) {
     val readyForCurrentPeriod: Boolean get() = ready && loadedPeriod == SchoolDataPeriod.current()
     val retentionFailure: Boolean get() = retentionFailureReason != null

@@ -9,14 +9,14 @@ internal fun XLSXReader.readSheet(input: XLSXReader.SheetInput, defaultYear: Int
     val header = ChangeNormalizer.headerIndex(rowsWithoutFormulas(content)) + 1
     val rows = content.rows.toMutableList()
     val headers = rows[header - 1].map(ChangeNormalizer::token)
-    val dateColumn = headers.indexOf(ChangeNormalizer.dateHeader)
-    val updatedColumn = OptionalColumn.updated.index(headers)
+    val dateColumn = dateHeaderColumn(rows[header - 1]) ?: throw ChangeParseError(Code.headers, row = header)
+    val updatedColumns = headers.indices.filter { headers[it] in OptionalColumn.updated.aliases }.toSet()
     val issues = content.issues.mapValues { it.value.toMutableMap() }.toMutableMap()
 
     for ((row, columns) in content.issues.toSortedMap()) {
         for ((column, issue) in columns.toSortedMap()) {
             // Formulas above the table are not read. An update time with a problem is only left out.
-            val ignored = if (row <= header) row < header && issue == Code.formula else column == updatedColumn
+            val ignored = if (row <= header) row < header && issue == Code.formula else column in updatedColumns
             if (!ignored) throw ChangeParseError(issue, row = row)
         }
     }
@@ -27,7 +27,7 @@ internal fun XLSXReader.readSheet(input: XLSXReader.SheetInput, defaultYear: Int
         check()
         when {
             formula.row < header -> rows[formula.row - 1] = rows[formula.row - 1].toMutableList().also { it[formula.column] = "" }
-            formula.row > header && formula.column == updatedColumn ->
+            formula.row > header && formula.column in updatedColumns ->
                 issues.getOrPut(formula.row) { mutableMapOf() }[formula.column] = Code.formula
             formula.row > header && headers.getOrNull(formula.column) in setOf("曜日", "曜") ->
                 weekdayFormulas[formula.row] = formula.hasCachedValue

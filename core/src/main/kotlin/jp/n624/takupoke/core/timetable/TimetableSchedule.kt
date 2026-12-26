@@ -221,8 +221,14 @@ object TimetableSchedule {
         item: SpecialItem,
         isInternationalStudent: Boolean,
         matchedByRule: InternationalStudentRule? = null,
+    ): Boolean = shouldDisplay(item.lesson, isInternationalStudent, matchedByRule)
+
+    fun shouldDisplay(
+        lesson: SpecialScheduleLesson,
+        isInternationalStudent: Boolean,
+        matchedByRule: InternationalStudentRule? = null,
     ): Boolean = isInternationalStudent ||
-        !isInternationalStudentSubject(item.lesson.subject, item.lesson.className, matchedByRule = matchedByRule)
+        !isInternationalStudentSubject(lesson.subject, lesson.className, matchedByRule = matchedByRule)
 
     data class SpecialItem(
         val kind: SpecialScheduleKind,

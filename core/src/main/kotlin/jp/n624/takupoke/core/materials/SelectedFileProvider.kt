@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.materials
 
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
 import java.util.UUID
@@ -27,6 +28,25 @@ class AcquisitionControl(
     val usedPipeline: Boolean get() = lock.withLock { cancellationTargets.isNotEmpty() }
     val pipelineSources: Set<Source> get() = lock.withLock { cancellationTargets.map { it.source }.toSet() }
     val acquiredProviderSources: Set<Source> get() = lock.withLock { acquiredProviders.toSet() }
+
+    /** Set by the opening operation on the owner queue, read when it finishes. */
+    internal var deferredUpgrades: Set<Source>? = null
+        private set
+
+    internal fun upgradeStored(
+        outdated: Set<Source>, diagnostics: FileRefreshDiagnostics, upgrade: (Source) -> Unit,
+    ) {
+        val waiting = mutableSetOf<Source>()
+        deferredUpgrades = waiting
+        SelectedFileRefresher.refresh(outdated.toList(), diagnostics, ::check) { source ->
+            try {
+                upgrade(source)
+            } catch (error: FilePipeline.Failure) {
+                if (error !== FilePipeline.Failure.recovering) throw error
+                waiting += source
+            }
+        }
+    }
 
     fun registerCancellationTarget(target: FilePipeline.Ticket) {
         val stop = lock.withLock {
@@ -103,12 +123,27 @@ interface SelectedFileProviding {
     /** Makes the permission last over restarts. Called after the file was read once. */
     fun grant(url: String, name: String): SourceGrant
 
-    /** Gives back lasting permissions for documents outside [used]. */
-    fun releaseGrants(used: Set<String>) {}
+    fun persistedGrants(): Set<String>
+    fun releaseGrant(url: String)
+    fun takeGrant(url: String)
+
+    /** Retention and routine cleanup share the same permissions. A new pick can arrive during any provider call. */
+    fun releaseGrants(used: () -> Set<String>): Unit = synchronized(this) {
+        val unused = persistedGrants() - used()
+        if (unused.isEmpty()) return@synchronized
+        for (url in unused) {
+            if (url in used()) continue
+            runCatching { releaseGrant(url) }
+            // The picker may have taken this permission while release was already in flight.
+            if (url in used()) takeGrant(url)
+        }
+        if ((persistedGrants() - used()).isNotEmpty()) throw IOException("Could not release document permissions")
+    }
 }
 
 /** Reads the document and gives provider failures one meaning, unless the user stopped the work. */
 internal fun AcquisitionControl.copyProviderFile(url: String, to: File, source: Source, fileExtension: String): SelectedFileCopy {
+    pipelineTicket?.attemptedAcquisition = true
     pipelineTicket?.enter(FilePipeline.Stage.access)
     check()
     val copy = try {

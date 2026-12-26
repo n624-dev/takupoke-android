@@ -13,7 +13,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /** The calendar link with fictional calendars. */
@@ -46,6 +48,7 @@ class PersonalEventsModelTest {
         }
 
         override suspend fun events(calendars: Set<String>, start: Instant, end: Instant): List<PersonalEvent> {
+            delay(1)
             if (fails) throw PersonalEventsReadException()
             val from = LocalDate.of(2026, 12, 21).dateInJapan(9)!!
             return calendars.sorted().map { id ->
@@ -142,6 +145,23 @@ class PersonalEventsModelTest {
         assertEquals(listOf("架空講習a"), setup.titles(monday))
     }
 
+    @Test fun returningToACachedWeekKeepsItsEventsAfterAPendingRead() = runTest {
+        val setup = Setup(this, source())
+        val screen = UUID.randomUUID()
+        setup.model.show(monday, screen)
+        setup.model.setEnabled(true)
+        advanceUntilIdle()
+        setup.model.choose(first, true)
+        advanceUntilIdle()
+        assertEquals(listOf("架空面談a"), setup.titles(monday))
+
+        setup.model.show(monday.plusWeeks(3), screen)
+        runCurrent()
+        setup.model.show(monday, screen)
+        advanceUntilIdle()
+        assertEquals(listOf("架空面談a"), setup.titles(monday))
+    }
+
     @Test fun aRemovedPermissionOrCalendarTakesTheEventsAway() = runTest {
         val setup = Setup(this, source())
         setup.model.show(monday, UUID.randomUUID())
@@ -179,6 +199,7 @@ class PersonalEventsModelTest {
         setup.model.prepareWidgetEvents(setOf(monday))
         val events = assertIs<PersonalEventsModel.WidgetEvents.Events>(setup.model.widgetEvents(setOf(monday))).value
         assertEquals(setOf(monday), events.days.keys)
+        assertEquals(setOf("a"), events.calendars)
         assertEquals(0, setup.scheduled)
         setup.model.showsInWidgets = false
         assertEquals(1, setup.removed)

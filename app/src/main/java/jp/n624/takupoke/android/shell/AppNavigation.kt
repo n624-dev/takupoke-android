@@ -1,6 +1,7 @@
 package jp.n624.takupoke.android.shell
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -18,11 +19,30 @@ class AppNavigation : ViewModel() {
     var selected by mutableStateOf(AppTab.home)
         private set
     var showingSetup by mutableStateOf(false)
+    val setup = Navigator()
     var todayRequest by mutableStateOf(false)
     var updateRequest by mutableStateOf<ScheduleUpdateNotice?>(null)
+    var pendingWidget by mutableStateOf<WidgetDestination?>(null)
     private val navigators = AppTab.entries.associateWith { Navigator() }
+    var schoolDataGeneration by mutableIntStateOf(0)
+        private set
+
+    /** A destination can hold a whole lesson even when its tab is not composed. */
+    fun useSchoolData(generation: Int) {
+        if (schoolDataGeneration == generation) return
+        navigators.values.forEach { it.popToRoot() }
+        updateRequest = null
+        todayRequest = false
+        showingSetup = false
+        schoolDataGeneration = generation
+    }
 
     fun navigator(tab: AppTab): Navigator = navigators.getValue(tab)
+
+    override fun onCleared() {
+        navigators.values.forEach { it.popToRoot() }
+        setup.popToRoot()
+    }
 
     /** A tab that is already shown returns to its first screen. */
     fun select(tab: AppTab) {

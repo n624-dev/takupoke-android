@@ -461,7 +461,12 @@ class ScheduleNotificationTest {
         assertEquals(listOf("1", "2"), updated.targets()?.map { it.period })
         // If the known source changed while a person edited it, keep the school's difference.
         val changedDocument = adopted.comparing(schoolRows, "selected/second", personalEdit = true)
-        assertEquals(updated.targets(), changedDocument.targets())
+        // Independent comparisons queue different deliveries for the new slot.
+        assertEquals(
+            updated.targets()?.map { it.copy(deliveryID = null) },
+            changedDocument.targets()?.map { it.copy(deliveryID = null) },
+        )
+        assertEquals(target, changedDocument.targets()?.last())
     }
 
     @Test fun firstImportAndUnchangedContentDoNotNotify() {

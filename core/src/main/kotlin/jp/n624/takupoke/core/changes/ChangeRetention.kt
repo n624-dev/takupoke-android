@@ -11,17 +11,16 @@ fun ChangeAnalysis.retainLastKnown(
     excludedRows: Set<Int> = emptySet(),
     check: () -> Unit = {},
     undoneTargetRows: Set<Int> = emptySet(),
-    undoneOriginals: Set<String> = emptySet(),
-    excludedOriginals: Set<String> = emptySet(),
+    uniqueOriginalRows: Map<String, Int> = emptyMap(),
 ): ChangeAnalysis {
     if (!isPartial || previous == null) return this
-    val decisions = TakenBack(this, excludedRows, undoneTargetRows, undoneOriginals, excludedOriginals)
+    val decisions = TakenBack(this, excludedRows, undoneTargetRows, uniqueOriginalRows)
     val undone = mutableSetOf<String>()
     if (previous.sourceDigest == sourceDigest) undone += previous.undonePersonalNoticeFingerprints.orEmpty()
     val unseen = UnseenPeriods(PendingChangeCoverage(pendingTargets))
     val current = records.map { Change.from(it) }.toSet()
 
-    val retained = (previous.retainedRecords + previous.asEdition()).asReversed().mapNotNull { edition ->
+    val retained = (listOf(previous.asEdition()) + previous.retainedRecords).mapNotNull { edition ->
         val sourceRows = decisions.sourceRows(edition, check)
         val kept = edition.records.mapNotNull { record ->
             check()
@@ -53,34 +52,52 @@ private class TakenBack(
     private val analysis: ChangeAnalysis,
     private val excludedRows: Set<Int>,
     private val undoneTargetRows: Set<Int>,
-    private val undoneOriginals: Set<String>,
-    private val excludedOriginals: Set<String>,
+    private val uniqueOriginalRows: Map<String, Int>,
 ) {
-    /** The rows of an edition that have a decided original text. */
-    fun sourceRows(edition: RetainedChangeEdition, check: () -> Unit): Map<String, Set<Int>> {
-        val rows = mutableMapOf<String, MutableSet<Int>>()
+    private val currentRows by lazy { analysis.records.associateBy { it.sourceRow } }
+
+    /** One row can expand to several classes. Only distinct physical rows make a match ambiguous. */
+    fun sourceRows(edition: RetainedChangeEdition, check: () -> Unit): Map<String, Set<Int?>> {
+        if (edition.sourceDigest == analysis.sourceDigest || uniqueOriginalRows.isEmpty()) return emptyMap()
+        val rows = mutableMapOf<String, MutableSet<Int?>>()
         for (record in edition.records) {
-            if (record.rawText !in excludedOriginals && record.rawText !in undoneOriginals) continue
             check()
-            record.sourceRow?.let { rows.getOrPut(record.rawText) { mutableSetOf() }.add(it) }
+            val key = record.originalRowFingerprint
+            if (key != null && key in uniqueOriginalRows) rows.getOrPut(key) { mutableSetOf() }.add(record.sourceRow)
+            if (record.rawText in uniqueOriginalRows) rows.getOrPut(record.rawText) { mutableSetOf() }.add(record.sourceRow)
         }
         return rows
     }
 
-    fun include(record: ScheduleChange, edition: RetainedChangeEdition, sourceRows: Map<String, Set<Int>>): Boolean {
-        val corrected = record.personallyEdited == true
-        val row = record.sourceRow
-        val sameRow = edition.sourceDigest == analysis.sourceDigest && row != null &&
-            (row in excludedRows || (corrected && row in undoneTargetRows))
-        if (sameRow) return true
-        // In another version of the file only a text that occurs once can identify the row.
-        if (sourceRows[record.rawText]?.size != 1) return false
-        val undone = corrected && analysis.personalSourceIdentity != null &&
-            edition.personalSourceIdentity == analysis.personalSourceIdentity && record.rawText in undoneOriginals
-        val excluded = analysis.sourceSelectionIdentity != null &&
-            (edition.sourceSelectionIdentity ?: edition.personalSourceIdentity) == analysis.sourceSelectionIdentity &&
-            record.rawText in excludedOriginals
-        return undone || excluded
+    fun include(record: ScheduleChange, edition: RetainedChangeEdition, sourceRows: Map<String, Set<Int?>>): Boolean {
+        val sameFile = edition.sourceDigest == analysis.sourceDigest
+        val row = if (sameFile) {
+            record.sourceRow ?: return false
+        } else {
+            val key = record.originalRowFingerprint ?: record.rawText
+            if (sourceRows[key]?.singleOrNull() == null) return false
+            if (record.originalRowFingerprint == null && record.hasOriginalSeparator()) return false
+            uniqueOriginalRows[key] ?: return false
+        }
+        val sameSelection = analysis.sourceSelectionIdentity != null &&
+            (edition.sourceSelectionIdentity ?: edition.personalSourceIdentity) == analysis.sourceSelectionIdentity
+        if (row in excludedRows && (sameFile || sameSelection)) return true
+        if (record.personallyEdited != true) return false
+        val personal = analysis.personalSourceIdentity != null && edition.personalSourceIdentity == analysis.personalSourceIdentity
+        if (row in undoneTargetRows && (sameFile || personal)) return true
+        // A reset saved by an older reader no longer has an active edit to compare on reanalysis.
+        if (!personal || edition.parserVersion >= 18 || edition.defaultYear != analysis.defaultYear) return false
+        val current = currentRows[row] ?: return false
+        val matches = if (record.originalRowFingerprint == null) current.rawText == record.rawText
+        else current.originalRowFingerprint == record.originalRowFingerprint
+        return matches && (current.changeDate != record.changeDate || current.period != record.period)
+    }
+
+    /** A separator inside an original cell hides where the cell ends. One that was only typed as a correction does not. */
+    private fun ScheduleChange.hasOriginalSeparator(): Boolean {
+        val original by lazy { ChangeNormalizer.text(rawText) }
+        return listOf(beforeSubject, afterSubject, teacher, room, note, period, changeKind.orEmpty())
+            .any { " | " in it && it in original }
     }
 }
 

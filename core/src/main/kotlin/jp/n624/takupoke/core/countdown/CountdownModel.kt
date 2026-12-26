@@ -32,6 +32,8 @@ data class CountdownState(
     val classProgressUnavailable: Boolean = false,
     /** Every card that can have reminders; null before the first update. */
     val notificationCards: Map<CountdownNoticeTarget, CountdownCard>? = null,
+    /** Includes exams hidden by fixed registrations, which still determine the next automatic exam. */
+    val automaticCandidates: List<CountdownCard> = emptyList(),
 ) {
     @Suppress("EnumEntryName")
     enum class StorageState { unloaded, ready, unavailable, corrupt }
@@ -158,19 +160,53 @@ class CountdownModel(
     // endregion
     // region Editing
 
-    suspend fun save(registration: CountdownRegistration): Boolean = exclusive {
+    suspend fun save(registration: CountdownRegistration, original: CountdownRegistration? = null): Boolean = exclusive {
         val saved = current.library.registrations
         val index = saved.indexOfFirst { it.id == registration.id }
-        val next = if (index < 0) saved + registration else saved.toMutableList().also { it[index] = registration }
+        val existing = saved.getOrNull(index)
+        if (original?.withPublishedDatesOf(existing) != existing) {
+            report(tr("編集中に予定が変更または削除されたため、保存できませんでした。一覧で現在の予定を確認してください。"))
+            return@exclusive false
+        }
+        val next = if (index < 0) saved + registration else saved.toMutableList().also {
+            it[index] = registration.withPublishedDatesOf(existing)
+        }
         commit(current.library.copy(registrations = next))
+    }
+
+    private fun CountdownRegistration.withPublishedDatesOf(saved: CountdownRegistration?): CountdownRegistration {
+        val school = target as? CountdownRegistration.Target.School ?: return this
+        val latest = saved?.target as? CountdownRegistration.Target.School ?: return this
+        if (school.reference != latest.reference) return this
+        return copy(target = school.copy(lastSaved = latest.lastSaved))
     }
 
     suspend fun delete(id: UUID): Boolean = exclusive {
         commit(current.library.copy(registrations = current.library.registrations.filter { it.id != id }))
     }
 
-    suspend fun save(automatic: CountdownAutomatic, originEdit: CountdownOriginEdit? = null): Boolean = exclusive {
+    private fun CountdownLibrary.matchesAutomatic(original: CountdownLibrary, edit: CountdownOriginEdit?): Boolean {
+        val before = original.automatic
+        if (automatic.enabled != before.enabled || automatic.mode != before.mode || automatic.preferences != before.preferences) {
+            return false
+        }
+        if (edit == null) return true
+        if (edit == CountdownOriginEdit.DiscardUnlinked || edit is CountdownOriginEdit.Change && edit.useUnlinked) {
+            if (automatic.unlinkedProgressStart != before.unlinkedProgressStart) return false
+        }
+        if (edit !is CountdownOriginEdit.Change) return true
+        if (edit.key.isPrivate) return classProgressFile == original.classProgressFile
+        return automatic.customOrigins?.find { it.key == edit.key } == before.customOrigins?.find { it.key == edit.key }
+    }
+
+    suspend fun save(
+        automatic: CountdownAutomatic, original: CountdownLibrary, originEdit: CountdownOriginEdit? = null,
+    ): Boolean = exclusive {
         val library = current.library
+        if (!library.matchesAutomatic(original, originEdit)) {
+            report(tr("編集中に試験の自動表示の設定が変更されたため、保存できませんでした。設定を開き直してください。"))
+            return@exclusive false
+        }
         var next = automatic.copy(
             customOrigins = library.automatic.customOrigins,
             unlinkedProgressStart = library.automatic.unlinkedProgressStart,
@@ -242,7 +278,7 @@ class CountdownModel(
         if (library.automatic.enabled && library.automatic.preferences.notifications) add(library.automatic.id)
     }
 
-    /** Asks after notifications were turned on in an editor. The system shows its request only when it still can. */
+    /** The app observes a grant from either editor or the timetable and refreshes the reservations. */
     suspend fun notificationPermission() {
         try {
             delivery.requestAuthorization()
@@ -250,7 +286,6 @@ class CountdownModel(
             if (error is kotlinx.coroutines.CancellationException) throw error
             report(tr("通知の許可を確認できません。端末の通知設定を確認してください。"))
         }
-        update()
     }
 
     // endregion
@@ -291,6 +326,7 @@ class CountdownModel(
         change {
             it.copy(
                 cards = CountdownCard.sorted(fixed + listOfNotNull(displayed), today),
+                automaticCandidates = evaluated.cards.ordered,
                 day = today,
                 publicEvents = index.events,
                 automaticSchoolExams = evaluated.schoolExams,
@@ -372,6 +408,7 @@ class CountdownModel(
         change { state ->
             state.copy(
                 cards = state.cards.filter { !it.isPrivate },
+                automaticCandidates = state.automaticCandidates.filter { !it.isPrivate },
                 automaticProgress = state.automaticProgress?.takeIf { !it.key.isPrivate },
                 notificationCards = state.notificationCards?.filterValues { !it.isPrivate },
             )

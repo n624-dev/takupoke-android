@@ -24,6 +24,8 @@ import jp.n624.takupoke.core.notifications.NotificationContent
 import jp.n624.takupoke.core.notifications.NotificationDelivery
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /** Channels, permission and posting. One instance is shared by the update notifications and the countdown. */
@@ -32,6 +34,8 @@ class NotificationCenter(context: Context) : NotificationDelivery {
     private val manager = this.context.getSystemService(NotificationManager::class.java)
     private var permissionRequest: CompletableDeferred<Boolean>? = null
     private var permissionLauncher: (() -> Unit)? = null
+    private val mutableGrants = MutableStateFlow(0)
+    internal val grants = mutableGrants.asStateFlow()
 
     /** Also call this after the display language changed: channel names are shown in the device settings. */
     fun createChannels() {
@@ -75,6 +79,7 @@ class NotificationCenter(context: Context) : NotificationDelivery {
     internal fun finishPermissionRequest(granted: Boolean) {
         permissionRequest?.complete(granted)
         permissionRequest = null
+        if (granted) mutableGrants.value += 1
     }
 
     override fun shownRevisions(identifier: String): Set<String> = manager.activeNotifications

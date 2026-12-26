@@ -5,15 +5,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import java.time.LocalDate
 import jp.n624.takupoke.android.pdf.SavedPDFView
 import jp.n624.takupoke.android.shell.ButtonRow
@@ -38,11 +35,11 @@ import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoveryField
 import jp.n624.takupoke.core.recovery.RecoveryManualComparison
 import jp.n624.takupoke.core.recovery.RecoveryPreview
+import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.recovery.RecoveryValueState
 import jp.n624.takupoke.core.recovery.RecoveredCell
 import jp.n624.takupoke.core.recovery.clock
 import jp.n624.takupoke.core.special.TimetableDisplayText
-import kotlinx.coroutines.flow.Flow
 
 /** The iOS key of the setting. Off until the user turns it on. */
 val PreferenceStore.usePDFRecovery: Preference<Boolean> get() = boolean("useAiFeatures")
@@ -56,25 +53,22 @@ fun PDFRecoverySettingSection(setting: Preference<Boolean>) {
     }
 }
 
-/** @param selection changes whenever a file is selected, removed or saved. */
 @Composable
 fun PDFRecoveryView(
-    kind: RecoveryDocumentKind,
+    session: RecoverySession,
     coordinator: PDFRecoveryCoordinator,
     setting: Preference<Boolean>,
-    selection: Flow<Any>,
 ) {
     val navigator = LocalNavigator.current
-    val state by coordinator.state.collectAsState()
+    val kind = session.kind
+    val shared by coordinator.state.collectAsState()
+    val state = shared.forSession(session)
     val enabled by setting.flow.collectAsState()
-    var showsSource by remember { mutableStateOf(false) }
-    val file = (state.preview?.source ?: state.failedSource)?.file
+    var showsSource by remember(state.preview?.id, state.failedSource) { mutableStateOf(false) }
+    val file = state.original?.file
 
-    LaunchedEffect(selection) { selection.collect { coordinator.invalidateIfSourceChanged() } }
-    LaunchedEffect(state.preview?.id) { showsSource = false }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        showsSource = false
-        coordinator.cancel()
+    fun showSource() {
+        showsSource = coordinator.canShowOriginal(session, state)
     }
     // Kept here, so that looking at the original does not change the chosen class.
     val selectedClass = remember(state.preview?.id) { mutableStateOf(state.preview?.document?.classes?.firstOrNull().orEmpty()) }
@@ -83,27 +77,24 @@ fun PDFRecoveryView(
         SavedPDFView(file, tr("元のPDF")) { showsSource = false }
         return
     }
-    fun close() {
-        coordinator.cancel()
-        navigator.pop()
-    }
-    BackHandler { close() }
-    FormScreen(title(kind), close = ::close) {
-        Section { Status(kind, coordinator, state, enabled) }
+    FormScreen(title(kind), close = navigator::pop) {
+        Section { Status(session, coordinator, state, enabled) }
         val preview = state.preview
         val failure = state.failure
         val ending = kind in state.endingRecovery
         if (preview != null) {
-            Preview(preview, state, selectedClass, enabled && !state.running, showSource = { showsSource = true }, adopt = coordinator::adopt)
+            Preview(preview, state, selectedClass, enabled && !state.running, showSource = ::showSource) {
+                coordinator.adopt(session, preview.id)
+            }
         } else if (failure != null) {
             if (failure.canRestartRecovery || file != null) Section {
                 if (failure.canRestartRecovery) {
-                    ButtonRow(tr("復旧を最初からやり直す"), enabled = enabled && !ending) { coordinator.start(kind) }
+                    ButtonRow(tr("復旧を最初からやり直す"), enabled = enabled && !ending) { coordinator.start(session) }
                 }
-                if (file != null) ButtonRow(tr("元のPDFを確認")) { showsSource = true }
+                if (file != null) ButtonRow(tr("元のPDFを確認"), onClick = ::showSource)
             }
         } else if (!state.running && !ending) {
-            Section { ButtonRow(tr("端末内で復旧を開始"), enabled = enabled) { coordinator.start(kind) } }
+            Section { ButtonRow(tr("端末内で復旧を開始"), enabled = enabled && !shared.running) { coordinator.start(session) } }
         }
     }
 }
@@ -116,19 +107,20 @@ private fun title(kind: RecoveryDocumentKind): String = when (kind) {
 
 @Composable
 private fun ColumnScope.Status(
-    kind: RecoveryDocumentKind,
+    session: RecoverySession,
     coordinator: PDFRecoveryCoordinator,
     state: PDFRecoveryState,
     enabled: Boolean,
 ) {
     val wait by coordinator.wait.collectAsState()
+    val kind = session.kind
     val failure = state.failure
     when {
         kind in wait.notEnding ->
             InlineWarning(tr("中止した処理がまだ終わっていません。アプリを終了してから、開き直してください。保存済みの内容は変わりません。"))
         kind in state.endingRecovery -> ListRow { Text(tr("中止しました。端末内復旧の終了を待っています。")) }
         state.running -> {
-            LoadingRow(state.status, cancel = coordinator::cancel)
+            LoadingRow(state.status, cancel = { coordinator.cancel(session) })
             if (wait.takingLong) {
                 ListRow { Text(tr("時間がかかっています。このまま続けるか、中止するかを選んでください。")) }
                 ButtonRow(tr("このまま続ける")) { coordinator.continueWaiting() }

@@ -91,6 +91,22 @@ class XLSXReaderTest {
     }
 
     @Test
+    fun strictDatesUseTheSameExactHeadingAsTheEditor() {
+        val header = listOf("学 年", "学科・クラス", "月 日", "月日", "曜日", "変更後")
+        val row = listOf("3", "ZZ", "", "架空日付", "", "架空科目A")
+        val serial = workbook(listOf(header, row)).apply {
+            use1904()
+            replaceCell("D2", "架空日付", "<c r=\"D2\"><v>46119</v></c>")
+        }
+        assertEquals("2030-04-08", serial.changes().single().changeDate)
+        assertEquals("2030-04-08", serial.table().records(emptyMap(), 2032).single().changeDate)
+        val typed = workbook(listOf(header, row).replacing(1, 4, "土")).apply {
+            replaceCell("D2", "架空日付", "<c r=\"D2\" t=\"d\"><v>2032-07-10T01:00:00Z</v></c>")
+        }
+        assertEquals("2032-07-10", typed.changes().single().changeDate)
+    }
+
+    @Test
     fun escapesAreDecodedOnce() {
         val decoded = mapOf(
             "_x005F_x0041_" to "_x0041_", "_x000Z_" to "_x000Z_", "_X000D_" to "_X000D_", "_xD83D__xDE00_" to "\uD83D\uDE00",
@@ -151,6 +167,24 @@ class XLSXReaderTest {
         assertCode(Code.mergedCells) { workbook(skipRowsFixture).apply { merge("A3:B3") }.changes(2032, setOf(3, 4)) }
         val outside = skipRowsFixture.mapIndexed { index, row -> if (index == 3) row + listOf("", "", "", "見出し外の架空値") else row }
         assertCode(Code.headers) { workbook(outside).changes(2032, setOf(3, 4)) }
+    }
+
+    @Test
+    fun everyUpdateTimeAliasAllowsUnreadableCellsButReadableValuesMustAgree() {
+        val header = listOf("学 年", "学科・クラス", "月日", "変更後", "更新日時", "最終更新日時")
+        val row = listOf("2", "ZZ", "2032/6/4", "架空科目A", "", "架空日時")
+        val parts = workbook(listOf(header, row, row, row).replacing(3, 4, "2032/6/4")).apply {
+            replaceCell("F2", "架空日時", "<c r=\"F2\" t=\"e\"><v>#VALUE!</v></c>")
+            replaceCell("F3", "架空日時", "<c r=\"F3\" t=\"str\"><f>A3</f><v>2032/6/5</v></c>")
+            replaceCell("F4", "架空日時", "<c r=\"F4\" t=\"e\"><v>#VALUE!</v></c>")
+        }
+        val preview = parts.read { XLSXReader.readForPreview(it, 2032) }
+        val records = ChangeNormalizer.parse(preview.acceptedRows(2032), 2032, workbook = preview.workbook)
+        for (result in listOf(records, parts.table().records(emptyMap(), 2032))) {
+            assertEquals(listOf(null, null, "2032/06/04"), result.map { it.updated?.display })
+        }
+        val conflict = workbook(listOf(header, row.take(4) + listOf("2032/6/4", "2032/6/5")))
+        assertCode(Code.conflictingColumns) { conflict.changes() }
     }
 
     @Test

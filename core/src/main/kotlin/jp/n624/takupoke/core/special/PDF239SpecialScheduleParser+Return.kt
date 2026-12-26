@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 private val returnGradePattern = Regex("[1-5]|AI")
 private val returnClassPattern = Regex("[1-3]|CN|ES|IT")
-private val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
+internal val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
 
 /** First y below the return table's headings, and the glyphs of a second heading band above it. */
 data class ReturnContentBand(val top: Double, val headings: List<PDFGlyph>)
@@ -93,13 +93,13 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
     val grid = PDF239Grid(page)
     val firstClass = classRuns[0]
     val firstClassCell = grid.box(firstClass.cx, firstClass.cy)
-    val (contentTop, lowerHeadings) = returnContentBand(page, firstClass, firstClassCell, periods, check)
     val gradeOwners = returnGrades(grades, classRuns, page)
     if (gradeOwners == null) {
         val farFromGrade = classRuns.any { row -> grades.none { abs(it.cy - row.cy) < step * 2.5 } }
         throw ambiguous(Stage.gradeLabel, if (farFromGrade) Branch.b398 else Branch.b436)
     }
-    val classRows = returnClassRows(page, grid, classRuns, periods)
+    val classRows = returnClassRows(page, grid, classRuns, periods, gradeOwners.first())
+    val (contentTop, lowerHeadings) = returnContentBand(page, firstClass, classRows.first(), periods, check)
     val seenClasses = mutableSetOf<String>()
     val result = mutableListOf<SpecialScheduleLesson>()
     var fullScopeProven = true
@@ -142,7 +142,9 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
  * The table row of every class. A class label can stand in one part of a divided cell: the blank parts belong
  * to the same class until a rule crosses all period columns. Without this, their lessons would disappear.
  */
-private fun returnClassRows(page: PDFPageLayout, grid: PDF239Grid, classes: List<Run>, periods: List<PDFGlyph>): List<PDFBox> {
+private fun returnClassRows(
+    page: PDFPageLayout, grid: PDF239Grid, classes: List<Run>, periods: List<PDFGlyph>, firstGrade: Run,
+): List<PDFBox> {
     val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
     val rules = page.lines.filter { it.horizontal }
 
@@ -155,6 +157,31 @@ private fun returnClassRows(page: PDFPageLayout, grid: PDF239Grid, classes: List
         return reached >= periods.last().cx
     }
 
+    val first = rows.first()
+    if (!endsRow(first.top)) {
+        fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
+        val edges = rules.filter {
+            classes.first().cx in (it.x1 - 0.8)..(it.x2 + 0.8) && periods.first().cy < it.y1 && it.y1 <= first.top
+        }.map { it.y1 }.distinct().sortedDescending()
+        val top = edges.firstOrNull(::endsRow) ?: ambiguous()
+        // The grade can start below the complete border when headings extend into some lesson columns.
+        val gradeEdges = rules.filter {
+            firstGrade.cx in (it.x1 - 0.8)..(it.x2 + 0.8) && it.y1 in (top - 0.5)..(first.top + 0.5)
+        }.map { it.y1 }
+        fun classEdge(y: Double) = edges.firstOrNull { abs(it - y) <= 0.5 } ?: ambiguous()
+        var start = gradeEdges.minOrNull()?.let(::classEdge) ?: top
+        val divider = gradeEdges.maxOrNull()?.let(::classEdge) ?: start
+        if (divider > start + 0.5) {
+            // A subdivision may cross the grade too. Only a band of headings can be discarded.
+            val right = grid.column(periods.last().cx, classes.first().cy).right
+            val upper = PDF239SpecialScheduleParser.runs(grid.glyphs(PDFBox(first.right, start, right, divider)))
+            if (upper.any { periodAnnotationPattern.matches(it.text) }) {
+                if (upper.any { !periodAnnotationPattern.matches(it.text) }) ambiguous()
+                start = divider
+            }
+        }
+        rows[0] = first.copy(top = start)
+    }
     for (index in 0 until rows.lastIndex) {
         val (upper, lower) = rows[index] to rows[index + 1]
         val edges = rules.filter {

@@ -7,10 +7,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import jp.n624.takupoke.android.shell.AppPreferences
 import jp.n624.takupoke.android.shell.ApplicationData
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.materials.OwnerQueue
+import jp.n624.takupoke.core.materials.SelectedFilesModel
 import kotlinx.coroutines.runBlocking
 
 /** An [ApplicationData] with its own empty directory. Nothing is shared with the app or other tests. */
@@ -19,7 +22,8 @@ class TestData(
     private val root: File = newRoot(),
 ) : AutoCloseable {
     val context: Context = IsolatedContext(root)
-    val data: ApplicationData = onMain { ApplicationData(context, network) }
+    private val preferences = runBlocking { AppPreferences.Loader { context.noBackupFilesDir }.load() }
+    val data: ApplicationData = onMain { ApplicationData(context, network, preferences) }
 
     /**
      * The state after the process ended and the app was started again. The files are copied, because
@@ -41,7 +45,7 @@ class TestData(
         if (delete) root.deleteRecursively()
     }
 
-    private class IsolatedContext(private val root: File) :
+    internal class IsolatedContext(private val root: File) :
         ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
         override fun getApplicationContext(): Context = this
         override fun getNoBackupFilesDir(): File = File(root, "no_backup").apply { mkdirs() }
@@ -56,6 +60,10 @@ class TestData(
         }
     }
 }
+
+/** Orders a test barrier with the model's reads without exposing its worker to the app. */
+internal val SelectedFilesModel<*, *, *>.ownerQueue: OwnerQueue
+    get() = SelectedFilesModel::class.java.getDeclaredField("queue").apply { isAccessible = true }.get(this) as OwnerQueue
 
 /** One screen with the theme and the data it needs, for `setContent`. */
 @Composable

@@ -67,6 +67,10 @@ data class PersonalEventsState(
 ) {
     val active: Boolean get() = enabled && access == PersonalEventsAccess.allowed && chosen.isNotEmpty()
 
+    /** A widget checks the system permission itself, even before this model has read the calendars. */
+    fun allowsWidgetSelection(selection: String?): Boolean =
+        enabled && showsInWidgets && chosen.isNotEmpty() && selection != null && selection == PersonalEventSettings.widgetSelection(chosen)
+
     fun items(day: LocalDate): List<PersonalEventDay.Item> = if (active) days[day].orEmpty() else emptyList()
 
     /** What the timetable shows of one week. A prepared week page is built again only when this changes. */
@@ -136,6 +140,7 @@ class PersonalEventsModel(
     /** The calendars behind `days`. */
     private var readCalendars: Set<String> = emptySet()
     private var loading: Job? = null
+    private var loadingWeeks: Set<LocalDate> = emptySet()
 
     /** Set until a refresh has read the calendars, also when paging replaces that refresh. */
     private var calendarsOutdated = true
@@ -255,7 +260,7 @@ class PersonalEventsModel(
         if (!accessKnown || !heldWeeks.containsAll(weeks)) return WidgetEvents.Pending
         widgetEventsRemoved = false
         val days = now.days.filter { (day, items) -> day.monday in weeks && items.isNotEmpty() }
-        return WidgetEvents.Events(WidgetPersonalEvents(days, now.exactStyle, now.widgetPriority))
+        return WidgetEvents.Events(WidgetPersonalEvents(days, now.exactStyle, now.widgetPriority, now.chosen))
     }
 
     /** Reads the widgets' weeks, also when no screen shows them, such as in the background. */
@@ -291,8 +296,13 @@ class PersonalEventsModel(
     private fun load(again: Boolean) {
         val first = if (state.value.showsInWidgets) widgetWeeks else emptySet()
         val needed = shown.values.fold(first) { all, weeks -> all + weeks }
-        if (!again && loadedWeeks.containsAll(needed)) return
+        if (!again && loadedWeeks.containsAll(needed)) {
+            // A pending page replaces the whole map, including weeks we just returned to.
+            if (!loadingWeeks.containsAll(needed)) loading?.cancel()
+            return
+        }
         loading?.cancel()
+        loadingWeeks = needed
         if (!state.value.enabled) {
             observe(false)
             _state.update { it.copy(calendars = emptyList()) }

@@ -1,11 +1,17 @@
 package jp.n624.takupoke.android.shell
 
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import jp.n624.takupoke.android.testing.TestData
+import jp.n624.takupoke.android.testing.TestFile
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.SchoolDataRetention
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -64,5 +70,61 @@ class LegacyDataTest {
         assertTrue(store.keys("").isEmpty())
         assertTrue(legacy.documentAddresses().isEmpty())
         assertEquals(listOf("events:2026"), keys(file))
+    }
+
+    @Test fun retryAfterDeletingTheRowsStillDeletesExpiredCopies() = withOldData(SchoolDataPeriod(2032, 1)) { context, file ->
+        val copy = File(context.noBackupFilesDir, "school/materials/example.pdf")
+        copy.parentFile!!.mkdirs()
+        copy.writeText("synthetic")
+        assertFalse(LegacyData(context).discardUnless(SchoolDataPeriod(2032, 1)))
+        assertTrue(copy.exists())
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+            database.delete("material", null, null)
+            database.delete("value_store", "key NOT LIKE 'events%'", null)
+        }
+        assertFalse(LegacyData(context).discardUnless(SchoolDataPeriod(2032, 2)))
+        assertFalse(copy.parentFile!!.exists())
+        assertEquals(listOf("events:2026"), keys(file))
+    }
+
+    @Test fun damagedRowsNeedReselectionAndKeepTheOtherGrants() = withOldData(SchoolDataPeriod(2032, 1)) { context, file ->
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+            val broken = mapOf("CHANGES" to "{", "EXAM" to """{"uri":{}}""", "RETURN" to """{"uri":"file:///invalid"}""")
+            broken.forEach { (kind, record) -> database.execSQL("INSERT INTO material VALUES(?, ?)", arrayOf(kind, record)) }
+        }
+        val store = MemoryDocumentStore()
+        repeat(2) {
+            val legacy = LegacyData(context)
+            assertFalse(legacy.discardUnless(SchoolDataPeriod(2032, 1)))
+            assertEquals(setOf("content://example/document/1"), legacy.documentAddresses())
+            legacy.importAccountData(store)
+            assertNotNull(store.read("times/saved"))
+            assertEquals(setOf("content://example/document/1"), legacy.documentAddresses())
+            assertFalse(legacy.needsReselection(Source.timetable))
+            assertTrue(legacy.needsReselection(Source.changes))
+            assertTrue(legacy.needsReselection(Source.exam))
+            assertTrue(legacy.needsReselection(Source.examReturn))
+        }
+    }
+
+    @Test fun backgroundCleanupReleasesExpiredGrantsEvenWhenChecksArePaused() {
+        val first = TestData()
+        val current = SchoolDataPeriod.current()
+        SchoolDataRetention(first.context.noBackupFilesDir).replace(SchoolDataPeriod(current.schoolYear - 1, 1))
+        val document = TestFile("expired.pdf", "%PDF-1.4".encodeToByteArray())
+        val resolver = first.context.contentResolver
+        resolver.takePersistableUriPermission(document.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        assertTrue(resolver.persistedUriPermissions.any { it.uri == document.uri && it.isReadPermission })
+        runBlocking(Dispatchers.Main) {
+            first.data.materials.pauseAutomaticChecks()
+            first.data.specialSchedules.pauseAutomaticChecks()
+        }
+        first.relaunched().use { test ->
+            runBlocking(Dispatchers.Main) { test.data.refreshInBackground() }
+            assertEquals(current, SchoolDataRetention(test.context.noBackupFilesDir).installedPeriod())
+            assertFalse(resolver.persistedUriPermissions.any { it.uri == document.uri && it.isReadPermission })
+            assertTrue(test.data.materials.state.value.operation.automaticChecksSuspended)
+            assertTrue(test.data.specialSchedules.state.value.operation.automaticChecksSuspended)
+        }
     }
 }
