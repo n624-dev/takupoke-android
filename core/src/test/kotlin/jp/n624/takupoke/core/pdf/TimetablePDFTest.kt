@@ -275,7 +275,7 @@ class TimetablePDFTest {
 
     @Test
     fun jointLessonInAThirdOfARowWithOneOtherLessonStaysInBothClasses() {
-        for (bottom in listOf(179.9, 180.0)) {
+        for (bottom in listOf(177.8, 178.0, 178.2, 179.9, 180.0)) {
             val page = boundaryTable()
             val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
                 PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(180.0, bottom, 220.0, bottom), PDFRule(220.0, 160.0, 1100.0, 160.0),
@@ -361,6 +361,50 @@ class TimetablePDFTest {
             val (extra, rest) = result.lessons.partition { it.weekday == 1 && it.period in 7..8 }
             assertEquals(expected, extra)
             assertEquals(boundaryLessons(), rest)
+        }
+    }
+
+    @Test
+    fun aDetachedBoxLevelWithTheClassLabelStaysOutsideTheLastClass() {
+        val page = boundaryTable()
+        val borders = page.lines.filter { it.vertical && it.x1 in listOf(180.0, 220.0) && it.y1 >= 100.0 }
+        for (top in listOf(261.8, 262.0, 264.0, 266.0)) {
+            val lines = page.lines - borders.toSet() + borders.map { it.copy(y2 = 260.0) } + listOf(
+                PDFRule(180.0, 260.0, 220.0, 260.0), PDFRule(180.0, top, 220.0, top),
+                v(180.0, top, 280.0), v(220.0, top, 280.0),
+            )
+            val glyphs = page.glyphs + text("P", 184.0, 240.0) + text("NOTE", 184.0, 273.0)
+            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("AI_3", "P"))
+        }
+    }
+
+    @Test
+    fun aMergedBlankPartKeepsTheLessonsBelowIt() {
+        val page = boundaryTable()
+        val borders = page.lines.filter { it.vertical && it.x1 in listOf(180.0, 220.0) && it.y1 >= 100.0 }
+        val glyphs = page.glyphs.filterNot { it.text in setOf("C", "Y") } + text("Q", 184.0, 272.0)
+        for (offset in listOf(0.0, 0.75)) {
+            val lines = page.lines - borders.toSet() + borders.flatMap { listOf(it.copy(y2 = 252.0), it.copy(y1 = 264.0)) } + listOf(
+                PDFRule(140.0, 252.0, 260.0, 252.0), PDFRule(180.0, 264.0, 220.0, 264.0),
+                PDFRule(140.0, 264.0 + offset, 180.0, 264.0 + offset), PDFRule(220.0, 264.0 + offset, 260.0, 264.0 + offset),
+            )
+            val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons
+            assertEquals(mondayPair("AI_3", "Q"), lessons.filter { it.weekday == 1 && it.className == "AI_3" })
+        }
+    }
+
+    @Test
+    fun aClippedRuleBelowTheHeadingsKeepsAJointLessonInTheFirstClass() {
+        val page = boundaryTable()
+        for ((left, right) in listOf(100.0 to 900.0, 102.0 to 900.0, 100.0 to 898.0)) {
+            val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(100.0, 160.0) } + listOf(
+                PDFRule(left, 100.0, 419.0, 100.0), PDFRule(421.0, 100.0, right, 100.0),
+                PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(180.0, 140.0, 220.0, 140.0), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            )
+            val glyphs = page.glyphs + text("1ｺﾏ", 104.0, 90.0) + text("1コマ目", 264.0, 90.0) +
+                text("P", 184.0, 120.0) + text("J", 184.0, 180.0)
+            val first = (mondayPair("1_ZZ", "P") + mondayPair("1_ZZ", "J")).sortedBy { it.period }
+            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), first + mondayPair("2_YY", "J"))
         }
     }
 

@@ -158,9 +158,10 @@ object PDF239SchoolParser {
 
         /**
          * Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson.
-         * The limit stays below a third, which a joint lesson can fill in a row with one other lesson.
+         * The limit stays below a third, which a joint lesson can fill in a row with one other lesson,
+         * and allows for lines that are drawn slightly apart.
          */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 10 < height * 3 && claims.any {
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && (overlap + 0.3) * 10 < height * 3 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }
@@ -169,13 +170,14 @@ object PDF239SchoolParser {
     private fun firstLessonRow(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): PDFBox {
         val rules = grid.page.lines.filter { it.horizontal && row.top + 0.3 < it.y1 && it.y1 < labelTop }
         val bottom = rules.filter {
-            it.x1 <= row.right + 0.8 && it.x2 > row.right
+            it.x1 <= row.right + 3 && it.x2 > row.right
         }.minOfOrNull { it.y1 } ?: return row
         var reached = row.right
         for (rule in rules.filter { abs(it.y1 - bottom) <= 0.5 }.sortedBy { it.x1 }) {
-            if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
+            // Clipped strokes can leave small gaps in the rule.
+            if (rule.x1 <= reached + 3) reached = maxOf(reached, rule.x2)
         }
-        if (reached < right - 0.8) return row
+        if (reached < right - 3) return row
         // Some exports start the lesson columns below an empty band shared with the class label.
         if (grid.page.glyphs.none { it.cx in row.right..right && it.cy in row.top..bottom }) {
             val divided = grid.page.lines.any {
@@ -200,6 +202,8 @@ object PDF239SchoolParser {
             val beyond = first >= common
             if (first == row.bottom || beyond && first > row.bottom - 2) return@mapIndexed row.copy(bottom = first)
             val x = header[column].cx
+            detachedBelow(grid, x, rules(x).filter { it <= maxOf(common, row.bottom) + 0.8 }.sorted().toList())
+                ?.let { return@mapIndexed row.copy(bottom = it) }
             // Keep blank subdivisions down to the shared rule, even with separately drawn cell borders.
             val shared = rules(x).any { abs(it - common) <= 0.8 }
             // The class label ends there too, so a merged subdivision still belongs to the row.
@@ -235,6 +239,28 @@ object PDF239SchoolParser {
             row.copy(bottom = straddling?.let { minOf(it.bottom, row.bottom) } ?: first)
         }
     }
+
+    /**
+     * The rule above a blank strip that separates another box from the lessons. Both side borders stop there,
+     * and nothing beside the box starts at the same height, as the cells below a merged blank part would.
+     */
+    private fun detachedBelow(grid: PDF239Grid, x: Double, cuts: List<Double>): Double? =
+        cuts.zipWithNext().firstOrNull { (top, bottom) ->
+            // The grid lets each border reach 0.8 points further than it is drawn.
+            if (bottom - top <= 1.6) return@firstOrNull false
+            try {
+                val strip = grid.box(x, (top + bottom) / 2)
+                val lower = grid.box(x, bottom + 1)
+                val besides = listOf(lower.left - 1, lower.right + 1)
+                strip.left < lower.left - 0.5 && lower.right + 0.5 < strip.right &&
+                    grid.glyphs(strip.copy(left = lower.left, right = lower.right)).isEmpty() &&
+                    grid.page.lines.none { rule ->
+                        rule.horizontal && abs(rule.y1 - bottom) <= 0.8 && besides.any { rule.x1 <= it && it <= rule.x2 }
+                    }
+            } catch (_: PDFParseError) {
+                false
+            }
+        }?.first
 
     private fun className(grid: PDF239Grid, classBox: PDFBox, glyphs: List<PDFGlyph>, y: Double): String {
         val label = key(glyphs.text())
