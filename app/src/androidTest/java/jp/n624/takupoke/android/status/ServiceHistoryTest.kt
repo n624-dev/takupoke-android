@@ -1,10 +1,11 @@
 package jp.n624.takupoke.android.status
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
-import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.android.testing.ScreenSize
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.status.ServiceStatusSnapshot.Day
@@ -44,9 +46,11 @@ class ServiceHistoryTest {
         val scale = mutableStateOf(1f)
         L10n.language = AppLanguage.JAPANESE
         compose.setContent {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(390.dp, 844.dp))) {
+            ScreenSize(DpSize(390.dp, 844.dp)) {
                 DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale.value)) {
-                    TakupokeTheme { ServiceHistoryGrid(listOf(first, second), selection) }
+                    TakupokeTheme {
+                        Box(Modifier.closesOnTouch(selection)) { ServiceHistoryGrid(listOf(first, second), selection) }
+                    }
                 }
             }
         }

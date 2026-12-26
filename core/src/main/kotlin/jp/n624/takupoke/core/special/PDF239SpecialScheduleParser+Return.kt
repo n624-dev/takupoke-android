@@ -197,7 +197,7 @@ internal fun returnClassRows(
     // Checked at the periods, because exports interrupt a row border at the thick lines between the days.
     fun endsRow(y: Double): Boolean {
         val border = rules.filter { abs(it.y1 - y) <= 0.5 }
-        return periods.all { period -> border.any { it.x1 - 1 <= period.cx && period.cx <= it.x2 + 1 } }
+        return periods.all { period -> border.any { it.x1 - 2 <= period.cx && period.cx <= it.x2 + 2 } }
     }
 
     fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
@@ -211,7 +211,7 @@ internal fun returnClassRows(
     fun content(row: PDFBox, top: Double, bottom: Double): List<PDFGlyph> {
         if (bottom <= top) return emptyList()
         val right = grid.column(periods.last().cx, (row.top + row.bottom) / 2).right
-        return page.glyphs.filter { row.right < it.cx && it.cx < right && top < it.cy && it.cy < bottom && it.text.isNotBlank() }
+        return grid.glyphs(top, bottom).filter { row.right < it.cx && it.cx < right && it.text.isNotBlank() }
     }
 
     /** Whether a lesson between two rows is read for neither class, or for only one where its owner is uncertain. */
@@ -306,9 +306,7 @@ internal fun returnClassRows(
     val bottom = labelColumnBottom(page, tail)
     val edge = gradeRules(rows.lastIndex).filter { it > classes.last().cy }.minOrNull()
     // A ruled box with its own text in the label column is a note below the table.
-    val note = page.glyphs.filter {
-        tail.left < it.cx && it.cx < tail.right && tail.bottom < it.cy && it.cy < bottom && it.text.isNotBlank()
-    }.minByOrNull { it.cy }
+    val note = grid.glyphs(tail.bottom, bottom).firstOrNull { tail.left < it.cx && it.cx < tail.right && it.text.isNotBlank() }
     val end = if (note == null) maxOf(bottom, edge ?: bottom) else maxOf(tail.bottom, grid.box(note.cx, note.cy).top)
     if (content(tail, tail.bottom, end).isNotEmpty()) {
         if (edge == null || abs(edge - bottom) > 0.8 || !completeBorder(rows.lastIndex, edge) || !endsRow(tail.top)) ambiguous()

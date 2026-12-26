@@ -28,9 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -111,14 +108,7 @@ fun ServiceStatusView(service: MonitoredService, model: ServiceStatusModel) {
     ScreenScaffold(
         title = service.title,
         // Touching anything closes the details. A tap on a day then decides what opens.
-        modifier = Modifier.pointerInput(selection) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.changes.any { it.changedToDownIgnoreConsumed() }) selection.touchDown()
-                }
-            }
-        },
+        modifier = Modifier.closesOnTouch(selection),
         actions = {
             IconButton(onClick = { scope.launch { model.refresh() } }, enabled = !state.checking) {
                 Icon(Icons.Default.Refresh, tr("稼働状況を更新"))
