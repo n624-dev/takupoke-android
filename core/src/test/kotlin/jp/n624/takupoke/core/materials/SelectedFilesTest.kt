@@ -318,8 +318,10 @@ class SelectedFilesTest {
                 record = record.copy(analysis = record.analysis.copy(consecutiveTimes = null)),
             )
             file.writeText(storageJson.encodeToString(StoredSpecialSchedule.serializer(), old))
+            val next = open()
             reads.set(0)
-            val state = open().specials.state.value
+            next.checkAll()
+            val state = next.specials.state.value
             assertEquals(expected, reads.get(), "$code")
             val times = state.records.getValue(kind).analysis.consecutiveTimes
             assertEquals(if (expected == 1) emptyMap() else null, times, "$code")
