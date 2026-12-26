@@ -12,10 +12,10 @@ import kotlin.math.abs
 internal fun recoveryBox(box: PDFBox) = RecoveryBox(box.left, box.top, box.right - box.left, box.bottom - box.top)
 
 /** One page while it is read: the characters already used and its headings. */
-internal class RecoverySheet(val page: PDFPageLayout, val number: Int, check: () -> Unit) {
+internal class RecoverySheet(val page: PDFPageLayout, val number: Int, kind: RecoveryDocumentKind, check: () -> Unit) {
     class Axis(val value: String, val ids: List<String>, val region: RecoveryHeaderRegion, val position: Double, val row: PDFBox? = null)
 
-    val grid = RecoveryGrid(page, check)
+    val grid = RecoveryGrid(page, check, number.takeIf { kind == RecoveryDocumentKind.exam })
     val used = mutableSetOf<Int>()
     val index = page.glyphs.indices.groupBy { identity(page.glyphs[it]) }
     var periods = emptyList<PDFGlyph>()
@@ -135,7 +135,7 @@ internal class RecoveryDocumentBuilder private constructor(
             work.stopIfNeeded()
             page.requireVisibleBounds(check)
             if (kind == RecoveryDocumentKind.exam) requireDeclaredPages(page, pages.size)
-            val sheet = RecoverySheet(page, index + 1, check)
+            val sheet = RecoverySheet(page, index + 1, kind, check)
             val ruled = if (genericRuled) readRuledHeaders(sheet) else null
             readTitle(sheet, ruled)
             when {

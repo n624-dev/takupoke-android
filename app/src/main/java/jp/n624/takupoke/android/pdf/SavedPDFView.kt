@@ -65,6 +65,7 @@ import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.shell.ScreenScaffold
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.pdf.PDFDisplayText
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
@@ -305,7 +306,7 @@ private class SavedPDFPages(private val file: File) {
                     reader.sortByPosition = true
                     val text = reader.getText(document)
                     require(text.length <= 100_000)
-                    text.lineSequence().filter { it.isNotBlank() }.flatMap { it.chunked(128) }.toList()
+                    PDFDisplayText.pageLines(text)
                 }
             }.getOrElse {
                 context.ensureActive()

@@ -2,6 +2,8 @@
 
 package jp.n624.takupoke.core.pdf
 
+import java.text.BreakIterator
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -12,6 +14,30 @@ object PDFDisplayText {
 
     /** Removes document line breaks for display, keeping the stored text intact. */
     fun continuous(value: String): String = newlines.replace(value, "")
+
+    /** Keep each text node short without separating the parts of a printed character. */
+    fun pageLines(value: String): List<String> = buildList {
+        val maximumLength = 128
+        val characters = BreakIterator.getCharacterInstance(Locale.ROOT)
+        for (line in value.lineSequence()) {
+            if (line.isBlank()) continue
+            if (line.length > maximumLength) characters.setText(line)
+            var start = 0
+            while (line.length - start > maximumLength) {
+                val limit = start + maximumLength
+                val boundary = characters.preceding(limit + 1)
+                // Fall back to a code point boundary if a single combining sequence exceeds the limit.
+                val end = when {
+                    boundary > start -> boundary
+                    line[limit].isLowSurrogate() -> limit - 1
+                    else -> limit
+                }
+                add(line.substring(start, end))
+                start = end
+            }
+            add(line.substring(start))
+        }
+    }
 }
 
 /** Whitespace and newlines as Foundation defines them. */

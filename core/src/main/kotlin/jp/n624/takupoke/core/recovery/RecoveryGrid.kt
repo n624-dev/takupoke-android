@@ -6,10 +6,12 @@ import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.ExamDividers
 import kotlin.math.abs
 
 /** The ruled table of one page: PDFGrid of iOS, which only the recovery uses there too. Normal parsing never reads through it. */
-internal class RecoveryGrid(private val page: PDFPageLayout, private val check: () -> Unit) {
+internal class RecoveryGrid(private val page: PDFPageLayout, private val check: () -> Unit, examPage: Int? = null) {
+    private val dividers = examPage?.let { ExamDividers(page, it) }
     private var visits = 0
     private val byHeight: List<Int> by lazy {
         visit(page.glyphs.size)
@@ -106,6 +108,13 @@ internal class RecoveryGrid(private val page: PDFPageLayout, private val check: 
         }
     }
 
+    fun lessonBox(x: Double, y: Double): PDFBox {
+        val cell = box(x, y)
+        if (dividers == null) return cell
+        visit(page.lines.size)
+        return dividers.cell(x, cell)
+    }
+
     /** Every lesson cell inside the identified class rows and period columns; notes elsewhere cannot set the field positions. */
     fun lessonBoxes(rows: List<PDFBox>, columns: List<Double>): List<PDFBox> {
         val boxes = LinkedHashSet<PDFBox>()
@@ -117,7 +126,7 @@ internal class RecoveryGrid(private val page: PDFPageLayout, private val check: 
                 }.map { it.y1 }.distinct().sorted()
                 for ((top, bottom) in (listOf(row.top) + cuts + row.bottom).zipWithNext()) {
                     if (bottom - top < 2) continue
-                    val cell = box(x, (top + bottom) / 2)
+                    val cell = lessonBox(x, (top + bottom) / 2)
                     if (cell.top < row.top - 0.8 || cell.bottom > row.bottom + 0.8) throw ambiguous(Stage.gridCell)
                     boxes += cell
                     if (boxes.size > 10_000) throw overLimit()

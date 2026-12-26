@@ -159,13 +159,28 @@ private fun returnClassRows(
 
     val first = rows.first()
     if (!endsRow(first.top)) {
-        // A heading can extend into a few lesson columns. Do not cross the top of the grade into it.
-        fun crossesGrade(y: Double) = rules.any { abs(it.y1 - y) <= 0.5 && firstGrade.cx in (it.x1 - 0.8)..(it.x2 + 0.8) }
-        val top = rules.filter {
-            classes.first().cx in (it.x1 - 0.8)..(it.x2 + 0.8) && periods.first().cy < it.y1 && it.y1 < first.top - 0.5
-        }.map { it.y1 }.distinct().sortedDescending().firstOrNull(::endsRow)
-            ?: throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
-        if (!crossesGrade(first.top) || crossesGrade(top)) rows[0] = first.copy(top = top)
+        fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
+        val edges = rules.filter {
+            classes.first().cx in (it.x1 - 0.8)..(it.x2 + 0.8) && periods.first().cy < it.y1 && it.y1 <= first.top
+        }.map { it.y1 }.distinct().sortedDescending()
+        val top = edges.firstOrNull(::endsRow) ?: ambiguous()
+        // The grade can start below the complete border when headings extend into some lesson columns.
+        val gradeEdges = rules.filter {
+            firstGrade.cx in (it.x1 - 0.8)..(it.x2 + 0.8) && it.y1 in (top - 0.5)..(first.top + 0.5)
+        }.map { it.y1 }
+        fun classEdge(y: Double) = edges.firstOrNull { abs(it - y) <= 0.5 } ?: ambiguous()
+        var start = gradeEdges.minOrNull()?.let(::classEdge) ?: top
+        val divider = gradeEdges.maxOrNull()?.let(::classEdge) ?: start
+        if (divider > start + 0.5) {
+            // A subdivision may cross the grade too. Only a band of headings can be discarded.
+            val right = grid.column(periods.last().cx, classes.first().cy).right
+            val upper = PDF239SpecialScheduleParser.runs(grid.glyphs(PDFBox(first.right, start, right, divider)))
+            if (upper.any { periodAnnotationPattern.matches(it.text) }) {
+                if (upper.any { !periodAnnotationPattern.matches(it.text) }) ambiguous()
+                start = divider
+            }
+        }
+        rows[0] = first.copy(top = start)
     }
     for (index in 0 until rows.lastIndex) {
         val (upper, lower) = rows[index] to rows[index + 1]

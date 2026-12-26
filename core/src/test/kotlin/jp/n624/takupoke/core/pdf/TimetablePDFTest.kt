@@ -128,6 +128,20 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun aBlankBandAboveTheLessonColumnsKeepsAllLessonsAndCoverage() {
+        val page = timetable()
+        val merged = page.copy(lines = page.lines.map {
+            if (it.horizontal && it.y1 == 100.0) PDFRule(100.0, 100.0, 900.0, 100.0) else it
+        })
+        val original = parse(page)
+        val result = parse(merged)
+        assertEquals(original.lessons, result.lessons)
+        assertEquals(assertNotNull(original.strictTimetableSlots), result.strictTimetableSlots)
+        val populated = merged.copy(glyphs = merged.glyphs + text("架空上段", 264.0, 90.0))
+        assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { parse(populated) }.stage)
+    }
+
+    @Test
     fun onlySupplementaryPeriodHeadingsAreSkippedInTheFirstClass() {
         val page = timetable().replacing(100.0, 160.0, text("架空上段", 104.0, 112.0) + text("架空下段", 104.0, 142.0))
         val merged = page.copy(
@@ -266,6 +280,22 @@ class TimetablePDFTest {
             assertEquals(moved, PDFClassAssignment.assign(moved))
             assertEquals(source.takeIf { it != moved.className }, moved.sourceClassName)
         }
+    }
+
+    @Test
+    fun pageTextKeepsSupplementaryCharactersAndVoicingMarksTogether() {
+        val prefix = "あ".repeat(127)
+        for (character in listOf("𠮷", "か\u3099")) {
+            val line = prefix + character + "い"
+            val parts = PDFDisplayText.pageLines("\n$line\r\n ")
+            assertEquals(listOf(prefix, character + "い"), parts)
+            assertEquals(line, parts.joinToString(""))
+            for (part in parts) part.encodeToByteArray(throwOnInvalidSequence = true)
+        }
+        val long = "か" + "\u3099".repeat(300)
+        val parts = PDFDisplayText.pageLines(long)
+        assertTrue(parts.all { it.length in 1..128 })
+        assertEquals(long, parts.joinToString(""))
     }
 
     @Test

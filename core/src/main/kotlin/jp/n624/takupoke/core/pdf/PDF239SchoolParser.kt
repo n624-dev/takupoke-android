@@ -124,7 +124,7 @@ object PDF239SchoolParser {
         return output to provenSlots.takeIf { fullScopeProven }
     }
 
-    /** Only a band of period headings across multiple days can shorten the first class row. */
+    /** A supplementary band can be blank or contain period headings across multiple days. */
     private fun firstLessonRow(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): PDFBox {
         val rules = grid.page.lines.filter { it.horizontal && row.top + 0.3 < it.y1 && it.y1 < labelTop }
         val bottom = rules.filter {
@@ -135,6 +135,13 @@ object PDF239SchoolParser {
             if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
         }
         if (reached < right - 0.8) return row
+        // Some exports start the lesson columns below an empty band shared with the class label.
+        if (grid.page.glyphs.none { it.cx in row.right..right && it.cy in row.top..bottom }) {
+            val divided = grid.page.lines.any {
+                it.vertical && row.right + 0.8 < it.x1 && it.x1 < right - 0.8 && it.y1 < bottom - 0.8 && it.y2 > row.top + 0.8
+            }
+            return if (divided) row else row.copy(top = bottom)
+        }
         val labels = PDF239SpecialScheduleParser.runs(grid.glyphs(PDFBox(row.right, row.top, right, bottom)))
         if (labels.any { !periodAnnotationPattern.matches(it.text) }) return row
         val days = labels.map { label -> header.indices.minBy { abs(header[it].cx - label.cx) } / 8 }
