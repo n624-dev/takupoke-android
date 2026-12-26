@@ -284,7 +284,7 @@ class TimetablePDFTest {
         val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("P", 184.0, 190.0) + text("K", 184.0, 240.0)
         val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons.filter { it.weekday == 1 && it.period in 5..6 }
         for (period in 5..6) {
-            val classes = lessons.filter { it.period == period }.groupBy({ it.subject }, { it.className }).mapValues { it.value.toSet() }
+            val classes = lessons.filter { it.period == period }.groupBy({ it.sourceText }, { it.className }).mapValues { it.value.toSet() }
             assertEquals(mapOf("J" to setOf("1_ZZ", "2_YY"), "P" to setOf("2_YY"), "K" to setOf("2_YY", "AI_3")), classes)
         }
     }

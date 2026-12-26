@@ -380,6 +380,8 @@ class AppFlowTest {
 
     private fun interruptBackgroundRead(test: TestData) {
         val data = test.data
+        // Text set by a test skips the keyboard. Until it is drawn, a connecting keyboard can send the old text back.
+        compose.waitForIdle()
         val check = onMain {
             data.enterBackground()
             // Main cannot resume the dispatched period read before this foreground activation cancels it.
