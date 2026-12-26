@@ -493,8 +493,9 @@ class AppFlowTest {
             changes.performClick()
             compose.waitUntil(10_000) {
                 val root = automation.rootInActiveWindow ?: return@waitUntil false
-                val id = "${root.packageName}:id/permission_deny_button"
-                deny = root.findAccessibilityNodeInfosByViewId(id).singleOrNull()
+                // The resources keep this package also where the controller itself has another name.
+                deny = listOf(root.packageName, "com.android.permissioncontroller").distinct()
+                    .flatMap { root.findAccessibilityNodeInfosByViewId("$it:id/permission_deny_button") }.firstOrNull()
                 deny != null
             }
             val button = checkNotNull(deny)

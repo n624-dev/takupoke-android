@@ -45,7 +45,7 @@ class ResponsiveScreensTest {
         SampleData.fill(test)
         val size = mutableStateOf(DpSize(430.dp, 844.dp))
         compose.setContent {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+            ScreenSize(size.value) {
                 Box(Modifier.fillMaxSize().padding(start = 16.dp, end = 24.dp).testTag("available")) {
                     AppContent(test.data) { ContentView(navigation) }
                 }

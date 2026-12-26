@@ -192,6 +192,13 @@ class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
         return columns.copy(top = top, bottom = bottom)
     }
 
+    /** The glyphs whose centre lies strictly between two heights. */
+    internal fun glyphs(top: Double, bottom: Double): List<PDFGlyph> {
+        val start = byHeight.lowerBound(Math.nextUp(top), PDFGlyph::cy)
+        val end = byHeight.lowerBound(bottom, PDFGlyph::cy)
+        return if (start < end) byHeight.subList(start, end) else emptyList()
+    }
+
     fun glyphs(box: PDFBox): List<PDFGlyph> {
         val start = byHeight.lowerBound(box.top + 0.3, PDFGlyph::cy)
         val end = byHeight.lowerBound(box.bottom - 0.3, PDFGlyph::cy)

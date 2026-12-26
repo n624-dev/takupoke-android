@@ -43,7 +43,10 @@ internal val targetOrder: Comparator<ChangeTarget> = Comparator { left, right ->
     when {
         order != 0 -> order
         first.key != second.key -> first.key.compareTo(second.key)
-        else -> compareLists(first.expectedFingerprints, second.expectedFingerprints)
+        first.expectedFingerprints != second.expectedFingerprints ->
+            compareLists(first.expectedFingerprints, second.expectedFingerprints)
+        // Two withdrawals of one slot differ only in their delivery.
+        else -> first.deliveryID.orEmpty().compareTo(second.deliveryID.orEmpty())
     }
 }
 

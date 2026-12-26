@@ -194,13 +194,14 @@ internal fun returnClassRows(
     val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
     val rules = page.lines.filter { it.horizontal }
 
+    // Exports interrupt a row border at the thick lines between the days, so each day is followed on its own.
     fun endsRow(y: Double): Boolean {
-        var reached = periods.first().cx
-        for (rule in rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }) {
-            // Exports interrupt a row border at the thick lines between the days.
-            if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+        val border = rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }
+        return periods.chunked(8).all { day ->
+            var reached = day.first().cx
+            for (rule in border) if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+            reached >= day.last().cx
         }
-        return reached >= periods.last().cx
     }
 
     fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
@@ -214,7 +215,17 @@ internal fun returnClassRows(
     fun content(row: PDFBox, top: Double, bottom: Double): List<PDFGlyph> {
         if (bottom <= top) return emptyList()
         val right = grid.column(periods.last().cx, (row.top + row.bottom) / 2).right
-        return page.glyphs.filter { row.right < it.cx && it.cx < right && top < it.cy && it.cy < bottom && it.text.isNotBlank() }
+        return grid.glyphs(top, bottom).filter { row.right < it.cx && it.cx < right && it.text.isNotBlank() }
+    }
+
+    /** Whether a lesson between two rows is read for neither class, or for only one where its owner is uncertain. */
+    fun losesLesson(row: PDFBox, top: Double, bottom: Double): Boolean {
+        fun reach(cell: PDFBox) = (cell.top <= top - 2) to (cell.bottom >= bottom + 2)
+        val cells = periods.map { grid.box(it.cx, (top + bottom) / 2) }
+        val single = cells.filter { cell -> reach(cell).let { it.first != it.second } }
+        val mixed = single.any { reach(it).first } && single.any { reach(it).second }
+        if (mixed && single.any { cell -> grid.glyphs(cell).any { it.text.isNotBlank() } }) return true
+        return content(row, top, bottom).any { reach(grid.box(it.cx, it.cy)) == (false to false) }
     }
 
     val first = rows.first()
@@ -264,7 +275,11 @@ internal fun returnClassRows(
             classes[index].cx in (it.x1 - 0.8)..(it.x2 + 0.8) &&
                 upper.bottom - 0.5 <= it.y1 && it.y1 <= lower.top + 0.5
         }.map { it.y1 }.distinct().sorted().filter(::endsRow)
-        if (borders.isEmpty()) ambiguous()
+        if (borders.isEmpty()) {
+            // Without a complete border the rows stay as printed, if every lesson between them still has its owner.
+            if (losesLesson(upper, upper.bottom, lower.top)) ambiguous()
+            continue
+        }
         if (!occupied) {
             rows[index] = upper.copy(bottom = borders.first())
             rows[index + 1] = lower.copy(top = borders.last())
@@ -294,7 +309,10 @@ internal fun returnClassRows(
     val tail = rows.last()
     val bottom = labelColumnBottom(page, tail)
     val edge = gradeRules(rows.lastIndex).filter { it > classes.last().cy }.minOrNull()
-    if (content(tail, tail.bottom, maxOf(bottom, edge ?: bottom)).isNotEmpty()) {
+    // A ruled box with its own text in the label column is a note below the table.
+    val note = grid.glyphs(tail.bottom, bottom).firstOrNull { tail.left < it.cx && it.cx < tail.right && it.text.isNotBlank() }
+    val end = if (note == null) maxOf(bottom, edge ?: bottom) else maxOf(tail.bottom, grid.box(note.cx, note.cy).top)
+    if (content(tail, tail.bottom, end).isNotEmpty()) {
         if (edge == null || abs(edge - bottom) > 0.8 || !completeBorder(rows.lastIndex, edge) || !endsRow(tail.top)) ambiguous()
         rows[rows.lastIndex] = tail.copy(bottom = edge)
     }

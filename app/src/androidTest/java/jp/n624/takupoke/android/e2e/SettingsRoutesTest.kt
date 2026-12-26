@@ -1,13 +1,13 @@
 package jp.n624.takupoke.android.e2e
 
 import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
-import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.unit.DpSize
@@ -30,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import java.util.Locale
+import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
 import jp.n624.takupoke.android.settings.LegalDocument
 import jp.n624.takupoke.android.settings.OpenSourceLicense
 import jp.n624.takupoke.android.shell.AppNavigation
@@ -38,6 +39,7 @@ import jp.n624.takupoke.android.shell.applyAppLanguage
 import jp.n624.takupoke.android.testing.AppContent
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.SampleData.addStatus
+import jp.n624.takupoke.android.testing.ScreenSize
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.fill
@@ -74,7 +76,11 @@ class SettingsRoutesTest {
         applyAppLanguage(targetContext.createConfigurationContext(configuration))
         SampleData.fill(test, documents)
         val navigation = AppNavigation()
-        compose.setContent { AppContent(test.data) { ContentView(navigation) } }
+        compose.setContent {
+            AppContent(test.data) {
+                CompositionLocalProvider(LocalMaterialDocumentPicker provides {}) { ContentView(navigation) }
+            }
+        }
         val labels = if (locale.language == "en") listOf("Home", "Links", "Timetable", "Settings")
         else listOf("ホーム", "一覧", "時間割", "設定")
         listOf("home", "links", "timetable", "settings").zip(labels).forEach { (tab, label) ->
@@ -112,7 +118,7 @@ class SettingsRoutesTest {
         val navigation = AppNavigation()
         val size = mutableStateOf(DpSize(390.dp, 844.dp))
         compose.setContent {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+            ScreenSize(size.value) {
                 DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(dark)) {
                     DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale)) {
                         AppContent(test.data) { ContentView(navigation) }
@@ -355,7 +361,7 @@ class SettingsRoutesTest {
         compose.onNode(hasText(tr("初期設定"))).assertHasClickAction()
         select("リンク・名称・授業時刻")
         for (name in listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")) {
-            compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable()).assertExists()
+            compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable() and !hasTestTag("tab-links")).assertExists()
         }
         for (name in listOf("最終取得", "件数", "名称対応表")) compose.onNode(hasText(tr(name))).assertDoesNotExist()
         back()
