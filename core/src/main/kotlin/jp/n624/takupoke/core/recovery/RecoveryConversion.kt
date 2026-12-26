@@ -192,11 +192,9 @@ object RecoveryConversion {
         if (!sameFile || !RecoveryValidator.verified(adopted, hash, check)) return null
         // Earlier readers could bind a clock to only the suffix of a printed period list.
         if (analysis.version < 39) {
-            for (lesson in analysis.lessons) {
-                if (lesson.spanStart >= lesson.spanEnd) continue
-                val key = "${lesson.date}:${lesson.spanStart}-${lesson.spanEnd}"
-                if (adopted.document.clockBindings[key]?.derivedSpan == false) return null
-            }
+            val explicit = adopted.document.clockBindings.values.filter { it.spanStart < it.spanEnd && !it.derivedSpan }
+                .map { Triple(it.day, it.spanStart, it.spanEnd) }.toSet()
+            if (analysis.lessons.any { Triple(it.date, it.spanStart, it.spanEnd) in explicit }) return null
         }
         // Separately read examination clocks belong to the acceptance and stay with it.
         val current = special(adopted, analysis.sourceName).copy(recoveredExamClockEvidence = analysis.recoveredExamClockEvidence)
