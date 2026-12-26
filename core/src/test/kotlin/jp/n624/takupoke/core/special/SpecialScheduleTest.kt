@@ -320,8 +320,10 @@ class SpecialScheduleTest {
         val page = examPage(1)
         val border = page.lines.single { it.vertical && it.x1 == 100.0 }
         val expected = parse(page)
-        for (end in listOf(309.75, 310.0, 310.25)) {
-            val input = page.copy(lines = page.lines - border + listOf(
+        val left = page.lines.filter { it.vertical }.minOf { it.x1 }
+        val frame = PDFRule(left, 310.0, left, 350.0)
+        for (end in listOf(309.75, 310.0, 310.25)) for (outer in listOf(emptyList(), listOf(frame))) {
+            val input = page.copy(lines = page.lines - border + outer + listOf(
                 border.copy(y2 = end), PDFRule(100.0, 312.5, 100.0, 350.0),
                 PDFRule(200.0, 312.5, 200.0, 350.0), PDFRule(100.0, 350.0, 200.0, 350.0),
             ))
