@@ -159,9 +159,9 @@ object PDF239SchoolParser {
         /**
          * Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson.
          * The limit stays below a third, which a joint lesson can fill in a row with one other lesson,
-         * and allows a point for lines that are drawn slightly apart.
+         * and allows for lines that are drawn slightly apart.
          */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && (overlap + 1) * 10 < height * 3 && claims.any {
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && (overlap + 0.3) * 10 < height * 3 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }
