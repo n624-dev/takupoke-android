@@ -439,6 +439,21 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun undoingAPeriodAfterAColumnWasAddedWithdrawsTheEarlierLesson() = library { _, library ->
+        val lesson = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B")
+        library.acquire(workbook(listOf(header, listOf("3", "全", "2032/6/4", "5", "架空科目A"), lesson)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to values(3 to "1")))
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A", "架空メモ")
+        library.acquire(workbook(listOf(header + "予備", pending, lesson)), "two")
+        val view = library.changeEditor(year)
+        assertEquals(mapOf(3 to values(3 to "1")), view.edits)
+        library.save(view.copy(requiresLayoutConfirmation = false), emptyMap())
+        val result = assertNotNull(library.state.changeAnalysis)
+        assertEquals(listOf("2"), result.scheduleRecords.map { it.period })
+        assertTrue(result.retainedRecords.isEmpty())
+    }
+
+    @Test
     fun anInvalidYearKeepsTheAcceptedResult() = library { _, library ->
         library.acquire(workbook(exampleRows), "one")
         library.reanalyzeChanges(year)

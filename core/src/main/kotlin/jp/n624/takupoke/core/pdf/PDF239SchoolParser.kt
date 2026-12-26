@@ -135,8 +135,11 @@ object PDF239SchoolParser {
 
         private val coversHalf = overlap * 2 >= row.bottom - row.top || overlap * 2 >= box.bottom - box.top
 
-        /** Reaches in from an adjacent class that keeps the lesson. A joint lesson covers most of each of its rows. */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && claims.any {
+        /**
+         * Reaches slightly in from an adjacent class that keeps the lesson. A joint lesson takes at least one part of a
+         * divided row, so a larger share stays with both classes.
+         */
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && overlap * 4 < row.bottom - row.top && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }

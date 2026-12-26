@@ -247,6 +247,18 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun jointLessonInOnePartOfADividedRowStaysInBothClasses() {
+        for ((dividers, y) in listOf(listOf(120.0, 140.0) to 180.0, listOf(180.0, 200.0) to 140.0)) {
+            val page = boundaryTable()
+            val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+                PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            ) + dividers.map { PDFRule(180.0, it, 220.0, it) }
+            val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, y)))
+            assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+        }
+    }
+
+    @Test
     fun jointLessonReachingIntoTheThirdClassStaysInTheFirstTwo() {
         val page = boundaryTable()
         val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(
