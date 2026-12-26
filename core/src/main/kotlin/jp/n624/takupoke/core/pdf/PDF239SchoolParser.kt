@@ -220,7 +220,8 @@ object PDF239SchoolParser {
         }
 
         fun isSpillover(claims: List<LessonCell>, grid: PDF239Grid, header: List<PDFGlyph>): Boolean {
-            if (coversHalf) return false
+            // Equal parts of a divided row are drawn on purpose, also beside other joint lessons.
+            if (coversHalf || isPart) return false
             val neighbour = claims.firstOrNull {
                 it.coversHalf && (abs(row.bottom - it.row.top) < epsilon || abs(row.top - it.row.bottom) < epsilon)
             } ?: return false
@@ -240,7 +241,7 @@ object PDF239SchoolParser {
                 }
                 if (displaced) return true
             }
-            return !isPart && (overlap + 0.3) * 10 + epsilon < height * 3
+            return (overlap + 0.3) * 10 + epsilon < height * 3
         }
     }
 

@@ -336,6 +336,24 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun neighbouringJointLessonsInEqualPartsStayInBothClasses() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+            PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(260.0, 160.0, 1100.0, 160.0),
+            PDFRule(180.0, 180.0, 260.0, 180.0), PDFRule(180.0, 200.0, 260.0, 200.0),
+        )
+        val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("K", 224.0, 140.0)
+        val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons
+        val joint = lessons.filter { it.sourceText in listOf("J", "K") }
+            .map { Triple(it.className, it.period, it.sourceText) }.toSet()
+        val expected = listOf("1_ZZ", "2_YY").flatMap { name ->
+            listOf(5, 6, 7, 8).map { Triple(name, it, if (it < 7) "J" else "K") }
+        }.toSet()
+        assertEquals(expected, joint)
+        assertEquals(boundaryLessons().size + 8, lessons.size)
+    }
+
+    @Test
     fun jointLessonsOnBothSidesOfADividedRowKeepTheMiddleClass() {
         val page = boundaryTable()
         val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(160.0, 220.0).flatMap {
