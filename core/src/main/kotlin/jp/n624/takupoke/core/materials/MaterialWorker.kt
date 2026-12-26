@@ -179,15 +179,20 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
         if (kind == MaterialKind.changes) analyzeChanges(defaultYear, control) else analyzePDF(kind, control)
     }
 
-    fun recoverStoredAnalyses(defaultYear: Int?, control: AcquisitionControl) {
+    internal fun outdatedAnalyses(defaultYear: Int?): Map<Source, MaterialKind> {
         val state = library.state
-        val outdated = MaterialLibrary.kinds.filter { kind ->
+        return MaterialLibrary.kinds.filter { kind ->
             val record = state.record(kind) ?: return@filter false
             if (kind == MaterialKind.changes) return@filter library.needsStoredChangeAnalysis(defaultYear)
             val saved = state.pdfAnalyses[kind.rawValue] ?: return@filter false
             saved.recovery == null && saved.version < PDFAnalysis.parserVersion &&
                 (saved.sourceDigest != record.digest || needsAnalysis(record, defaultYear))
         }.associateBy { it.source }
+    }
+
+    fun recoverStoredAnalyses(defaultYear: Int?, control: AcquisitionControl) {
+        val state = library.state
+        val outdated = outdatedAnalyses(defaultYear)
         control.upgradeStored(outdated.keys, files.diagnostics) { source ->
             val kind = outdated.getValue(source)
             val record = checkNotNull(state.record(kind))

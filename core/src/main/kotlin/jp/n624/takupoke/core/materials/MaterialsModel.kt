@@ -106,6 +106,8 @@ class MaterialsModel(
 
     override fun wasPartiallyRecovered(worker: MaterialWorker): Boolean = worker.library.wasPartiallyRecovered
 
+    override fun outdatedAnalyses(worker: MaterialWorker): Map<Source, MaterialKind> = worker.outdatedAnalyses(automaticChangeSchoolYear)
+
     override fun apply(projection: Projection) = mutableState.update { old ->
         val next = projection.display.state
         val key = MaterialKind.timetable.rawValue

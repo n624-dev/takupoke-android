@@ -148,7 +148,10 @@ class FileCheckCenter(
                 else adopted.requests[source]?.firstNotNullOfOrNull { results[source to it] } ?: current
             }
             val run = adopted.update(statuses, old.id in cancelled, now())
-            val stalled = !run.isFinished && idle && observation.activeSources.none { it in run.sources }
+            val stalled = !run.isFinished && idle && observation.activeSources.none { source ->
+                val status = observation.statuses[source]
+                status != null && status.requestID in run.requests[source].orEmpty()
+            }
             if (stalled && (pending.none { it in run.sources } || waitedTooLong(run))) run.finishRemaining(now()) else run
         }
         val open = runs.filter { !it.isFinished }

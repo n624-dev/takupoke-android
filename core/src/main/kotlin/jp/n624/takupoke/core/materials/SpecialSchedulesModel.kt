@@ -127,11 +127,14 @@ class SpecialSchedulesModel(
 
     override fun load() = start(null, success = null, work = ::recoverStoredAnalyses)
 
-    private fun recoverStoredAnalyses(store: SpecialScheduleStore, control: AcquisitionControl) {
-        val outdated = store.records.filter { (kind, record) ->
+    override fun outdatedAnalyses(worker: SpecialScheduleStore): Map<Source, SpecialScheduleKind> =
+        worker.records.filter { (kind, record) ->
             record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
-                (record.digest != store.sources[kind]?.digest || needsAnalysis(store, kind))
+                (record.digest != worker.sources[kind]?.digest || needsAnalysis(worker, kind))
         }.keys.associateBy { it.source }
+
+    private fun recoverStoredAnalyses(store: SpecialScheduleStore, control: AcquisitionControl) {
+        val outdated = outdatedAnalyses(store)
         control.upgradeStored(outdated.keys, files.diagnostics) { source ->
             val kind = outdated.getValue(source)
             val record = store.records.getValue(kind)

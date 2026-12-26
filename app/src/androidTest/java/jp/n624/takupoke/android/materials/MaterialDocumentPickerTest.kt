@@ -186,6 +186,14 @@ class MaterialDocumentPickerTest {
                 val failed = model.state.value.operation
                 assertTrue(failed.failed && !failed.lastOperationWasCancelled)
                 check(obstacle.delete() && pending.delete() && saved.renameTo(pending))
+                val marker = File(first.context.noBackupFilesDir, "school-data-period.json")
+                val backup = File(marker.parentFile, "saved-period")
+                check(marker.renameTo(backup) && marker.mkdir())
+                runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+                assertTrue(data.state.value.retentionFailure && !model.state.value.ready)
+                check(marker.delete() && backup.renameTo(marker))
+                runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+                assertTrue(model.state.value.ready && pending.isFile)
             }
             synchronized(data.picked.disk) {
                 onMain { model.cancelCurrentOperation() }

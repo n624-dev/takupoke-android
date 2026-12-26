@@ -59,7 +59,8 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private var generation = UUID.randomUUID()
     private var control: AcquisitionControl? = null
     private var pendingPipelineRequest: FilePipeline.Request? = null
-    private var pendingLoad = false
+    // Only upgrades blocked by an active ticket should resume automatically when it exits.
+    private var pendingLoad = emptySet<Source>()
     private var pipelineObserver: Job? = null
     private var pipelineObservation: FilePipeline.Observation? = null
     private var projectedCompletions = emptyMap<Source, FilePipeline.Status>()
@@ -110,6 +111,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
 
     /** On [queue]: everything the screens show, frozen. */
     protected abstract fun project(worker: Worker): Projection
+    protected abstract fun outdatedAnalyses(worker: Worker): Map<Source, Kind>
     protected abstract fun wasPartiallyRecovered(worker: Worker): Boolean
     protected abstract fun apply(projection: Projection)
     protected abstract fun clearProjection()
@@ -148,7 +150,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     }
 
     private val needsLoad: Boolean
-        get() = !pendingLoad && (!operation.ready || operation.pendingUpgrades.isNotEmpty())
+        get() = (!operation.ready && pendingLoad.isEmpty()) || operation.pendingUpgrades.any { it !in pendingLoad }
 
     fun loadIfNeeded() {
         if (!operation.busy && !retired && needsLoad) load()
@@ -283,8 +285,8 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private fun applyPipelineObservation(finishing: Boolean = false) {
         if (retired || operation.busy) return
         val current = files.pipeline.observation.restricting(sources)
-        if (pendingLoad && operation.pendingUpgrades.any { it !in current.activeSources }) {
-            pendingLoad = false
+        if (pendingLoad.any { it !in current.activeSources }) {
+            pendingLoad = emptySet()
             load()
             return
         }
@@ -305,12 +307,18 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private fun reloadPipelineProjection() {
         if (!operation.ready || retired) return
         val captured = generation
+        val pending = operation.pendingUpgrades
         queue.async {
             val outcomes = files.pipeline.observation.restricting(sources).completed
             val projection = worker?.let(::project)
+            val waiting = remainingUpgrades(pending)
             if (projection != null) files.post {
                 if (!retired && generation == captured) {
                     apply(projection)
+                    if (waiting != pending) {
+                        pendingLoad = pendingLoad intersect waiting
+                        operation = operation.copy(pendingUpgrades = waiting)
+                    }
                     projectedCompletions = outcomes
                     updateFileMonitoring(claimMonitorRegistrations(outcomes))
                     applyPipelineResult(files.pipeline.observation)
@@ -341,6 +349,11 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
 
     // Running one operation
 
+    private fun remainingUpgrades(pending: Set<Source>): Set<Source> {
+        val current = worker ?: return pending
+        return if (pending.isEmpty()) pending else pending intersect outdatedAnalyses(current).keys
+    }
+
     protected fun perform(
         success: String?,
         completion: ((Boolean) -> Unit)? = null,
@@ -352,6 +365,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             return
         }
         val opening = !operation.ready
+        val pending = operation.pendingUpgrades
         operation = operation.copy(
             busy = true, cancellationRequested = false, lastOperationWasCancelled = false, failed = false, message = null,
             lastOperationUsedPipeline = false, automaticChecksSuspended = fileRefreshQueue.suspended,
@@ -367,6 +381,9 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             // Foreground activation retries an interrupted upgrade before using the old analyses.
             val interrupted = result.exceptionOrNull()?.let(FileOperationOutcome::isCancellation) == true
             val projection = if (opening && interrupted) null else worker?.let { value -> runCatching { project(value) }.getOrNull() }
+            val deferred = control.deferredUpgrades?.takeUnless { interrupted }
+            val remaining = if (projection != null) remainingUpgrades(pending) else pending
+            val waiting = remaining + deferred.orEmpty()
             val recovered = worker?.let(::wasPartiallyRecovered) == true
             val outcomes = files.pipeline.observation
             files.scope.launch {
@@ -378,9 +395,11 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                         apply(projection)
                         projectedCompletions = outcomes.completed.filterKeys { it in sources }
                     }
-                    val deferred = control.deferredUpgrades?.takeUnless { interrupted }
-                    if (deferred != null) pendingLoad = deferred.isNotEmpty() && !operation.cancellationRequested
-                    val waiting = deferred ?: operation.pendingUpgrades
+                    pendingLoad = when {
+                        operation.cancellationRequested -> emptySet()
+                        deferred != null -> deferred
+                        else -> pendingLoad intersect waiting
+                    }
                     val ready = projection != null && (waiting.isEmpty() || selected().keys.any { source(it) !in waiting })
                     operation = operation.copy(ready = ready, wasPartiallyRecovered = recovered, pendingUpgrades = waiting)
                     val error = result.exceptionOrNull()
@@ -450,14 +469,17 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private suspend fun awaitCancelledSelections(captured: UUID): Boolean {
         if (cancelledSelections.isEmpty()) return true
         while (generation == captured && cancelledSelections.isNotEmpty()) {
-            val (finish, removal) = cancelledSelections.removeAt(0)
+            // A reopened model must still see the removal if retention interrupts this wait.
+            val (finish, removal) = cancelledSelections.first()
             val saved = try {
                 removal.await()
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 false
             }
-            if (!saved && generation == captured) failedCancellations += finish
+            if (generation != captured) return false
+            cancelledSelections.removeAt(0)
+            if (!saved) failedCancellations += finish
         }
         return failedCancellations.isEmpty()
     }
@@ -474,16 +496,18 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         val hadPendingChecks = pendingManualChecks.isNotEmpty()
         pendingManualChecks.clear()
         val busy = operation.busy
-        if (!busy && !hadPendingChecks && !pendingLoad && pendingSelections.isEmpty && failedCancellations.isEmpty() &&
-            sources.none(files.pipeline::isRecovering)
+        if (!busy && !hadPendingChecks && pendingLoad.isEmpty() && pendingSelections.isEmpty && failedCancellations.isEmpty() &&
+            cancelledSelections.isEmpty() && sources.none(files.pipeline::isRecovering)
         ) return
         files.diagnostics.record(Step.cancelled)
-        pendingLoad = false
+        pendingLoad = emptySet()
         fileRefreshQueue.discardPending()
         fileMonitor.discardPendingRefreshes()
-        val removals = failedCancellations + pendingSelections.clearAll()
-        failedCancellations.clear()
-        for (finish in removals) finish()?.let { cancelledSelections += finish to it }
+        if (!retired) {
+            val removals = failedCancellations + pendingSelections.clearAll()
+            failedCancellations.clear()
+            for (finish in removals) finish()?.let { cancelledSelections += finish to it }
+        }
         pendingManualRefresh.clear()
         control?.cancel()
         files.pipeline.cancel(*sources.toTypedArray())
@@ -493,7 +517,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                 message = tr("中止を要求しました。処理の終了を待っています。"),
             )
         }
-        if (!busy) {
+        if (!busy && !retired) {
             pendingPipelineRequest = null
             val captured = generation
             files.scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -566,7 +590,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     suspend fun closeForRetention() {
         withContext(files.main) {
             retired = true
-            pendingLoad = false
+            pendingLoad = emptySet()
             pipelineObserver?.cancel()
             pipelineObserver = null
             pipelineObservation = null
@@ -577,8 +601,6 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             generation = UUID.randomUUID()
             setFileMonitoring(false)
             pendingSelections.clearAll()
-            cancelledSelections.clear()
-            failedCancellations.clear()
             pendingManualRefresh.clear()
             cancelCurrentOperation(userInitiated = false)
             val closed = CompletableDeferred<Unit>()
