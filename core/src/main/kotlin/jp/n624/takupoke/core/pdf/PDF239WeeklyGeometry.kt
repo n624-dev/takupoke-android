@@ -117,6 +117,7 @@ internal object PDF239WeeklyGeometry {
 
     // No lesson fits between two strokes this close, so they are one heading rule.
     private const val headingDisplacement = 3.0
+    private const val lessonHeight = 15.0
 
     /** Follow adjacent pieces of the same divider, including pieces between period centres. */
     private fun lessonBounds(grid: PDF239Grid, box: PDFBox): PDFBox {
@@ -182,7 +183,8 @@ internal object PDF239WeeklyGeometry {
                     if (grid.hasRule(heading.cx, boundary)) return false
                     displaced = true
                 }
-                if (displaced) return true
+                // A strip of a third of the row that has room for a lesson is one of its parts, not a line drawn askew.
+                if (displaced && (overlap * 3 + epsilon < height || overlap < lessonHeight)) return true
             }
             return (overlap + 0.3) * 10 + epsilon < height * 3
         }
