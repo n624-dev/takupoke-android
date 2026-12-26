@@ -143,12 +143,25 @@ private class TargetDecisions(
         }.keys
         val legacy = previous != null && (previous.version < 18 || previous.retainedRecords.any { it.parserVersion < 18 })
         val needed = resolution.unresolved.isNotEmpty() && (legacy || undoneRows.isNotEmpty() || excludedRows.isNotEmpty())
-        val headers = table.originalHeaders ?: table.headers
-        // Count all source rows, including unresolved and excluded copies of the same text.
-        uniqueOriginalRows = if (!needed) emptyMap() else table.rowIDs.groupBy {
+        uniqueOriginalRows = if (!needed || previous == null) emptyMap() else table.uniqueRows(previous, check)
+    }
+
+    private fun ChangeEditTable.uniqueRows(previous: ChangeAnalysis, check: () -> Unit): Map<String, Int> {
+        // Count all physical rows, including excluded and unresolved copies.
+        val originals = rowIDs.groupBy {
             check()
-            ChangeNormalizer.originalText(table.rows[it - 1], headers)
+            originalRowFingerprint(it)
         }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+        val legacy = previous.records.any { it.originalRowFingerprint == null } ||
+            previous.retainedRecords.any { edition -> edition.records.any { it.originalRowFingerprint == null } }
+        if (!legacy) return originals
+
+        // Older records only have the joined text.
+        val byText = rowIDs.groupBy {
+            check()
+            ChangeNormalizer.originalText(rows[it - 1], originalHeaders ?: headers)
+        }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+        return originals + byText
     }
 
     private fun targetColumns(headers: List<String>) = headers.map {

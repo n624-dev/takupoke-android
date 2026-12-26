@@ -7,6 +7,7 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibrary
 import jp.n624.takupoke.core.materials.MaterialRecord
 import jp.n624.takupoke.core.materials.MaterialSource
+import jp.n624.takupoke.core.materials.excludedChangeRows
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -142,6 +143,165 @@ class ChangeLibraryTest {
         assertEquals(listOf("架空科目C"), library.state.changeAnalysis?.scheduleRecords?.map { it.afterSubject })
     }
 
+    private val headings = header + listOf("備考", "教室")
+    private val literal = "架空科目A | 備考:架空メモ"
+    private val printed = listOf("3", "ZZ", "2032/6/4", "2")
+    private val joined = printed + listOf(literal, "", "架空室")
+    private val split = printed + listOf("架空科目A", "架空メモ", "架空室")
+    private val pending = listOf("3", "全", "2032/6/4", "1", "架空科目P")
+    private val missingGrade = listOf("", "ZZ", "2032/6/4", "3", "架空科目C")
+    private val firstPeriod = values(3 to "1")
+
+    private data class Lesson(
+        val row: Int?,
+        val period: String,
+        val subject: String,
+        val note: String = "",
+        val edited: Boolean = false,
+        val retainedFrom: String? = null,
+    )
+
+    private fun MaterialLibrary.assertLessons(vararg expected: Lesson, excludedRows: List<Int> = emptyList()) {
+        val analysis = assertNotNull(state.changeAnalysis)
+        assertEquals(excludedRows, state.excludedChangeRows(year))
+        assertEquals(expected.toList(), analysis.scheduleRecords.map {
+            assertEquals("2032-06-04", it.changeDate)
+            assertEquals("3_ZZ", it.displayClassName)
+            assertEquals("架空室", it.room)
+            Lesson(it.sourceRow, it.period, it.afterSubject, it.note, it.personallyEdited == true, it.retainedFrom?.sourceDigest)
+        })
+    }
+
+    private fun MaterialLibrary.assertPendingPeriod(period: String) {
+        val target = assertNotNull(state.changeAnalysis).pendingTargets.single()
+        assertEquals(2, target.sourceRow)
+        assertEquals("2032-06-04", target.date)
+        assertEquals(listOf("3"), target.scope.grades)
+        assertEquals(period, target.period)
+    }
+
+    @Test
+    fun collidingRowsKeepTheirOwnCorrectionsAndExclusions() = library { root, library ->
+        library.acquire(workbook(listOf(headings, joined, split)))
+        val view = library.changeEditor(year)
+        assertNotEquals(view.table.original(2), view.table.original(3))
+        library.save(view, emptyMap())
+        library.assertLessons(Lesson(2, "2", literal), Lesson(3, "2", "架空科目A", "架空メモ"))
+        val correction = values(4 to "架空科目B")
+        library.save(library.changeEditor(year), mapOf(2 to excluded, 3 to correction))
+        library.acquire(workbook(listOf(headings, split, joined)))
+        val moved = library.changeEditor(year)
+        assertEquals(mapOf(2 to correction, 3 to excluded), moved.edits)
+        assertEquals(emptyList(), moved.previous)
+        library.save(moved, moved.edits, manual = false)
+        val reopened = MaterialLibrary(root)
+        reopened.assertLessons(Lesson(2, "2", "架空科目B", "架空メモ", edited = true), excludedRows = listOf(3))
+        assertEquals(moved.edits, reopened.changeEditor(year).edits)
+    }
+
+    @Test
+    fun sameFileUndoUsesThePhysicalRowDespiteIdenticalText() = library { _, library ->
+        library.acquire(workbook(listOf(headings, pending, split, joined)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to firstPeriod, 4 to firstPeriod))
+        val kept = Lesson(3, "1", "架空科目A", "架空メモ", edited = true)
+        library.assertLessons(kept, Lesson(4, "1", literal, edited = true))
+        library.save(library.changeEditor(year), mapOf(3 to firstPeriod))
+        assertEquals(mapOf(3 to firstPeriod), library.changeEditor(year).edits)
+        library.assertPendingPeriod("1")
+        library.assertLessons(kept, Lesson(4, "2", literal))
+    }
+
+    // The second workbook leaves the first period pending.
+    private fun MaterialLibrary.replaceLesson(replacement: List<String>) {
+        acquire(workbook(listOf(headings, joined)), "first")
+        save(changeEditor(year), mapOf(2 to firstPeriod))
+        assertLessons(Lesson(2, "1", literal, edited = true))
+        acquire(workbook(listOf(headings, pending, replacement)), "second")
+        val view = changeEditor(year)
+        assertEquals(emptyMap(), view.edits)
+        assertEquals(listOf(2 to firstPeriod), view.previous.map { it.row to it.edit })
+        assertNull(view.table.priorEdit(view.previous.single(), 3, year))
+        reconcileChangeEdits(view, year)
+        save(view, view.edits, manual = false)
+        assertPendingPeriod("1")
+        assertLessons(earlierLesson, Lesson(3, "2", replacement[4], replacement[5]))
+    }
+
+    private val earlierLesson = Lesson(2, "1", literal, edited = true, retainedFrom = "first")
+
+    @Test
+    fun excludingAnUnrelatedRowKeepsTheEarlierLesson() = library { _, library ->
+        library.replaceLesson(printed + listOf("架空科目B", "架空メモ", "架空室"))
+        library.save(library.changeEditor(year), mapOf(3 to excluded))
+        assertEquals(mapOf(3 to excluded), library.changeEditor(year).edits)
+        library.assertLessons(earlierLesson, excludedRows = listOf(3))
+    }
+
+    @Test
+    fun excludingACollidingRowKeepsTheLastUneditedLesson() = library { _, library ->
+        library.acquire(workbook(listOf(headings, joined)), "first")
+        library.reanalyzeChanges(year)
+        library.assertLessons(Lesson(2, "2", literal))
+        val rows = listOf(headings, pending, split, missingGrade).replacing(1, 3, "2")
+        library.acquire(workbook(rows), "second")
+        assertCode(Code.year) { library.reanalyzeChanges(year) }
+        library.save(library.changeEditor(year), mapOf(3 to excluded, 4 to excluded))
+        library.assertPendingPeriod("2")
+        library.assertLessons(Lesson(2, "2", literal, retainedFrom = "first"), excludedRows = listOf(3, 4))
+    }
+
+    @Test
+    fun excludingARowWithDifferentHeadingsKeepsTheEarlierLesson() = library { root, library ->
+        library.acquire(workbook(listOf(headings, joined)))
+        library.reanalyzeChanges(year)
+        val changed = headings.toMutableList().also { it[5] = "予備" }
+        val rows = listOf(changed, pending, joined).replacing(1, 3, "2")
+        val reopened = MaterialLibrary(root)
+        reopened.acquire(workbook(rows))
+        val view = reopened.changeEditor(year)
+        reopened.save(view.copy(requiresLayoutConfirmation = false), mapOf(3 to excluded))
+        reopened.assertPendingPeriod("2")
+        assertEquals(literal, assertNotNull(reopened.state.changeAnalysis).retainedRecords.single().records.single().afterSubject)
+    }
+
+    @Test
+    fun excludingACollidingRowKeepsTheEarlierLesson() = library { _, library ->
+        library.replaceLesson(split)
+        library.save(library.changeEditor(year), mapOf(3 to excluded))
+        assertEquals(mapOf(3 to excluded), library.changeEditor(year).edits)
+        library.assertLessons(earlierLesson, excludedRows = listOf(3))
+    }
+
+    @Test
+    fun undoingACollidingPeriodEditKeepsTheEarlierLesson() = library { _, library ->
+        library.replaceLesson(split)
+        library.save(library.changeEditor(year), mapOf(3 to firstPeriod))
+        library.assertLessons(earlierLesson, Lesson(3, "1", "架空科目A", "架空メモ", edited = true))
+        library.save(library.changeEditor(year), emptyMap())
+        assertEquals(emptyMap(), library.changeEditor(year).edits)
+        library.assertLessons(earlierLesson, Lesson(3, "2", "架空科目A", "架空メモ"))
+    }
+
+    @Test
+    fun undoWithdrawsOnlyTheMatchingRowWhenBothOriginalsLookAlike() = library { _, library ->
+        library.acquire(workbook(listOf(headings, joined, split)), "first")
+        library.save(library.changeEditor(year), mapOf(2 to firstPeriod, 3 to firstPeriod))
+        library.assertLessons(Lesson(2, "1", literal, edited = true), Lesson(3, "1", "架空科目A", "架空メモ", edited = true))
+        // A missing grade prevents automatic acceptance before the user resets the period.
+        library.acquire(workbook(listOf(headings, pending, split, joined, missingGrade)), "second")
+        val opened = library.changeEditor(year)
+        library.reconcileChangeEdits(opened, year)
+        assertCode(Code.year) { library.save(opened, opened.edits, manual = false) }
+        val view = library.changeEditor(year)
+        assertEquals(mapOf(3 to firstPeriod, 4 to firstPeriod), view.edits)
+        library.save(view, mapOf(3 to firstPeriod, 5 to excluded))
+        assertEquals(mapOf(3 to firstPeriod, 5 to excluded), library.changeEditor(year).edits)
+        library.assertPendingPeriod("1")
+        library.assertLessons(
+            Lesson(3, "1", "架空科目A", "架空メモ", edited = true), Lesson(4, "2", literal), excludedRows = listOf(5),
+        )
+    }
+
     @Test
     fun clearedOptionalHeadingAndCorrectionsSurviveReanalysis() = library { root, library ->
         val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A", "架空備考")
@@ -229,11 +389,13 @@ class ChangeLibraryTest {
 
     @Test
     fun legacyResetFollowsOnlyUniqueRowsFromTheSameSelectionAndYear() = library { root, library ->
+        // An unused heading and a corrected value may contain the characters that join the older text.
+        val headings = header + "予備:欄"
         val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")
         fun lesson(subject: String) = listOf("3", "ZZ", "2032/6/4", "2", subject)
         val lessons = listOf("架空科目B", "架空科目C", "架空科目D", "架空科目E", "架空科目F").map(::lesson)
-        library.acquire(workbook(listOf(header, pending) + lessons), "first")
-        library.save(library.changeEditor(year), (3..7).associateWith { values(3 to "1") })
+        library.acquire(workbook(listOf(headings, pending) + lessons), "first")
+        library.save(library.changeEditor(year), (3..7).associateWith { values(3 to "1") } + (3 to values(3 to "1", 4 to "架空 | 科目B")))
         val prior = assertNotNull(library.state.changeAnalysis)
         val edition = RetainedChangeEdition(
             prior.sourceDigest, prior.sourceName, 17, year, prior.parsedAt, personalSourceIdentity = prior.personalSourceIdentity,
@@ -244,7 +406,7 @@ class ChangeLibraryTest {
             edition.copy(personalSourceIdentity = "another", records = listOf(prior.records[4])),
         )
         library.save(library.changeEditor(year), emptyMap())
-        val next = listOf(header) + lessons + listOf(lessons[1], pending.dropLast(1) + "架空科目G")
+        val next = listOf(headings) + lessons + listOf(lessons[1], pending.dropLast(1) + "架空科目G")
         library.acquire(workbook(next), "second")
         library.save(library.changeEditor(year), emptyMap(), manual = false)
         val legacy = assertNotNull(library.state.changeAnalysis).copy(
@@ -276,6 +438,21 @@ class ChangeLibraryTest {
         library.save(library.changeEditor(year), mapOf(2 to values(3 to "3"), 4 to values(2 to "2032/6/6")))
         val result = assertNotNull(library.state.changeAnalysis)
         assertEquals(listOf("架空科目D"), result.retainedRecords.flatMap { it.records }.map { it.afterSubject })
+    }
+
+    @Test
+    fun undoingAPeriodAfterAColumnWasAddedWithdrawsTheEarlierLesson() = library { _, library ->
+        val lesson = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B")
+        library.acquire(workbook(listOf(header, listOf("3", "全", "2032/6/4", "5", "架空科目A"), lesson)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to values(3 to "1")))
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A", "架空メモ")
+        library.acquire(workbook(listOf(header + "予備", pending, lesson)), "two")
+        val view = library.changeEditor(year)
+        assertEquals(mapOf(3 to values(3 to "1")), view.edits)
+        library.save(view.copy(requiresLayoutConfirmation = false), emptyMap())
+        val result = assertNotNull(library.state.changeAnalysis)
+        assertEquals(listOf("2"), result.scheduleRecords.map { it.period })
+        assertTrue(result.retainedRecords.isEmpty())
     }
 
     @Test

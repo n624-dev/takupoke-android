@@ -61,9 +61,10 @@ private class TakenBack(
         if (edition.sourceDigest == analysis.sourceDigest || uniqueOriginalRows.isEmpty()) return emptyMap()
         val rows = mutableMapOf<String, MutableSet<Int?>>()
         for (record in edition.records) {
-            if (record.rawText !in uniqueOriginalRows) continue
             check()
-            rows.getOrPut(record.rawText) { mutableSetOf() }.add(record.sourceRow)
+            val key = record.originalRowFingerprint
+            if (key != null && key in uniqueOriginalRows) rows.getOrPut(key) { mutableSetOf() }.add(record.sourceRow)
+            if (record.rawText in uniqueOriginalRows) rows.getOrPut(record.rawText) { mutableSetOf() }.add(record.sourceRow)
         }
         return rows
     }
@@ -73,8 +74,9 @@ private class TakenBack(
         val row = if (sameFile) {
             record.sourceRow ?: return false
         } else {
-            if (sourceRows[record.rawText]?.singleOrNull() == null) return false
-            uniqueOriginalRows[record.rawText] ?: return false
+            val key = record.originalRowFingerprint ?: record.rawText
+            if (sourceRows[key]?.singleOrNull() == null) return false
+            uniqueOriginalRows[key] ?: return false
         }
         val sameSelection = analysis.sourceSelectionIdentity != null &&
             (edition.sourceSelectionIdentity ?: edition.personalSourceIdentity) == analysis.sourceSelectionIdentity
@@ -85,8 +87,9 @@ private class TakenBack(
         // A reset saved by an older reader no longer has an active edit to compare on reanalysis.
         if (!personal || edition.parserVersion >= 18 || edition.defaultYear != analysis.defaultYear) return false
         val current = currentRows[row] ?: return false
-        return current.rawText == record.rawText &&
-            (current.changeDate != record.changeDate || current.period != record.period)
+        val matches = if (record.originalRowFingerprint == null) current.rawText == record.rawText
+        else current.originalRowFingerprint == record.originalRowFingerprint
+        return matches && (current.changeDate != record.changeDate || current.period != record.period)
     }
 }
 

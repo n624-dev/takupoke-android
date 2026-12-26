@@ -566,6 +566,158 @@ class SelectedFilesTest {
         assertEquals("1ファイルを更新しました。", models.center.state.value.singleFiles[Source.exam]?.resultMessage)
     }
 
+    private val workbookUrl = "content://example/editions"
+    private val header = listOf("学 年", "学科・クラス", "月日", "時限", "変更後")
+    private val lessonA = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+    private val lessonB = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B")
+    private val lessonC = listOf("3", "ZZ", "2032/6/4", "3", "架空科目C")
+    private val repeatedHeader = listOf(header, lessonC, header, lessonA, lessonB)
+    private val correction = ChangeRowEdit(values = mapOf(4 to "架空科目X"))
+    private val exclusion = ChangeRowEdit(excluded = true)
+    private val oldCorrection = ChangeRowEdit(values = mapOf(4 to "架空科目Y"))
+
+    private fun Models.refreshWorkbook(rows: List<List<String>>) {
+        provider.documents[workbookUrl] = workbook(rows).read { it.readBytes() }
+        onMain { materials.refresh(MaterialKind.changes) }
+        settle()
+    }
+
+    private fun storedWorkbook() = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+
+    private fun MaterialLibrary.assertWorkbook(
+        headerRow: Int,
+        edits: Map<Int, ChangeRowEdit>,
+        vararg lessons: Triple<Int, String, String>,
+    ) {
+        val analysis = assertNotNull(state.changeAnalysis)
+        assertEquals(lessons.toList(), analysis.scheduleRecords.map {
+            assertEquals("2032-06-04", it.changeDate)
+            assertEquals("3_ZZ", it.displayClassName)
+            Triple(assertNotNull(it.sourceRow), it.period, it.afterSubject)
+        })
+        assertEquals(edits.filterValues { it.excluded }.keys.sorted(), state.excludedChangeRows(2032))
+        val view = changeEditor(2032)
+        assertEquals(headerRow, view.table.headerRow)
+        assertFalse(view.requiresLayoutConfirmation)
+        assertEquals(emptySet(), view.conflicts)
+        assertEquals(edits, view.edits)
+        assertEquals(listOf(Triple(4, lessonC, oldCorrection)), view.previous.map { Triple(it.row, it.original.values, it.edit) })
+        assertEquals(record.digest, analysis.sourceDigest)
+        assertNull(state.changeParseAttempt?.failure)
+    }
+
+    private fun awaitingHeader(rows: List<List<String>>): Models {
+        val models = open()
+        val model = models.materials
+        provider.documents[workbookUrl] = workbook(listOf(header, lessonA, lessonB, lessonC)).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        models.settle()
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val active = mapOf(2 to correction, 3 to exclusion)
+        assertNull(onMain { model.savePersonalChanges(preview, assertNotNull(preview.editor), active + (4 to oldCorrection)) })
+        models.settle()
+
+        // Only C has already moved to history in a confirmed edition.
+        models.refreshWorkbook(listOf(header, lessonA, lessonB))
+        val accepted = storedWorkbook()
+        accepted.assertWorkbook(1, active, Triple(2, "1", "架空科目X"))
+        models.refreshWorkbook(rows)
+        val waiting = storedWorkbook()
+        assertEquals(ChangeParseError.Code.staleConfirmation, waiting.state.changeParseAttempt?.failure?.code)
+        assertEquals(accepted.state.changeAnalysis, waiting.state.changeAnalysis)
+        assertTrue(waiting.changeEditor(2032).requiresLayoutConfirmation)
+        return models
+    }
+
+    private fun Models.confirmHeader(row: Int, extra: Map<Int, ChangeRowEdit> = emptyMap()) {
+        onMain { materials.openChangeEditor() }
+        settle()
+        val suggested = assertNotNull(materials.state.value.changePreview?.editor)
+        assertTrue(suggested.requiresLayoutConfirmation)
+        assertEquals(1, suggested.table.headerRow)
+        if (row != suggested.table.headerRow) {
+            onMain { materials.openChangeEditor(suggested.table.sheet, row) }
+            settle()
+        }
+        val preview = assertNotNull(materials.state.value.changePreview)
+        val view = assertNotNull(preview.editor)
+        assertEquals(row, view.table.headerRow)
+        val confirmed = view.copy(requiresLayoutConfirmation = false)
+        assertNull(onMain { materials.savePersonalChanges(preview, confirmed, view.edits + extra) })
+        settle()
+    }
+
+    @Test
+    fun confirmingTheSuggestedHeaderKeepsEditsAndHistory() {
+        val models = awaitingHeader(repeatedHeader)
+        models.confirmHeader(1, mapOf(3 to exclusion))
+        storedWorkbook().assertWorkbook(
+            1, mapOf(3 to exclusion, 4 to correction, 5 to exclusion),
+            Triple(2, "3", "架空科目C"), Triple(4, "1", "架空科目X"),
+        )
+    }
+
+    @Test
+    fun choosingTheSecondHeaderKeepsEditsBelowIt() {
+        val models = awaitingHeader(repeatedHeader)
+        models.confirmHeader(3)
+        storedWorkbook().assertWorkbook(3, mapOf(4 to correction, 5 to exclusion), Triple(4, "1", "架空科目X"))
+    }
+
+    private fun checkNextEdition(intermediate: List<List<String>>) {
+        awaitingHeader(intermediate).refreshWorkbook(listOf(header, lessonB, lessonA, lessonC))
+        storedWorkbook().assertWorkbook(
+            1, mapOf(2 to exclusion, 3 to correction),
+            Triple(3, "1", "架空科目X"), Triple(4, "3", "架空科目C"),
+        )
+    }
+
+    @Test
+    fun editsSurviveAnUnconfirmedRepeatedHeaderWithUniqueRows() = checkNextEdition(repeatedHeader)
+
+    @Test
+    fun anUnconfirmedHeadingChangeDoesNotRetireEditsBeforeTheNextEdition() =
+        checkNextEdition(listOf(header, lessonA, lessonB).replacing(0, 3, "校時"))
+
+    @Test
+    fun aDuplicateAboveAnUnconfirmedHeaderDoesNotBlockTheNextEdition() =
+        checkNextEdition(listOf(header, lessonA, header, lessonA, lessonB))
+
+    @Test
+    fun workbookUpgradeWithdrawsOnlyUnambiguousLegacyResets() {
+        val library = storedWorkbook()
+        val headings = header + "備考"
+        val literal = "架空科目B | 備考:架空メモ"
+        val joined = lessonB.dropLast(1) + literal
+        val split = lessonB + "架空メモ"
+        val pending = lessonA.toMutableList().also { it[1] = "全" }
+        val first = library.acquire(workbook(listOf(headings, joined, lessonC)))
+        val period = ChangeRowEdit(values = mapOf(3 to "1"))
+        library.saveChangeEditor(
+            library.changeEditor(2032), 2032, first.selectionIdentity, first.digest, mapOf(2 to period, 3 to period), true,
+        )
+        val second = library.acquire(workbook(listOf(headings, pending, split, lessonC)))
+        library.saveChangeEditor(library.changeEditor(2032), 2032, second.selectionIdentity, second.digest, emptyMap(), false)
+        val analysis = assertNotNull(library.state.changeAnalysis)
+        val retained = analysis.retainedRecords.single()
+        val legacy = analysis.copy(
+            version = 17, records = analysis.records.map { it.copy(originalRowFingerprint = null) },
+            retainedEditions = listOf(retained.copy(
+                parserVersion = 17, records = retained.records.map { it.copy(originalRowFingerprint = null) },
+            )),
+        )
+        val attempt = assertNotNull(library.state.changeParseAttempt).copy(parserVersion = 17)
+        library.persist(library.state.copy(changeAnalysis = legacy, changeParseAttempt = attempt))
+
+        val upgraded = assertNotNull(open().materials.state.value.library.changeAnalysis)
+        assertEquals(ChangeAnalysis.parserVersion, upgraded.version)
+        assertTrue(upgraded.records.all { it.originalRowFingerprint != null })
+        val lessons = upgraded.scheduleRecords.map { it.afterSubject to it.period }
+        assertEquals(listOf(literal to "1", "架空科目B" to "2", "架空科目C" to "3"), lessons)
+    }
+
     @Test
     fun storedWorkbookRecoveryDoesNotConfirmALegacyHeaderMismatch() {
         val year = 2032

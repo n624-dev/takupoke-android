@@ -264,7 +264,7 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
 
     private fun reapplyPersonalChanges(record: MaterialRecord, year: Int, check: () -> Unit) {
         val view = library.changeEditor(year, check = check)
-        library.reconcileChangeEdits(view, year)
+        if (!view.requiresLayoutConfirmation) library.reconcileChangeEdits(view, year)
         if (view.requiresLayoutConfirmation || view.conflicts.isNotEmpty()) {
             throw ChangeParseError(ChangeParseError.Code.staleConfirmation)
         }
