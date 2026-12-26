@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
+import java.io.File
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.TestFile
@@ -28,9 +29,15 @@ import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
+import jp.n624.takupoke.core.materials.FilePipeline
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.ScopedMaterialSelection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -49,7 +56,7 @@ class MaterialDocumentPickerTest {
     private val restoration = StateRestorationTester(compose)
     private var showingFiles by mutableStateOf(true)
     private var period = SchoolDataPeriod.current()
-    private var deliver: (Source, ScopedMaterialSelection) -> Unit = { _, _ -> }
+    private var deliver: (Source, ScopedMaterialSelection, SchoolDataPeriod) -> Unit = { _, _, _ -> }
 
     @Before fun show() {
         L10n.language = AppLanguage.JAPANESE
@@ -58,9 +65,9 @@ class MaterialDocumentPickerTest {
         }
         restoration.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
-                MaterialDocumentPickerHost({ period }, selected = { source, selection ->
+                MaterialDocumentPickerHost({ period }, selected = { source, selection, origin ->
                     selected += source to selection
-                    deliver(source, selection)
+                    deliver(source, selection, origin)
                 }) {
                     if (showingFiles) Column {
                         val choose = LocalMaterialDocumentPicker.current
@@ -92,11 +99,49 @@ class MaterialDocumentPickerTest {
             test.data.enterForeground()
         }
         waitUntil("the restored selection is saved") {
-            test.data.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark == file.uri.toString()
+            test.data.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark == file.uri.toString() &&
+                test.data.files.reservedGrants().isEmpty()
         }
         compose.runOnIdle {
             assertEquals(listOf(Source.timetable), selected.map { it.first })
             assertEquals(emptySet<String>(), test.data.files.reservedGrants())
+        }
+    }
+
+    @Test fun aRestoredSelectionSurvivesProcessDeathWhileThePeriodIsUnreadable() {
+        val first = TestData()
+        val file = TestFile("pending.pdf", SampleData.timetablePdf())
+        val address = file.uri.toString()
+        check(File(first.context.noBackupFilesDir, "school-data-period.json").mkdir())
+        compose.onNodeWithText("timetable").performClick()
+        compose.runOnIdle { showingFiles = false }
+        restoration.emulateSavedInstanceStateRestore()
+        onMain { first.data.enterForeground() }
+        waitUntil("the marker is unreadable") { first.data.state.value.retentionFailure }
+        compose.runOnIdle { deliver = first.data::selectDocument }
+        answer(address)
+        fun pending(test: TestData) = File(test.context.noBackupFilesDir, "PickedDocuments").walkTopDown().any { it.name == "timetable" }
+        waitUntil("the selection is saved for recovery") { pending(first) }
+
+        first.relaunched().use { second ->
+            val data = second.data
+            val expired = File(second.context.noBackupFilesDir, "PickedDocuments/${period.schoolYear - 1}-1/exam")
+            check(expired.parentFile!!.mkdirs())
+            expired.writeText("content://example.invalid/document/old")
+            runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+            assertTrue(data.state.value.retentionFailure)
+            assertFalse(expired.exists())
+            assertEquals(setOf(address), data.files.reservedGrants())
+            check(File(second.context.noBackupFilesDir, "school-data-period.json").delete())
+            onMain { data.enterForeground() }
+            waitUntil("the grant survives cleanup and the selection is acknowledged") {
+                data.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark == address &&
+                    data.files.reservedGrants().isEmpty() && !pending(second)
+            }
+            assertTrue(second.context.contentResolver.persistedUriPermissions.any { it.uri == file.uri && it.isReadPermission })
+            assertEquals(1, data.files.diagnostics.snapshot.entries.count {
+                it.source == Source.timetable && it.step == Step.pipelineFinished && it.reason == FilePipeline.Reason.selection
+            })
         }
     }
 

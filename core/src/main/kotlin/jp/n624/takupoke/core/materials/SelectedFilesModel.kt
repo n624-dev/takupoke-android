@@ -126,6 +126,12 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private fun isBlocked(kind: Kind): Boolean =
         files.pipeline.isRecovering(source(kind)) || fileMonitor.isRegistering(source(kind))
 
+    /** A picker result may still be queued behind another operation, or awaiting a retry's projection. */
+    fun finishedSelection(source: Source): Boolean {
+        val current = files.pipeline.observation
+        return source in sources && source !in current.activeSources && grantsInUse(current.completed) != null
+    }
+
     internal fun grantsInUse(completed: Map<Source, FilePipeline.Status>): Set<String>? {
         if (!operation.ready || operation.busy || retired || !pendingSelections.isEmpty) return null
         // A retry can commit while the model is idle, before its projection reaches the main thread.

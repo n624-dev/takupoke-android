@@ -4,11 +4,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
@@ -17,15 +19,25 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.android.shell.AppNavigation
+import jp.n624.takupoke.android.shell.ContentView
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.AppContent
+import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
+import jp.n624.takupoke.android.testing.await
+import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.shows
+import jp.n624.takupoke.android.testing.tap
+import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.mapping.MappingRule
@@ -46,6 +58,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableSchedule
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -63,7 +76,7 @@ class TimetableScreenTest {
         L10n.language = AppLanguage.JAPANESE
     }
 
-    private val app = TestData()
+    private var app = TestData()
 
     @After fun closeData() = app.close()
 
@@ -208,6 +221,47 @@ class TimetableScreenTest {
             assertEquals(today, screen.anchor)
             assertEquals(LocalDate.of(2026, 9, 28), screen.week)
         }
+    }
+
+    @Test
+    fun savedTabsRestoreTheSelectedWeekInANewProcessUntilThePeriodIsReplaced() {
+        val restoration = StateRestorationTester(compose)
+        onMain {
+            app.data.preferences.setupPresented.value = true
+            app.data.preferences.timetableSelectedClasses.value = className
+            app.data.enterForeground()
+        }
+        restoration.setContent {
+            AppContent(remember { app.data }) { ContentView(remember { AppNavigation() }) }
+        }
+        compose.tap("tab-timetable")
+        compose.await("timetable-week-calendar")
+        val previous = compose.onAllNodesWithTag("timetable-week-previous").fetchSemanticsNodes().isNotEmpty()
+        compose.tap(if (previous) "timetable-week-previous" else "timetable-week-next")
+        val selected = SampleData.monday.plusWeeks(if (previous) -1L else 1L)
+        scrollTo("timetable-week-grid")
+        compose.onNodeWithTag("timetable-day-$selected").assertExists()
+
+        fun restore() {
+            app = app.relaunched()
+            restoration.emulateSavedInstanceStateRestore()
+            onMain { app.data.enterForeground() }
+            waitUntil("the timetable files reopen") { app.data.materials.state.value.ready }
+        }
+        restore()
+        compose.tap("tab-timetable")
+        scrollTo("timetable-week-grid")
+        compose.onNodeWithTag("timetable-day-$selected").assertExists()
+
+        app.data.database.school.write("sample", byteArrayOf(1))
+        File(app.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        restore()
+        compose.tap(shows("あとで"))
+        compose.tap("tab-timetable")
+        scrollTo("timetable-week-grid")
+        compose.onNodeWithTag("timetable-day-${SampleData.monday}").assertExists()
     }
 
     private fun specialSources(kind: SpecialScheduleKind, lessons: List<SpecialScheduleLesson>): TimetableSources {

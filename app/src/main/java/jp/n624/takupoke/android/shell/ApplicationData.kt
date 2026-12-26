@@ -23,6 +23,7 @@ import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDataRetention
 import jp.n624.takupoke.core.countdown.CountdownModel
+import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.countdown.CountdownStore
 import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.home.HomeScheduleClock
@@ -86,6 +87,8 @@ class ApplicationData(
     val preferences: AppPreferences,
     val database: SchoolDatabase = SchoolDatabase(context),
     val backgroundRefresh: BackgroundRefresh = BackgroundRefresh(context),
+    val notificationCenter: NotificationCenter = NotificationCenter(context),
+    internal val reminders: CountdownReminders = countdownReminders(context, database.personal, notificationCenter),
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -107,13 +110,12 @@ class ApplicationData(
     val homeClock = HomeScheduleClock(scope)
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 
-    val notificationCenter = NotificationCenter(context)
     val notifications = ScheduleNotifications(
         notificationCenter, preferences, NotificationBaselineStore(database.school), scope,
         main = Dispatchers.Main.immediate, background = Dispatchers.IO,
     )
 
-    private val picked = PickedDocuments(context)
+    private val picked = PickedDocuments(context, scope)
     val files: FileServices = createFileServices(context, preferences).also {
         it.reservedGrants = { legacy.documentAddresses() + picked.addresses() }
     }
@@ -126,7 +128,6 @@ class ApplicationData(
     )
     val projections = TimetableProjectionCache(suspended = true)
 
-    internal val reminders = countdownReminders(context, database.personal, notificationCenter)
     val countdown = CountdownModel(
         CountdownStore(database.personal, database.school), reminders, notificationCenter, this::countdownInputs,
     )
@@ -148,8 +149,8 @@ class ApplicationData(
 
     internal fun needsReselection(source: Source) = legacy.needsReselection(source)
 
-    internal fun selectDocument(source: Source, selection: ScopedMaterialSelection) {
-        picked.reserve(source, selection)
+    internal fun selectDocument(source: Source, selection: ScopedMaterialSelection, period: SchoolDataPeriod) {
+        picked.reserve(source, selection, period)
         deliverDocuments()
     }
 
@@ -166,7 +167,7 @@ class ApplicationData(
     private var widgetUpdateScheduled = false
 
     /** Replaced when the school data is dropped, so that an older activation cannot open the new data. */
-    private val generation get() = state.value.schoolDataGeneration
+    private var generation = UUID.randomUUID()
 
     init {
         observe()
@@ -319,6 +320,7 @@ class ApplicationData(
         val retention = SchoolDataRetention(context.noBackupFilesDir) { picked.releaseExpired(period, files) }
         var invalid = false
         val installed = withContext(Dispatchers.IO) {
+            picked.restore(period)
             try {
                 retention.installedPeriod()
             } catch (_: SchoolDataRetention.Failure.InvalidMarker) {
@@ -371,7 +373,11 @@ class ApplicationData(
     }
 
     private suspend fun stopPrivateWork(resetNotifications: Boolean): Boolean {
-        mutableState.update { it.copy(schoolDataGeneration = UUID.randomUUID()) }
+        generation = UUID.randomUUID()
+        // Cancelling a read retires model work, but doesn't invalidate the user's open screens.
+        if (resetNotifications || state.value.retentionFailure) {
+            mutableState.update { it.copy(schoolDataGeneration = it.schoolDataGeneration + 1) }
+        }
         projections.suspend()
         homeClock.suspend()
         recovery.cancel()
@@ -385,6 +391,7 @@ class ApplicationData(
         val countdownCleared = countdown.expirePrivateNotices(removeDelivered = resetNotifications)
         if (resetNotifications) notifications.resetForRetention() else notifications.suspendForUnavailableData()
         account.stopForRetention()
+        picked.suspendDelivery()
         materials.closeForRetention()
         specialSchedules.closeForRetention()
         links.resetForRetention()
@@ -406,6 +413,7 @@ class ApplicationData(
 
     fun enterBackground() {
         foreground = false
+        mutableState.update { it.copy(foregroundPeriodVerified = false) }
         schoolEvents.setSourceChecksActive(false)
         recovery.cancel()
         setFileMonitoring(false)
@@ -416,10 +424,11 @@ class ApplicationData(
     suspend fun activate() {
         if (!foreground) return
         // Hide the previous half even while an older refresh is unwinding.
-        if (state.value.ready && !readyForCurrentPeriod) mutableState.update { it.copy(ready = false) }
+        mutableState.update { it.copy(ready = it.readyForCurrentPeriod, foregroundPeriodVerified = false) }
         backgroundRun?.cancelAndJoin()
         val opening = !readyForCurrentPeriod
         if (!prepare() || !foreground) return
+        mutableState.update { it.copy(foregroundPeriodVerified = true) }
         resumeAccountData()
         // These read on their own queues, alongside the saved names and times.
         materials.loadIfNeeded()

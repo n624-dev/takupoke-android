@@ -185,8 +185,28 @@ class CountdownModel(
         commit(current.library.copy(registrations = current.library.registrations.filter { it.id != id }))
     }
 
-    suspend fun save(automatic: CountdownAutomatic, originEdit: CountdownOriginEdit? = null): Boolean = exclusive {
+    private fun CountdownLibrary.matchesAutomatic(original: CountdownLibrary, edit: CountdownOriginEdit?): Boolean {
+        val before = original.automatic
+        if (automatic.enabled != before.enabled || automatic.mode != before.mode || automatic.preferences != before.preferences) {
+            return false
+        }
+        if (edit == null) return true
+        if (edit == CountdownOriginEdit.DiscardUnlinked || edit is CountdownOriginEdit.Change && edit.useUnlinked) {
+            if (automatic.unlinkedProgressStart != before.unlinkedProgressStart) return false
+        }
+        if (edit !is CountdownOriginEdit.Change) return true
+        if (edit.key.isPrivate) return classProgressFile == original.classProgressFile
+        return automatic.customOrigins?.find { it.key == edit.key } == before.customOrigins?.find { it.key == edit.key }
+    }
+
+    suspend fun save(
+        automatic: CountdownAutomatic, original: CountdownLibrary, originEdit: CountdownOriginEdit? = null,
+    ): Boolean = exclusive {
         val library = current.library
+        if (!library.matchesAutomatic(original, originEdit)) {
+            report(tr("編集中に試験の自動表示の設定が変更されたため、保存できませんでした。設定を開き直してください。"))
+            return@exclusive false
+        }
         var next = automatic.copy(
             customOrigins = library.automatic.customOrigins,
             unlinkedProgressStart = library.automatic.unlinkedProgressStart,

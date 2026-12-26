@@ -32,7 +32,9 @@ class LaunchedApp(test: TestData, intent: Intent? = null) : AutoCloseable {
     val scenario: ActivityScenario<MainActivity>
 
     init {
-        onMain { application.startup = AppStartup(test.data.scope, { test.data.preferences }) { test.data } }
+        onMain {
+            application.startup = AppStartup(test.data.scope, { test.data.preferences }, { test.data.reminders }) { _, _ -> test.data }
+        }
         scenario = ActivityScenario.launch(intent ?: Intent(targetContext, MainActivity::class.java))
     }
 

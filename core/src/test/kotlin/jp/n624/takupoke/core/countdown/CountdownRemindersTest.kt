@@ -139,12 +139,39 @@ class CountdownRemindersTest {
         assertEquals(at("2032-06-10", 8), alarm)
     }
 
-    @Test fun `when neither write is possible the running receiver still remembers the delivery`() {
+    @Test fun `a preallocated receipt survives a restart when neither atomic write is possible`() {
         reminders.reconcile(plan(card))
+        val spare = directory.resolve("receipt.reserve")
+        assertTrue(spare.length() > 0)
+        val original = Files.createLink(directory.resolve("allocated").toPath(), spare.toPath())
         now = at("2032-06-09", 20)
         assertTrue(receipt.mkdir())
         documents.beforeWrite = { error("fictional") }
+        reminders.deliverDue()
+        assertTrue(Files.isSameFile(original, spare.toPath()))
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
+
+        delivery.shown.clear()
+        documents.beforeWrite = {}
+        assertTrue(receipt.delete())
+        now = at("2032-06-10", 8)
+        open().deliverDue()
+        assertEquals(2, delivery.sent.size)
+        assertEquals(2, delivery.sent.map { it.identifier }.distinct().size)
+        assertNull(alarm)
+    }
+
+    @Test fun `when no write is possible the running receiver still posts and remembers the delivery`() {
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        assertTrue(receipt.mkdir())
+        val spare = directory.resolve("receipt.reserve")
+        assertTrue(spare.delete())
+        assertTrue(spare.mkdir())
+        documents.beforeWrite = { error("fictional") }
         assertFailsWith<IllegalStateException> { reminders.deliverDue() }
+        assertEquals(1, delivery.sent.size)
         assertEquals(at("2032-06-10", 8), alarm)
         documents.beforeWrite = {}
         delivery.shown.clear()

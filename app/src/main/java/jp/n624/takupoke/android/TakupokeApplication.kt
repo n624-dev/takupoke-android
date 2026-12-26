@@ -4,13 +4,18 @@ import android.app.Application
 import android.content.res.Configuration
 import android.util.Log
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import jp.n624.takupoke.android.countdown.countdownReminders
 import jp.n624.takupoke.android.notifications.BackgroundRefresh
 import jp.n624.takupoke.android.notifications.BackgroundRefreshHost
 import jp.n624.takupoke.android.notifications.NotificationCenter
 import jp.n624.takupoke.android.shell.AppPreferences
 import jp.n624.takupoke.android.shell.ApplicationData
+import jp.n624.takupoke.android.shell.OkHttpNetwork
+import jp.n624.takupoke.android.shell.SchoolDatabase
 import jp.n624.takupoke.android.shell.applyAppLanguage
 import jp.n624.takupoke.android.widget.WidgetSnapshotStore
+import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.countdown.CountdownReminders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,26 +29,31 @@ import kotlinx.coroutines.withContext
 open class TakupokeApplication : Application(), BackgroundRefreshHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val backgroundRefresh by lazy { BackgroundRefresh(this) }
+    private val notificationCenter by lazy { NotificationCenter(this) }
+    private val database by lazy { SchoolDatabase(this) }
     internal lateinit var startup: AppStartup
 
-    protected open fun createData(preferences: AppPreferences) =
-        ApplicationData(this, preferences = preferences, backgroundRefresh = backgroundRefresh)
+    protected open fun createNetwork(): HttpNetwork = OkHttpNetwork()
 
     override fun onCreate() {
         super.onCreate()
         applyAppLanguage(this)
-        NotificationCenter(this).createChannels()
+        notificationCenter.createChannels()
         PDFBoxResourceLoader.init(this)
         WidgetSnapshotStore.initialize(this)
         val settings = AppPreferences.Loader { noBackupFilesDir }
-        startup = AppStartup(scope, settings::load, ::createData)
+        startup = AppStartup(scope, settings::load, {
+            countdownReminders(this, database.personal, notificationCenter)
+        }) { preferences, reminders ->
+            ApplicationData(this, createNetwork(), preferences, database, backgroundRefresh, notificationCenter, reminders)
+        }
         scope.launch { backgroundRefresh.schedule() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyAppLanguage(this)
-        NotificationCenter(this).createChannels()
+        notificationCenter.createChannels()
     }
 
     override suspend fun refreshInBackground() {
@@ -58,8 +68,12 @@ open class TakupokeApplication : Application(), BackgroundRefreshHost {
 internal class AppStartup(
     private val scope: CoroutineScope,
     private val load: suspend () -> AppPreferences,
-    private val createData: (AppPreferences) -> ApplicationData,
+    createReminders: () -> CountdownReminders,
+    private val createData: (AppPreferences, CountdownReminders) -> ApplicationData,
 ) {
+    /** Alarms can deliver before settings are available, using the same receipts and delivery signal. */
+    val reminders by lazy(createReminders)
+
     data class State(val data: ApplicationData? = null, val failed: Boolean = false)
 
     private val mutableState = MutableStateFlow(State())
@@ -87,7 +101,7 @@ internal class AppStartup(
                 mutableState.value = State(failed = true)
                 return@launch
             }
-            mutableState.value = State(data = createData(settings))
+            mutableState.value = State(data = createData(settings, reminders))
         }
     }
 }

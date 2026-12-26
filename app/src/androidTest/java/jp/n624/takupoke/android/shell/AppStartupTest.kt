@@ -10,6 +10,8 @@ import java.util.concurrent.TimeUnit
 import jp.n624.takupoke.android.AppStartup
 import jp.n624.takupoke.android.MainActivity
 import jp.n624.takupoke.android.TakupokeApplication
+import jp.n624.takupoke.android.countdown.CountdownAlarmReceiver
+import jp.n624.takupoke.android.notifications.NotificationCenter
 import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
@@ -20,6 +22,8 @@ import jp.n624.takupoke.android.testing.targetContext
 import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.android.widget.WidgetDestination
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.countdown.CountdownAlarm
+import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkPreferencesStore
 import jp.n624.takupoke.core.widget.WidgetKind
@@ -32,9 +36,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,9 +56,17 @@ class AppStartupTest {
     private val directory = File(root, "settings").apply { mkdirs() }
     private val file = File(directory, "preferences.json")
 
-    private fun start(loader: AppPreferences.Loader = AppPreferences.Loader { directory }) = onMain {
-        AppStartup(scope, loader::load) { ApplicationData(context, ScriptedNetwork(), it) }
-            .also { application.startup = it }
+    private fun start(
+        loader: AppPreferences.Loader = AppPreferences.Loader { directory },
+        alarm: CountdownAlarm = CountdownAlarm {},
+    ) = onMain {
+        val database = SchoolDatabase(context)
+        val center = NotificationCenter(context)
+        AppStartup(scope, loader::load, {
+            CountdownReminders(database.personal, center, alarm, center::shownIdentifiers, File(root, "receipt"))
+        }) { preferences, reminders ->
+            ApplicationData(context, ScriptedNetwork(), preferences, database, notificationCenter = center, reminders = reminders)
+        }.also { application.startup = it }
     }
 
     @After fun close() {
@@ -62,6 +76,32 @@ class AppStartupTest {
             application.startup = previous
         }
         root.deleteRecursively()
+    }
+
+    @Test fun alarmFinishesEvenOnFailureWhileSettingsAreBlockedAndSharesTheAppsReminders() {
+        val resume = CountDownLatch(1)
+        val armed = CountDownLatch(2)
+        val startup = start(AppPreferences.Loader {
+            check(resume.await(15, TimeUnit.SECONDS))
+            directory
+        }) {
+            armed.countDown()
+            if (armed.count == 0L) error("fictional alarm failure")
+        }
+        val receiver = CountdownAlarmReceiver()
+        try {
+            repeat(2) {
+                val finished = CountDownLatch(1)
+                onMain { receiver.deliver(targetContext, finished::countDown) }
+                assertTrue(finished.await(3, TimeUnit.SECONDS))
+            }
+            assertEquals(0L, armed.count)
+            assertNull(startup.state.value.data)
+        } finally {
+            resume.countDown()
+        }
+        val data = runBlocking { checkNotNull(startup.awaitData()) }
+        assertSame(startup.reminders, data.reminders)
     }
 
     @Test fun slowStorageLeavesMainFreeAndWorkersWaitForMigratedSettings() {
@@ -93,14 +133,15 @@ class AppStartupTest {
     }
 
     @Test fun unreadableSettingsSurviveRetryAndTheWidgetIntentSurvivesRecreation() {
-        file.writeText("{")
+        check(file.mkdir())
         val startup = start()
         val intent = WidgetDestination.intent(targetContext, WidgetKind.schoolEvents)
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             compose.await(shows(tr("設定の読み込みまたは保存に失敗しました。端末の空き容量を確認して再試行してください。")))
             assertNull(runBlocking { startup.awaitData() })
-            assertEquals("{", file.readText())
+            assertTrue(file.isDirectory)
             scenario.recreate()
+            check(file.delete())
             file.writeText("""{"setupPresented":true,"eventsSelectedSchoolYear":"2032"}""")
             compose.tap(hasText(tr("再試行")))
             compose.await("events-year")
@@ -124,18 +165,43 @@ class AppStartupTest {
         assertEquals("3_X", data.preferences.timetableSelectedClasses.value)
     }
 
-    @Test fun aFailedMigrationKeepsTheLegacyFileUntilRetrySucceeds() {
+    @Test fun damagedSettingsAreBackedUpBeforeStartingWithDefaults() {
+        val database = SchoolDatabase(context)
+        database.personal.write("sample", byteArrayOf(7))
+        database.close()
+        val previousBackup = File(directory, "preferences.json.damaged").apply { writeText("previous") }
+        val bytes = byteArrayOf(123, -1)
+        file.writeBytes(bytes)
+        val startup = start()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.tap(hasText(tr("あとで設定")))
+            compose.await("home")
+            val data = runBlocking { checkNotNull(startup.awaitData()) }
+            assertEquals("", data.preferences.timetableSelectedClasses.value)
+            assertArrayEquals(byteArrayOf(7), data.database.personal.read("sample"))
+            runBlocking { data.preferences.flush() }
+            scenario.recreate()
+            compose.await("home")
+        }
+        assertEquals("previous", previousBackup.readText())
+        assertArrayEquals(bytes, directory.listFiles()!!.single { it != previousBackup && it.name.endsWith(".damaged") }.readBytes())
+        assertTrue(Json.parseToJsonElement(file.readText()).jsonObject.containsKey("setupPresented"))
+    }
+
+    @Test fun damagedLegacySettingsAreBackedUpAndCurrentSettingsStillOpen() {
+        file.writeText("""{"setupPresented":true,"eventsSelectedSchoolYear":"2032"}""")
         val legacy = File(directory, "settings.json")
         legacy.writeText("{")
         val startup = start()
-        assertNull(runBlocking { startup.awaitData() })
-        assertEquals("{", legacy.readText())
-        assertFalse(file.exists())
-        legacy.writeText("""{"primaryClass":"3_X"}""")
-        onMain { startup.retry() }
         val data = runBlocking { checkNotNull(startup.awaitData()) }
-        assertEquals("3_X", data.preferences.timetableSelectedClasses.value)
+        assertEquals("2032", data.preferences.eventsSelectedSchoolYear.value)
+        assertEquals("{", directory.listFiles()!!.single { it.name.endsWith(".damaged") }.readText())
         assertFalse(legacy.exists())
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.await("home")
+            scenario.recreate()
+            compose.await("home")
+        }
     }
 
     @Test fun failedLinkEditsStayPendingUntilTheLatestSettingsAreSaved() {

@@ -167,29 +167,51 @@ class CountdownModelTest {
         assertEquals(day("2032-06-25"), model.state.value.cards.single().dates?.start)
     }
 
+    @Test fun `a stale automatic editor cannot reenable reminders or replace a newer origin`() = runBlocking {
+        model.update()
+        val enabled = CountdownAutomatic(enabled = true, preferences = notifying.copy(progressEnabled = true))
+        assertTrue(model.save(enabled, model.state.value.library))
+        val original = model.state.value.library
+        val key = assertNotNull(model.state.value.automaticProgress).key
+        val edit = CountdownOriginEdit.Change(key, day("2032-06-01"), useUnlinked = false)
+        assertTrue(model.save(enabled, original, edit))
+        assertFalse(model.save(enabled, original, edit.copy(date = null)))
+        assertEquals(edit.date, model.state.value.automaticProgress?.origin?.date)
+        val disabled = enabled.copy(enabled = false)
+        assertTrue(model.save(disabled, original))
+        val saved = model.state.value.library
+        assertFalse(model.save(enabled.copy(preferences = notifying), original))
+        assertNotNull(model.state.value.feedback)
+        assertEquals(saved, open().also { it.update() }.state.value.library)
+        assertEquals(edit.date, saved.automatic.customOrigins?.single()?.date)
+        assertFalse(saved.automatic.enabled)
+        assertNull(alarm)
+    }
+
     @Test fun `the automatic school exam takes its progress from the announcement until it is changed`() = runBlocking {
         model.update()
         val automatic = CountdownAutomatic(enabled = true, preferences = notifying.copy(progressEnabled = true))
-        assertTrue(model.save(automatic))
+        assertTrue(model.save(automatic, model.state.value.library))
+        val original = model.state.value.library
         val progress = assertNotNull(model.state.value.automaticProgress)
         assertEquals(day("2032-05-27"), progress.origin.date)
         assertEquals(1, model.state.value.automaticSchoolExams.size)
 
         val late = CountdownOriginEdit.Change(progress.key, day("2032-06-10"), useUnlinked = false)
-        assertFalse(model.save(automatic, late))
+        assertFalse(model.save(automatic, original, late))
         val other = CountdownExamProgressKey.School(CountdownEventReference(2032, "other"))
-        assertFalse(model.save(automatic, CountdownOriginEdit.Change(other, day("2032-06-01"), useUnlinked = false)))
-        assertTrue(model.save(automatic, late.copy(date = day("2032-06-01"))))
+        assertFalse(model.save(automatic, original, CountdownOriginEdit.Change(other, day("2032-06-01"), useUnlinked = false)))
+        assertTrue(model.save(automatic, original, late.copy(date = day("2032-06-01"))))
         assertEquals(CountdownProgressOrigin.Custom(day("2032-06-01")), model.state.value.automaticProgress?.origin)
         assertEquals(day("2032-06-01"), model.previewAutomatic(model.state.value.library.automatic).progress?.origin?.date)
-        assertTrue(model.save(automatic, late.copy(date = null)))
+        assertTrue(model.save(automatic, model.state.value.library, late.copy(date = null)))
         assertIs<CountdownProgressOrigin.Announcement>(model.state.value.automaticProgress?.origin)
         Unit
     }
 
     @Test fun `the class exam explains missing classes and unopened documents`() = runBlocking {
         model.update()
-        model.save(CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass))
+        model.save(CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass), model.state.value.library)
         assertEquals(CountdownAvailability.noClass, model.state.value.cards.single().availability)
         inputs = inputs!!.copy(selection = CountdownClassSelection(listOf("1_1"), false))
         model.update()
