@@ -10,10 +10,14 @@ import java.io.File
 import java.time.Instant
 import jp.n624.takupoke.android.TakupokeApplication
 import jp.n624.takupoke.android.notifications.NotificationCenter
+import jp.n624.takupoke.android.shell.SchoolDatabase
 import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.countdown.CountdownAlarm
 import jp.n624.takupoke.core.countdown.CountdownReminders
-import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 fun countdownReminders(context: Context, documents: DocumentStore, center: NotificationCenter) =
     CountdownReminders(
@@ -38,15 +42,28 @@ private class SystemCountdownAlarm(private val context: Context) : CountdownAlar
 class CountdownAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
-        val reminders = (context.applicationContext as TakupokeApplication).data.reminders
-        thread(name = "countdown-reminders") {
+        val application = context.applicationContext as TakupokeApplication
+        CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
-                reminders.deliverDue()
+                val data = application.startup.awaitData()
+                withContext(Dispatchers.IO) {
+                    if (data != null) data.reminders.deliverDue() else deliverWithoutSettings(application)
+                }
             } catch (error: Exception) {
                 Log.w("Countdown", "Could not deliver the reminders", error)
             } finally {
                 pending.finish()
             }
+        }
+    }
+
+    /** Reminders need no settings, so unreadable settings must not silence them. */
+    private fun deliverWithoutSettings(context: Context) {
+        val database = SchoolDatabase(context)
+        try {
+            countdownReminders(context, database.personal, NotificationCenter(context)).deliverDue()
+        } finally {
+            database.close()
         }
     }
 }
