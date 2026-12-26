@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
@@ -60,8 +61,13 @@ import kotlinx.coroutines.launch
 fun ContentView(navigation: AppNavigation) {
     val data = LocalApplicationData.current
     val state by data.state.collectAsState()
-    val ready = state.readyForCurrentPeriod
-    val holder = rememberSaveableStateHolder()
+    val generation = state.schoolDataGeneration
+    val ready = state.readyForCurrentPeriod && navigation.schoolDataGeneration == generation
+    val holder = key(generation) { rememberSaveableStateHolder() }
+
+    LaunchedEffect(navigation, generation, state.readyForCurrentPeriod) {
+        if (state.readyForCurrentPeriod || navigation.schoolDataGeneration != null) navigation.useSchoolData(generation)
+    }
 
     WatchPeriod(data)
     Surface {

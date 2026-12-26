@@ -6,6 +6,7 @@ import java.util.UUID
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.iso8601
+import jp.n624.takupoke.core.home.HomeSchedule
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.AcquisitionAttempt
@@ -142,6 +143,44 @@ class TimetableDayScheduleTest {
         assertTrue(schedule.isInProgress(block, day, name, at("09:00:00")))
         assertFalse(schedule.isInProgress(GridBlock(1, 2, Content.Change(cancelled)), day, name, at("09:00:00")))
         assertIs<Content.Normal>(schedule(changes = changes(makeup), includesChanges = false).cards().single().content)
+    }
+
+    @Test
+    fun canonicallyEquivalentExamNamesKeepBothClocksAndTheBreak() {
+        val source = special(SpecialScheduleKind.exam, listOf("09:00〜09:40", "09:50〜10:30"))
+        val lessons = source.lessons.zip(listOf("ガ", "カ\u3099")) { lesson, name ->
+            lesson.copy(lines = listOf("架空科目$name", "架空教員$name", "架空教室$name"))
+        }
+        val schedule = schedule(specials = listOf(source.copy(lessons = lessons)))
+        val block = schedule.cards().single()
+        assertEquals("09:00〜10:30", schedule.cardTime(block, day, name))
+        assertEquals(listOf(540 until 580, 590 until 630), schedule.activityMinuteRanges(block, day, name))
+        assertTrue(schedule.isInProgress(block, day, name, at("09:20:00")))
+        assertFalse(schedule.isInProgress(block, day, name, at("09:45:00")))
+    }
+
+    @Test
+    fun mergedSpecialDetailsKeepTheInstructionsOfEachPeriod() {
+        for (kind in SpecialScheduleKind.entries) {
+            val source = special(kind, listOf("09:00〜09:40", "09:50〜10:30"))
+            val lessons = source.lessons.map { it.copy(lines = it.lines + listOf("架空教室A", "架空持ち物${it.period}")) }
+            val special = source.copy(lessons = lessons, consecutiveTimes = mapOf("1-2" to "09:00〜10:30"))
+            val schedule = schedule(specials = listOf(special))
+            val home = HomeSchedule(TimetablePresentation(schedule, null), day, listOf(name), international = false)
+            val block = home.groups.single().blocks.single()
+            val detail = assertIs<HomeSchedule.Selection.Special>(home.selection(block, name)).selection
+            assertEquals(mapOf(lessons[0].lines to listOf(1), lessons[1].lines to listOf(2)), detail.originalCells)
+            assertEquals(listOf(540 until 630), schedule.activityMinuteRanges(block, day, name))
+        }
+    }
+
+    @Test
+    fun emptyRowsRespectExamClocksAndNeverCoverAConfirmedLesson() {
+        val source = special(SpecialScheduleKind.exam, listOf("08:00〜08:35", "08:40〜09:15", "09:20〜09:55"))
+        val exam = source.copy(lessons = source.lessons.takeLast(1), periodTimes = source.periodTimes - 2)
+        val schedule = schedule(specials = listOf(exam))
+        val rows = schedule.personalEventPeriods(day, listOf(day), 3, listOf(name), international = false)
+        assertEquals(listOf(480 until 515, null, 560 until 595), rows)
     }
 
     @Test

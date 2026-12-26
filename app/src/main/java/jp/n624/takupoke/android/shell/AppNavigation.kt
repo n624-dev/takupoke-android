@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import java.util.UUID
 import jp.n624.takupoke.android.countdown.CountdownNotificationDestination
 import jp.n624.takupoke.android.events.SchoolEventsSettingsView
 import jp.n624.takupoke.android.widget.WidgetDestination
@@ -21,6 +22,20 @@ class AppNavigation : ViewModel() {
     var todayRequest by mutableStateOf(false)
     var updateRequest by mutableStateOf<ScheduleUpdateNotice?>(null)
     private val navigators = AppTab.entries.associateWith { Navigator() }
+    var schoolDataGeneration by mutableStateOf<UUID?>(null)
+        private set
+
+    /** A destination can hold a whole lesson even when its tab is not composed. */
+    fun useSchoolData(generation: UUID) {
+        if (schoolDataGeneration == generation) return
+        if (schoolDataGeneration != null) {
+            navigators.values.forEach { it.popToRoot() }
+            updateRequest = null
+            todayRequest = false
+            showingSetup = false
+        }
+        schoolDataGeneration = generation
+    }
 
     fun navigator(tab: AppTab): Navigator = navigators.getValue(tab)
 

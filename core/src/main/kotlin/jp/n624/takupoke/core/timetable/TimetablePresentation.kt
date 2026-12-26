@@ -101,6 +101,10 @@ data class SpecialSelection(
     val startPeriod: Int,
     val endPeriod: Int,
     val timeRange: String?,
+    val continuation: List<TimetableSchedule.GridBlock.Content>,
     val classNames: List<String> = emptyList(),
     val id: UUID = UUID.randomUUID(),
-)
+) {
+    val originalCells = (listOf(item) + continuation.filterIsInstance<TimetableSchedule.GridBlock.Content.Special>().map { it.item })
+        .groupBy({ it.lesson.lines }, { it.lesson.period })
+}

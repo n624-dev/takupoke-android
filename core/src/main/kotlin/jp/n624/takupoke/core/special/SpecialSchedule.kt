@@ -43,6 +43,13 @@ data class SpecialScheduleLesson(
     val subject: String get() = lines.getOrElse(0) { "" }
     val teacher: String get() = lines.getOrElse(1) { "" }
     val room: String get() = lines.getOrElse(2) { "" }
+
+    internal fun sameNames(other: SpecialScheduleLesson): Boolean =
+        sameText(subject, other.subject) && sameText(teacher, other.teacher) && sameText(room, other.room)
+
+    /** Swift compares strings by canonical equivalence. */
+    private fun sameText(a: String, b: String): Boolean =
+        a == b || Normalizer.normalize(a, Normalizer.Form.NFC) == Normalizer.normalize(b, Normalizer.Form.NFC)
 }
 
 /**
@@ -120,8 +127,7 @@ data class SpecialScheduleAnalysis(
         fun sameLesson(lesson: SpecialScheduleLesson): Boolean =
             lesson.page == anchor.page &&
                 (lesson.sourceClassName ?: lesson.className) == (anchor.sourceClassName ?: anchor.className) &&
-                sameText(lesson.subject, anchor.subject) && sameText(lesson.teacher, anchor.teacher) &&
-                sameText(lesson.room, anchor.room)
+                lesson.sameNames(anchor)
 
         val separateCells = covered.all { it.spanStart == it.period && it.spanEnd == it.period && sameLesson(it) }
         val continuesOutside = sameDay.any {
@@ -241,10 +247,6 @@ data class SpecialScheduleAnalysis(
 
         fun strictSlotCount(scopes: List<SpecialScheduleScope>, periods: Int): Int =
             scopes.sumOf { it.classes.size * it.dates.size * periods }
-
-        /** Swift compares strings by canonical equivalence. */
-        private fun sameText(a: String, b: String): Boolean =
-            a == b || Normalizer.normalize(a, Normalizer.Form.NFC) == Normalizer.normalize(b, Normalizer.Form.NFC)
     }
 }
 

@@ -76,6 +76,7 @@ internal fun TimetableWeekPage(
     grid: WeekGrid,
     builder: WeekGridBuilder,
     displayed: Boolean,
+    resetScroll: Boolean,
     accent: Color,
     personalEventsShown: Boolean,
     actions: TimetableGridActions,
@@ -83,8 +84,8 @@ internal fun TimetableWeekPage(
 ) {
     val content = builder.content
     val scroll = rememberScrollState()
-    // A week that is left is seen from its start the next time.
-    LaunchedEffect(displayed) { if (!displayed) scroll.scrollTo(0) }
+    // Keep the departing columns in place until the slide finishes.
+    LaunchedEffect(resetScroll) { if (resetScroll) scroll.scrollTo(0) }
     ScrollToDay(grid, builder, scroll, focusDay)
     Column(Modifier.fillMaxWidth()) {
         val label = tr("%@の週の時間割", TimetableDisplayText.classNames(content.classes))
@@ -152,7 +153,8 @@ private fun PeriodHeading(grid: WeekGrid) {
 @Composable
 private fun PeriodColumn(grid: WeekGrid, builder: WeekGridBuilder) {
     if (grid.eventsOnly) {
-        Spacer(Modifier.height(grid.rows.total.dp))
+        val height = if (grid.rows.boxes.isEmpty()) grid.rowHeight else grid.rows.total
+        Spacer(Modifier.height(height.dp))
         return
     }
     val texts = builder.texts

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import java.util.UUID
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDataRetention
 import jp.n624.takupoke.core.status.NetworkPathState
@@ -22,6 +23,8 @@ data class ApplicationState(
     val recoveredRetention: String? = null,
     /** Null before the first report. */
     val networkPath: NetworkPathState? = null,
+    /** Changes when the private models and any screens holding copies of their data must be discarded. */
+    val schoolDataGeneration: UUID = UUID.randomUUID(),
 ) {
     val readyForCurrentPeriod: Boolean get() = ready && loadedPeriod == SchoolDataPeriod.current()
     val retentionFailure: Boolean get() = retentionFailureReason != null
