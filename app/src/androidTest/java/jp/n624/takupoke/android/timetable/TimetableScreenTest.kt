@@ -7,9 +7,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -31,6 +35,7 @@ import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.scrollList
 import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
 import jp.n624.takupoke.android.testing.waitUntil
@@ -392,6 +397,71 @@ class TimetableScreenTest {
         compose.onNodeWithTag("timetable-week-previous").performClick()
         compose.waitForIdle()
         assertEquals(monday, state.week)
+    }
+
+    @Test
+    fun weekendTodayRequestKeepsNormalModeAndOpensTheContainingWeek() {
+        val sunday = monday.plusDays(6)
+        val weekend = TimetableScreenState(sunday)
+        val withWeekend = sources.copy(events = holidays(5L..6L).events)
+        settings.includesChanges.value = false
+        compose.setContent {
+            AppContent(app.data) {
+                CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                    TimetableScreen(withWeekend, settings, PersonalEventsState(), destinations, { sunday }, weekend, todayRequested = true)
+                }
+            }
+        }
+        compose.onNodeWithTag("timetable-layer-changes").assertIsNotSelected()
+        compose.onNodeWithTag("timetable-week-calendar").assertContentDescriptionEquals("4月12日から4月18日")
+        scrollTo("timetable-week-grid")
+        compose.onNodeWithTag("timetable-day-2032-04-12").assertExists()
+        compose.onNodeWithTag("timetable-day-2032-04-18").assertExists()
+        assertEquals(monday, weekend.week)
+        assertEquals(false, settings.includesChanges.value)
+    }
+
+    @Test
+    fun weekAndModeControlsUseTheCurrentWording() {
+        show()
+        for (text in listOf("表示クラス", "週の時間割", "前週", "翌週")) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed()
+        }
+        val changes = compose.onNode(hasTestTag("timetable-layer-changes") and hasText("変更"))
+        changes.assertIsSelected().performClick().assertIsNotSelected()
+        for (text in listOf("前の週", "次の週", "変更を反映")) compose.onNodeWithText(text).assertDoesNotExist()
+    }
+
+    @Test
+    fun separatePeriodsStaySeparateInTheDetail() = checkPeriod("1,3", "1・3限", listOf(1, 3))
+
+    @Test
+    fun unsupportedPeriodKeepsItsRawText() = checkPeriod("1,?", "1,?", null)
+
+    @Test
+    fun blankPeriodIsUnrecorded() = checkPeriod("", "記載なし", null)
+
+    private fun checkPeriod(raw: String, label: String, periods: List<Int>?) {
+        val analysis = checkNotNull(sources.materials.changeAnalysis)
+        val change = analysis.records.single().copy(period = raw)
+        show(sources.copy(materials = sources.materials.copy(changeAnalysis = analysis.copy(records = listOf(change)))))
+        compose.scrollList("timetable-list", hasTestTag("change-range-all"))
+        compose.onNodeWithTag("change-range-all").performClick().assertIsSelected()
+        assertEquals("全件", settings.changeRange.value)
+        compose.scrollList("timetable-list", hasTestTag("change-list-row"))
+        compose.onAllNodesWithTag("change-list-row").assertCountEquals(1)
+        if (periods == null) compose.onNodeWithText("時間割・ホームに未反映").assertExists()
+        compose.onNodeWithTag("change-list-row").performClick()
+        compose.onNode(hasText("時限") and hasText(label)).performScrollTo().assertIsDisplayed()
+        val selection = (state.detail as TimetableDetail.Change).selection
+        assertEquals(raw, selection.change.period)
+        assertEquals(periods, selection.change.detailPeriods)
+        val expected = if (periods == null) emptyList() else listOf(lesson(1, "架空科目A"), lesson(3, "架空科目B"))
+        assertEquals(expected, selection.baseLessons)
+        assertTrue(selection.baseSpecialLessons.isEmpty())
+        assertTrue(selection.relatedChanges.isEmpty())
+        val warning = compose.onNodeWithText("対象時限を特定できないため、時間割とホームには反映していません。")
+        if (periods == null) warning.performScrollTo().assertIsDisplayed() else warning.assertDoesNotExist()
     }
 
     @Test

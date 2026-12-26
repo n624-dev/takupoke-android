@@ -1,17 +1,28 @@
 package jp.n624.takupoke.android.shell
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Looper
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import jp.n624.takupoke.android.AppStartup
 import jp.n624.takupoke.android.MainActivity
 import jp.n624.takupoke.android.TakupokeApplication
+import jp.n624.takupoke.android.account.PendingSignIn
+import jp.n624.takupoke.android.account.SignInCallbackActivity
 import jp.n624.takupoke.android.countdown.CountdownAlarmReceiver
 import jp.n624.takupoke.android.notifications.NotificationCenter
 import jp.n624.takupoke.android.testing.ScriptedNetwork
@@ -26,6 +37,8 @@ import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.android.widget.WidgetClockReceiver
 import jp.n624.takupoke.android.widget.WidgetDestination
 import jp.n624.takupoke.android.widget.WidgetSnapshotReader
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.common.SchoolDataPeriod
@@ -40,9 +53,17 @@ import jp.n624.takupoke.core.countdown.CountdownReminder
 import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkPreferencesStore
+import jp.n624.takupoke.core.mapping.MappingOIDC
+import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.MaterialRecord
+import jp.n624.takupoke.core.materials.MaterialSource
+import jp.n624.takupoke.core.notifications.NotificationBaselineStore
 import jp.n624.takupoke.core.notifications.NotificationCategory
 import jp.n624.takupoke.core.notifications.NotificationContent
 import jp.n624.takupoke.core.notifications.NotificationDelivery
+import jp.n624.takupoke.core.notifications.ScheduleNotifications
+import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 import jp.n624.takupoke.core.personal.PersonalEventSettings
 import jp.n624.takupoke.core.widget.WidgetAppGroup
 import jp.n624.takupoke.core.widget.WidgetKind
@@ -114,6 +135,81 @@ class AppStartupTest {
             application.startup = previous
         }
         root.deleteRecursively()
+    }
+
+    @Test fun onlyAPrivateCountIsPostedForChangesAfterTheFirstImport() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                targetContext.packageName, Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        val center = NotificationCenter(context)
+        center.createChannels()
+        val manager = targetContext.getSystemService(NotificationManager::class.java)
+        val id = ScheduleUpdateNotice.Kind.changes.identifier
+        fun notices() = manager.activeNotifications.filter { it.tag == id }
+        val now = Instant.parse("2032-10-15T01:00:00Z")
+        val preferences = MemoryPreferences().apply {
+            boolean("notifyScheduleChanges").value = true
+            string("timetableSelectedClasses").value = "3_ZZ"
+        }
+        val model = ScheduleNotifications(
+            center, preferences, NotificationBaselineStore(MemoryDocumentStore()), scope, Dispatchers.Main.immediate, Dispatchers.IO,
+        ) { now }
+        suspend fun reconcile(subject: String, digest: String) {
+            val change = ScheduleChange("2032-10-20", "3_ZZ", "1", "", subject, "", "", "", "", "")
+            val analysis = ChangeAnalysis(
+                sourceDigest = digest, sourceName = "changes.xlsx", defaultYear = 2032, parsedAt = now, records = listOf(change),
+            )
+            val record = MaterialRecord(
+                kind = MaterialKind.changes, source = MaterialSource(selectionID = "selection"), originalName = "changes.xlsx",
+                storedName = "stored.xlsx", byteCount = 1, digest = digest, acquiredAt = now,
+            )
+            model.reconcile(
+                MaterialLibraryState(records = listOf(record), changeAnalysis = analysis),
+                emptyMap(), emptyMap(), SchoolDataPeriod.current(now),
+            )
+        }
+        try {
+            reconcile("架空科目A", "a")
+            assertTrue(notices().isEmpty())
+            reconcile("架空科目B", "b")
+            waitUntil("the change notification arrives", seconds = 5) { notices().isNotEmpty() }
+            val notice = notices().single().notification
+            assertEquals(Notification.VISIBILITY_PRIVATE, notice.visibility)
+            val count = tr("%lld件の時間割変更を確認してください。", 1)
+            assertEquals(tr("時間割変更があります"), notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(count, notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            assertEquals(count, notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertFalse(notice.extras.toString().contains("架空科目"))
+            model.setEnabled(changes = true, value = false)
+            waitUntil("disabling changes removes the notice", seconds = 5) { notices().isEmpty() }
+            reconcile("架空科目C", "c")
+            assertTrue(notices().isEmpty())
+        } finally {
+            center.remove(listOf(id))
+        }
+    }
+
+    @Test fun installedAppDisallowsBackup() {
+        assertEquals(0, targetContext.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+    }
+
+    @Test fun aCompletedSignInNoLongerAcceptsItsOwnCallback() {
+        val request = PendingSignIn("https://example.invalid/sign-in", "fictional")
+        val callback = "${MappingOIDC.REDIRECT_URI}?state=fictional&code=fictional"
+        assertTrue(request.accepts(callback))
+        assertTrue(request.callback.complete(callback))
+        assertFalse(request.accepts(callback))
+    }
+
+    @Test fun registeredHostlessCallbackResolvesToTheSignInReceiver() {
+        val address = Uri.parse("${MappingOIDC.REDIRECT_URI}?state=fictional&code=fictional")
+        assertNull(address.host)
+        val intent = Intent(Intent.ACTION_VIEW, address).addCategory(Intent.CATEGORY_BROWSABLE)
+        assertTrue(targetContext.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
+            it.activityInfo.packageName == targetContext.packageName && it.activityInfo.name == SignInCallbackActivity::class.java.name
+        })
     }
 
     @Test fun alarmFinishesEvenOnFailureWhileSettingsAreBlockedAndSharesTheAppsReminders() {

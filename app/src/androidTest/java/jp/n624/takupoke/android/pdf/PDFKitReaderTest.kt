@@ -3,6 +3,8 @@ package jp.n624.takupoke.android.pdf
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.pdf.PDF239Grid
+import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
@@ -77,6 +79,27 @@ class PDFKitReaderTest {
         assertEquals(listOf(20.0, 25.0), page.glyphs.map { it.x })
         assertTrue(page.glyphs.all { it.y == 42.0 && it.height == 10.0 })
         assertEquals(4, page.lines.size)
+    }
+
+    @Test
+    fun mixedTypeSizesKeepTheThreeSourceLines() {
+        val page = timetable(grid + "BT /F1 12 Tf 20 75 Td (AB) Tj /F1 8 Tf (C) Tj " +
+            "/F1 12 Tf 0 -25 Td (BA) Tj 0 -25 Td (AC) Tj ET")
+        assertTrue(page.glyphs.all { it.sourceLine != null })
+        assertEquals(3, page.glyphs.map { it.sourceLine }.distinct().size)
+        val cell = PDFBox(10.0, 10.0, 190.0, 90.0)
+        assertEquals(listOf("ABC", "BA", "AC"), PDF239Grid(page).text(cell))
+        assertEquals(listOf("ABC", "BA", "AC"), PDF239Grid(page).timetableText(cell))
+    }
+
+    @Test
+    fun overprintedFragmentsAreAmbiguous() {
+        val page = timetable(grid + letters + letters)
+        val error = assertThrows(PDFParseError::class.java) {
+            PDF239Grid(page).timetableText(PDFBox(10.0, 10.0, 190.0, 90.0))
+        }
+        assertEquals(PDFParseError.Code.ambiguous, error.code)
+        assertEquals(Stage.fragmentOverlap, error.stage)
     }
 
     @Test

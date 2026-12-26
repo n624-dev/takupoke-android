@@ -91,6 +91,9 @@ class WidgetViewsTest {
                     val measured = FixedMeasure(fontScale).measure(node, width)
                     val name = "$language $kind ${place.name} $fontScale $date"
                     if (texts(node).none { it.isNotBlank() }) problems += "$name is empty"
+                    assertTrue(measured.width.isFinite() && measured.height.isFinite(), "$name: $measured")
+                    assertTrue(measured.width <= width + 0.5, "$name: ${measured.width} > $width")
+                    if (fontScale < 2 || height > 85) assertTrue(measured.height <= height + 0.5, "$name: ${measured.height} > $height")
                     // One cell at twice the text size cannot hold a line of every list; it is cut at the edge.
                     if ((fontScale < 2 || height > 85) && measured.height > height + 0.5) problems += "$name: ${measured.height} > $height high"
                     if (measured.width > width + 0.5) problems += "$name: ${measured.width} > $width wide"

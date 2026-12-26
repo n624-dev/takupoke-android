@@ -170,6 +170,37 @@ class AccountDataModelTest {
         }
     }
 
+    @Test fun replayCannotExchangeAnAlreadyConsumedCode() = runTest {
+        var consumed: String? = null
+        val auth = MappingOIDC { url, state ->
+            signIns += query(url)
+            consumed ?: "${MappingOIDC.REDIRECT_URI}?code=fictional-code&state=$state".also { consumed = it }
+        }
+        assertEquals("fictional-token", auth.accessToken(network))
+        assertEquals(listOf("/oauth/token", "/oauth/jwks"), network.requests.map { it.path })
+        auth.cancel()
+        assertFailsWith<MappingError.Authentication> { auth.accessToken(network) }
+        assertEquals(2, signIns.size)
+        assertEquals(2, network.requests.size)
+    }
+
+    @Test fun invalidCallbacksNeverReachTheNetwork() = runTest {
+        val invalid = listOf<(String) -> String>(
+            { "code=c&state=wrong" },
+            { "code=c&state=$it&state=$it" },
+            { "code=c&code=d&state=$it" },
+            { "code=c&state=$it&error=access_denied" },
+        )
+        for (response in invalid) {
+            val auth = MappingOIDC { url, state ->
+                signIns += query(url)
+                "${MappingOIDC.REDIRECT_URI}?${response(state)}"
+            }
+            assertFailsWith<MappingError.Authentication> { auth.accessToken(network) }
+            assertTrue(network.requests.isEmpty())
+        }
+    }
+
     @Test fun onlyTheExpectedCallbackIsAccepted() {
         val callback = MappingOIDC.REDIRECT_URI
         assertEquals("a+b", MappingOIDC.authorizationCode("$callback?code=a+b&state=s", "s"))
