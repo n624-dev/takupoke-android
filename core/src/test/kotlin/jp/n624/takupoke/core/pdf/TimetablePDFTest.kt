@@ -956,7 +956,7 @@ class TimetablePDFTest {
             add(1, PDFLesson("1_ZZ", 1, 2, TimetableLessonNames("T"), "T", 1))
             add(0, PDFLesson("1_ZZ", 1, 1, TimetableLessonNames("T"), "T", 1))
         }
-        for (offset in listOf(-1.25, 1.25)) for (gap in listOf(110.0, 270.0, 420.0)) {
+        for (offset in listOf(-2.5, -1.25, 1.25, 2.5)) for (gap in listOf(110.0, 270.0, 420.0)) {
             val left = horizontal(100.0, 100.0, gap - 2)
             val right = horizontal(gap + 2, 100 + offset, 900.0)
             val variants = if (gap == 420.0) listOf(listOf(left), listOf(right), listOf(left, right)) else listOf(listOf(left, right))

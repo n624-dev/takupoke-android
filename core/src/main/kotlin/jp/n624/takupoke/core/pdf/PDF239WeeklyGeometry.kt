@@ -108,6 +108,9 @@ internal object PDF239WeeklyGeometry {
     private const val epsilon = 1e-7
     private const val displacement = 1.5
 
+    // No lesson fits between two strokes this close, so they are one heading rule.
+    private const val headingDisplacement = 3.0
+
     /** Follow adjacent pieces of the same divider, including pieces between period centres. */
     private fun lessonBounds(grid: PDF239Grid, box: PDFBox): PDFBox {
         fun boundary(y: Double, upper: Boolean): Double {
@@ -209,7 +212,7 @@ internal object PDF239WeeklyGeometry {
         val local = header.map { heading ->
             rules.firstOrNull {
                 grid.inspect()
-                it.y1 <= first + displacement && heading.cx in it.x1..it.x2
+                it.y1 <= first + headingDisplacement && heading.cx in it.x1..it.x2
             }?.y1
         }
         if (local.indices.filter { local[it] != null }.map { it / 8 }.distinct().size < 2) return null
