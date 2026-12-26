@@ -91,6 +91,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
     if (grades.size != 6 || classRuns.size != 17) throw unsupported(Stage.classLabel, Branch.b399)
 
     val grid = PDF239Grid(page)
+    val dividers = SpecialDividers(page, 1, isReturn = true)
     val firstClass = classRuns[0]
     val firstClassCell = grid.box(firstClass.cx, firstClass.cy)
     val gradeOwners = returnGrades(grades, classRuns, page)
@@ -118,7 +119,8 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
                 val target = geometry?.takeIf {
                     it.className == name && it.date == label.day.toString() && it.period == period
                 }
-                val boxes = boxesInRow(page, grid, row, periodXs[period - 1])
+                val x = periodXs[period - 1]
+                val boxes = boxesInRow(page, grid, row, x).map { dividers.cell(x, it) }
                 for (box in boxes) {
                     target?.begin(
                         page = page, firstClass = firstClass.box, firstClassCell = firstClassCell,
