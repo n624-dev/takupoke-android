@@ -261,6 +261,14 @@ class SpecialDocumentStoreTest {
         assertEquals(current, visible.records.getValue(exam).analysis)
         assertEquals(4, current.lessons.size)
         assertEquals(prior, SpecialScheduleStore(root).records.getValue(exam).analysis)
+
+        val adopted = assertNotNull(prior.recovery)
+        val changed = prior.copy(recovery = adopted.copy(acceptance = adopted.acceptance.copy(resultHash = "f".repeat(64))))
+        val replacement = storageJson.decodeFromString(serializer, file.readText())
+        file.writeText(storageJson.encodeToString(serializer, replacement.copy(record = record.copy(analysis = changed))))
+        val rejected = SpecialScheduleStore(root).displayableRecords()
+        assertEquals(setOf(exam), rejected.rejected)
+        assertTrue(rejected.records.isEmpty())
     }
 
     @Test
@@ -280,7 +288,9 @@ class SpecialDocumentStoreTest {
         val file = root.resolve("examReturn.json")
         val serializer = StoredSpecialSchedule.serializer()
         val saved = storageJson.decodeFromString(serializer, file.readText())
+        assertEquals(accepted, RecoveryConversion.projectedSpecial(accepted.copy(version = 39), doc.pdfHash))
         val legacy = accepted.copy(version = 38)
+        assertNull(RecoveryConversion.projectedSpecial(legacy, doc.pdfHash))
         val text = storageJson.encodeToString(serializer, saved.copy(record = assertNotNull(saved.record).copy(analysis = legacy)))
         file.writeText(text)
         val reopened = SpecialScheduleStore(root)

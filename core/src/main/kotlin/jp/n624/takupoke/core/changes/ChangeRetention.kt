@@ -28,6 +28,12 @@ fun ChangeAnalysis.retainLastKnown(
     }
     val rejected = mutableSetOf<Change>()
     val current = records.map { Change.from(it) }.toSet()
+    val currentFingerprints = current.mapTo(mutableSetOf()) { it.fingerprint }
+    undone.removeAll(currentFingerprints)
+    val settled = records.mapNotNull { record ->
+        val row = record.sourceRow ?: return@mapNotNull null
+        if (row in pendingRows) null else row to record.originalRowFingerprint
+    }.toMap()
 
     val retained = (listOf(previous.asEdition()) + previous.retainedRecords).mapNotNull { edition ->
         val reinterpreted = edition.sourceDigest == sourceDigest && edition.parserVersion < version
@@ -37,9 +43,13 @@ fun ChangeAnalysis.retainLastKnown(
             if (!unseen.coverage.includes(record)) return@mapNotNull null
             val identity = Change.from(record)
             if (decisions.include(record, edition, sourceRows)) {
-                undone += identity.fingerprint
+                if (identity.fingerprint !in currentFingerprints) undone += identity.fingerprint
                 return@mapNotNull null
             }
+            // A confirmed correction replaces the same physical row, even under another row's pending 「全」.
+            if (edition.sourceDigest == sourceDigest && record.sourceRow != null && record.originalRowFingerprint != null &&
+                settled[record.sourceRow] == record.originalRowFingerprint
+            ) return@mapNotNull null
             if (reinterpreted && record.personallyEdited != true && possiblyPending(record)) {
                 rejected += identity
                 return@mapNotNull null
