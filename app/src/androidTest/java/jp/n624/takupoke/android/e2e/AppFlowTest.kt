@@ -496,7 +496,8 @@ class AppFlowTest {
                 // The resources keep this package also where the controller itself has another name.
                 deny = listOf(root.packageName, "com.android.permissioncontroller").distinct()
                     .flatMap { root.findAccessibilityNodeInfosByViewId("$it:id/permission_deny_button") }.firstOrNull()
-                deny != null
+                // The dialog is reported before it is drawn.
+                deny?.let { it.isVisibleToUser && it.isEnabled && it.isClickable } == true
             }
             val button = checkNotNull(deny)
             assertTrue(button.isVisibleToUser && button.isEnabled && button.isClickable)
