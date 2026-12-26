@@ -6,7 +6,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import jp.n624.takupoke.android.materials.FileMonitorWarning
@@ -22,6 +21,7 @@ import jp.n624.takupoke.android.recovery.PDFRecoveryView
 import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
+import jp.n624.takupoke.android.shell.rememberSchoolYearInput
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
@@ -52,11 +52,14 @@ private fun FileOperationState.shown() = OperationState(
     ready, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
 )
 
-private fun checkParts(source: Source, materials: MaterialsModel?, specials: SpecialSchedulesModel?, saved: AcquisitionAttempt?) =
+private fun checkParts(
+    source: Source, materials: MaterialsModel?, specials: SpecialSchedulesModel?, saved: AcquisitionAttempt?,
+    beforeCheck: () -> Boolean = { true },
+) =
     FileCheckParts(
         latestAttempt = { LatestFileAttemptRow(source, saved) },
         monitorWarning = { FileMonitorWarning(rememberFailedFileMonitors(materials, specials).filter { it == source }) },
-        check = { disabled -> SingleFileCheckSection(source, disabled) },
+        check = { disabled -> SingleFileCheckSection(source, disabled, beforeCheck) },
     )
 
 @Composable
@@ -66,8 +69,11 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
-    val preference = preferences.changeDefaultSchoolYear
-    var year by rememberSaveable { mutableStateOf(preference.value) }
+    val input = rememberSchoolYearInput(
+        preferences.changeDefaultSchoolYear,
+        parse = { ChangeNormalizer.effectiveSchoolYear(it, SchoolDate.today()) },
+        onYearChanged = model::dismissPreview,
+    )
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
     val today = SchoolDate.today()
@@ -77,30 +83,22 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
             status = model.fileStatus(MaterialKind.changes, observation),
             operation = state.operation.shown(),
             failureMessage = model.changeFailureMessage,
-            yearText = year,
+            yearText = input.text,
             currentSchoolYear = today.schoolYear,
-            defaultYear = ChangeNormalizer.effectiveSchoolYear(year, today),
+            defaultYear = input.year,
             selectedClass = selectedClass,
         ),
         ChangeAnalysisActions(
-            analyze = { model.analyzeChanges() },
-            openEditor = { model.openChangeEditor() },
-            refresh = { model.refresh(MaterialKind.changes) },
-            chooseFile = { choose(FileSelectionRequest(Source.changes)) },
+            analyze = { if (input.commit()) model.analyzeChanges() },
+            openEditor = { if (input.commit()) model.openChangeEditor() },
+            refresh = { if (input.commit()) model.refresh(MaterialKind.changes) },
+            chooseFile = { if (input.commit()) choose(FileSelectionRequest(Source.changes)) },
             cancel = { model.cancelCurrentOperation() },
-            setYear = { text ->
-                year = text
-                val date = SchoolDate.today()
-                val next = ChangeNormalizer.effectiveSchoolYear(text, date)
-                if (next != null) {
-                    val previous = ChangeNormalizer.effectiveSchoolYear(preference.value, date)
-                    preference.value = text
-                    if (next != previous) model.dismissPreview()
-                }
-            },
+            setYear = input.edit,
+            commitYear = input.commit,
             selectClass = { preferences.changeAnalysisSelectedClass.value = it },
         ),
-        checkParts(Source.changes, model, null, state.library.attempts[MaterialKind.changes.rawValue]),
+        checkParts(Source.changes, model, null, state.library.attempts[MaterialKind.changes.rawValue], input.commit),
         mappings::names,
         navigator::pop,
     )
