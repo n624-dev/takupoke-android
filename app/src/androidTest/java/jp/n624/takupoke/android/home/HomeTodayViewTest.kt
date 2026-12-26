@@ -28,6 +28,7 @@ import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFAnalysis
+import jp.n624.takupoke.core.pdf.PDFEventClassification
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.pdf.PDFSchoolEvent
 import jp.n624.takupoke.core.personal.PersonalEvent
@@ -167,6 +168,31 @@ class HomeTodayViewTest {
         compose.onNodeWithText("クラスを選択").performClick()
         compose.onNodeWithTag("home-open-timetable").performClick()
         assertEquals(listOf("retry", "class", "timetable"), calls)
+    }
+
+    @Test
+    fun makeUpDayDistinguishesUnregisteredLessonsFromAnEmptyDay() {
+        val event = PDFSchoolEvent(
+            "2032-04-05", "全クラス", "架空補講日", page = 0, apiTag = "補講日",
+            classification = PDFEventClassification(PDFEventClassification.EventType.supplementary),
+        )
+        val makeUp = events.copy(events = listOf(event))
+        show(today(timetable, events = makeUp))
+        compose.onNodeWithText("補講の登録はありません。").assertIsDisplayed()
+        compose.onAllNodesWithText("授業はありません。").assertCountEquals(0)
+        compose.onAllNodesWithTag("home-lesson-row").assertCountEquals(0)
+
+        state = today(timetable, changes("補講"), makeUp)
+        compose.onAllNodesWithText("補講の登録はありません。").assertCountEquals(0)
+        compose.onAllNodesWithTag("home-lesson-row").assertCountEquals(1)
+        val block = state.home.groups.single().blocks.single()
+        assertEquals(3 to 3, block.startPeriod to block.endPeriod)
+        compose.onNodeWithText("架空科目C", useUnmergedTree = true).assertIsDisplayed()
+
+        state = today(timetable, changes = null, events = makeUp)
+        compose.onNodeWithText("時間割変更の解析結果がありません。").assertIsDisplayed()
+        compose.onAllNodesWithText("補講の登録はありません。").assertCountEquals(0)
+        compose.onAllNodesWithText("授業はありません。").assertCountEquals(0)
     }
 
     @Test

@@ -53,6 +53,7 @@ import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleLesson
+import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleScope
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.status.DataUpdateState
@@ -497,6 +498,85 @@ class SelectedFilesTest {
         val specials = next.specials.state.value.scheduleAnalyses
         assertEquals(2, specials.size)
         assertTrue(specials.all { it.version == SpecialScheduleAnalysis.parserVersion })
+    }
+
+    @Test
+    fun missingExamCopyKeepsTheAcceptedLessonsAndReservation() = checkUnavailableExamCopy(missing = true)
+
+    @Test
+    fun damagedExamCopyKeepsTheAcceptedLessonsAndReservation() = checkUnavailableExamCopy(missing = false)
+
+    private fun checkUnavailableExamCopy(missing: Boolean) {
+        val now = Instant.parse("2032-06-01T03:00:00Z")
+        val kind = SpecialScheduleKind.exam
+        fun openFiles() = open(currentPeriod = { SchoolDataPeriod.current(now) }, now = { now })
+        val first = openFiles()
+        first.selectExam()
+        val accepted = first.specials.state.value.records.getValue(kind).copy(acquiredAt = now)
+        val old = assertNotNull(saveOldSpecial(at = now).record)
+        val documents = MemoryDocumentStore()
+        val store = CountdownStore(documents, MemoryDocumentStore())
+        val preferences = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+        store.save(CountdownLibrary(automatic = CountdownAutomatic(true, CountdownExamMode.selectedClass, preferences)))
+        val delivery = FakeCountdownDelivery()
+        var alarm: Instant? = null
+        val reminders = CountdownReminders(documents, delivery, { alarm = it }, { emptySet() }, root.resolve("receipt")) { now }
+        var state = first.specials.state.value.copy(records = mapOf(kind to accepted))
+        val countdown = CountdownModel(store, reminders, delivery, {
+            CountdownInputs(
+                loadedPeriod = SchoolDataPeriod.current(now), selection = CountdownClassSelection(listOf("3_1"), false),
+                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.countdownAvailability, state.scheduleAnalyses),
+            )
+        }, main = main, now = { now })
+        onMain { countdown.update() }
+        val target = countdown.state.value.cards.single().noticeTarget
+        val expected = Instant.parse("2032-06-06T11:00:00Z")
+        assertEquals(expected, alarm)
+
+        provider.documents.clear()
+        val file = state.urls.getValue(kind)
+        if (missing) check(file.delete()) else file.writeBytes(pdf("B"))
+        val reopened = openFiles()
+        state = reopened.specials.state.value
+        assertEquals(old, state.records[kind])
+        assertEquals((1..6).toSet(), state.scheduleAnalyses.single().periodTimes.keys)
+        assertEquals(listOf(Triple("2032-06-07", 1, "架空科目A")), state.scheduleAnalyses.single().lessons.map {
+            Triple(it.date, it.period, it.subject)
+        })
+        if (missing) {
+            assertNull(state.urls[kind])
+            assertNull(state.analysisPDFURLs[kind])
+        }
+        onMain { countdown.update() }
+        val card = countdown.state.value.automaticCandidates.single()
+        assertEquals(CountdownAvailability.previousResult, card.availability)
+        assertEquals(target, card.noticeTarget)
+        assertEquals(listOf("架空科目A"), card.classSubjects)
+        assertEquals(expected, alarm)
+
+        fun reject(record: SpecialScheduleRecord, reason: CountdownAvailability) {
+            state = reopened.specials.state.value
+            onMain { countdown.update() }
+            assertEquals(expected, alarm)
+            state = state.copy(records = mapOf(kind to record), scheduleAnalyses = listOf(record.analysis))
+            onMain { countdown.update() }
+            assertEquals(reason, countdown.state.value.cards.single().availability)
+            assertNull(alarm)
+        }
+        reject(old.copy(digest = "other"), CountdownAvailability.analysisFailed)
+        reject(old.copy(analysis = old.analysis.copy(version = 34)), CountdownAvailability.analysisFailed)
+        val future = old.analysis.copy(version = SpecialScheduleAnalysis.parserVersion + 1)
+        reject(old.copy(analysis = future), CountdownAvailability.analysisFailed)
+        reject(old.copy(acquiredAt = Instant.parse("2032-03-31T03:00:00Z")), CountdownAvailability.expired)
+        state = reopened.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(expected, alarm)
+        onMain { reopened.specials.removeSelection(kind) }
+        reopened.settle()
+        state = reopened.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(CountdownAvailability.noDocument, countdown.state.value.cards.single().availability)
+        assertNull(alarm)
     }
 
     @Test

@@ -128,7 +128,10 @@ private fun ClassRows(group: HomeSchedule.ClassGroup, state: HomeTodayState, sel
     }
     // The event titles are already shown once above all classes.
     val confirmedEmpty = group.isEmpty && !state.namesUnavailable && home.schedule.changes != null && state.eventsAvailable
-    if (confirmedEmpty) Status(tr("授業はありません。"))
+    if (confirmedEmpty) {
+        val plan = home.schedule.sourceIndex.plan(home.day)
+        Status(if (plan.isSupplementary && !plan.isNoClass) tr("補講の登録はありません。") else tr("授業はありません。"))
+    }
     group.blocks.forEach { block ->
         HomeLessonRow(
             block = block,

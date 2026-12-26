@@ -29,6 +29,13 @@ data class StoredSpecialSchedule(
 class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = SelectedFileStorage.Companion::replaceAtomically) {
     private val storage = SelectedFileStorage(
         root, SpecialScheduleKind.entries.map { it.name }, StoredSpecialSchedule.serializer(), ::storedNames, ::isValid, replace,
+        requiredNames = { value ->
+            // A validated exam result can still supply lessons after its private copy disappears.
+            val record = value.record
+            if (record?.kind == SpecialScheduleKind.exam && record.analysis.recovery == null) {
+                storedNames(value) - record.storedName
+            } else storedNames(value)
+        },
     )
     val files: File get() = storage.files
     val wasPartiallyRecovered: Boolean get() = storage.wasPartiallyRecovered
@@ -268,8 +275,8 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         private const val RETURN_DATES = 5
         private const val RETURN_CLASSES = 17
 
-        /** The first version whose data this app saved. */
-        private const val MINIMUM_VERSION = 35
+        /** From the first version this app saved through the current parser. */
+        internal val readableVersions = 35..SpecialScheduleAnalysis.parserVersion
 
         private fun invalidState() = MaterialError(MaterialError.Code.invalidState)
 
@@ -298,7 +305,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
                 classes.size == analysis.coveredClasses.size && (!isReturn || dates.size == RETURN_DATES && classes.size == RETURN_CLASSES)
             val validTimes = analysis.hasValidConsecutiveTimes && analysis.periodTimes.size == count &&
                 (if (dedicated == null) !isReturn || analysis.recovery != null else dedicated in dates)
-            return analysis.version in MINIMUM_VERSION..SpecialScheduleAnalysis.parserVersion && validScope && validTimes &&
+            return analysis.version in readableVersions && validScope && validTimes &&
                 (analysis.strictComparisonCoverage == null || analysis.validStrictComparisonCoverage) && analysis.lessons.isNotEmpty() &&
                 analysis.lessons.all { lesson ->
                     lesson.period in 1..count && lesson.spanStart in 1..lesson.period && lesson.spanEnd in lesson.period..count &&
