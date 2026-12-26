@@ -14,6 +14,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -25,7 +26,7 @@ class PersonalEventsModelTest {
     private val first = PersonalCalendar("a", "架空カレンダーA", "架空アカウント", "1")
     private val second = PersonalCalendar("b", "架空カレンダーB", "架空アカウント", "1")
 
-    private class Source(var current: PersonalEventsAccess, var available: List<PersonalCalendar>) : PersonalEventSource {
+    private class Source(val asynchronous: Boolean, var current: PersonalEventsAccess, var available: List<PersonalCalendar>) : PersonalEventSource {
         var answer = PersonalEventsAccess.allowed
         var requests = 0
         var reads = 0
@@ -48,7 +49,7 @@ class PersonalEventsModelTest {
         }
 
         override suspend fun events(calendars: Set<String>, start: Instant, end: Instant): List<PersonalEvent> {
-            delay(1)
+            if (asynchronous) delay(1)
             if (fails) throw PersonalEventsReadException()
             val from = LocalDate.of(2026, 12, 21).dateInJapan(9)!!
             return calendars.sorted().map { id ->
@@ -68,9 +69,13 @@ class PersonalEventsModelTest {
         fun titles(day: LocalDate) = model.state.value.items(day).map { it.event.title }
     }
 
-    private fun source(access: PersonalEventsAccess = PersonalEventsAccess.notDetermined) = Source(access, listOf(first, second))
+    private fun bothResponses(test: suspend TestScope.(() -> Source) -> Unit) {
+        for (asynchronous in listOf(true, false)) runTest {
+            test { Source(asynchronous, PersonalEventsAccess.notDetermined, listOf(first, second)) }
+        }
+    }
 
-    @Test fun startsOffWithoutAskingOrReading() = runTest {
+    @Test fun startsOffWithoutAskingOrReading() = bothResponses { source ->
         val setup = Setup(this, source())
         setup.model.show(monday, UUID.randomUUID())
         advanceUntilIdle()
@@ -82,7 +87,7 @@ class PersonalEventsModelTest {
         assertEquals(PersonalEventsModel.WidgetEvents.Off, setup.model.widgetEvents(setOf(monday)))
     }
 
-    @Test fun showsOnlyChosenCalendarsAndForgetsThemWhenTurnedOff() = runTest {
+    @Test fun showsOnlyChosenCalendarsAndForgetsThemWhenTurnedOff() = bothResponses { source ->
         val setup = Setup(this, source())
         val model = setup.model
         model.show(monday, UUID.randomUUID())
@@ -109,7 +114,7 @@ class PersonalEventsModelTest {
         assertEquals(setOf("b"), Setup(this, source(), setup.defaults).model.state.value.chosen)
     }
 
-    @Test fun refusalLeavesTheLinkOffAndCanBeAskedAgain() = runTest {
+    @Test fun refusalLeavesTheLinkOffAndCanBeAskedAgain() = bothResponses { source ->
         val setup = Setup(this, source().apply { answer = PersonalEventsAccess.denied })
         setup.model.setEnabled(true)
         advanceUntilIdle()
@@ -121,7 +126,7 @@ class PersonalEventsModelTest {
         assertTrue(setup.model.state.value.enabled)
     }
 
-    @Test fun readsChangesOfOtherAppsAndKeepsTheLastEventsWhenReadingFails() = runTest {
+    @Test fun readsChangesOfOtherAppsAndKeepsTheLastEventsWhenReadingFails() = bothResponses { source ->
         val setup = Setup(this, source())
         setup.model.show(monday, UUID.randomUUID())
         setup.model.setEnabled(true)
@@ -145,7 +150,7 @@ class PersonalEventsModelTest {
         assertEquals(listOf("架空講習a"), setup.titles(monday))
     }
 
-    @Test fun returningToACachedWeekKeepsItsEventsAfterAPendingRead() = runTest {
+    @Test fun returningToACachedWeekKeepsItsEventsAfterAPendingRead() = bothResponses { source ->
         val setup = Setup(this, source())
         val screen = UUID.randomUUID()
         setup.model.show(monday, screen)
@@ -162,7 +167,7 @@ class PersonalEventsModelTest {
         assertEquals(listOf("架空面談a"), setup.titles(monday))
     }
 
-    @Test fun aRemovedPermissionOrCalendarTakesTheEventsAway() = runTest {
+    @Test fun aRemovedPermissionOrCalendarTakesTheEventsAway() = bothResponses { source ->
         val setup = Setup(this, source())
         setup.model.show(monday, UUID.randomUUID())
         setup.model.setEnabled(true)
@@ -189,12 +194,12 @@ class PersonalEventsModelTest {
         assertEquals(PersonalEventsModel.WidgetEvents.Off, setup.model.widgetEvents(setOf(monday)))
     }
 
-    @Test fun theWidgetsReadTheirWeeksWithoutAScreenAndLoseTheNamesAtOnce() = runTest {
+    @Test fun theWidgetsReadTheirWeeksWithoutAScreenAndLoseTheNamesAtOnce() = bothResponses { source ->
         val defaults = MemoryPreferences()
         defaults.boolean(PersonalEventSettings.enabledKey).value = true
         defaults.boolean(PersonalEventSettings.showsInWidgetsKey).value = true
         defaults.string(PersonalEventSettings.calendarsKey).value = PersonalEventSettings.encode(setOf("a"))
-        val setup = Setup(this, source(PersonalEventsAccess.allowed), defaults)
+        val setup = Setup(this, source().apply { current = PersonalEventsAccess.allowed }, defaults)
         assertEquals(PersonalEventsModel.WidgetEvents.Pending, setup.model.widgetEvents(setOf(monday)))
         setup.model.prepareWidgetEvents(setOf(monday))
         val events = assertIs<PersonalEventsModel.WidgetEvents.Events>(setup.model.widgetEvents(setOf(monday))).value

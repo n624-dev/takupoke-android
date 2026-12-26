@@ -1681,6 +1681,94 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun workspaceReclaimsOnlyAbandonedJobCopies() {
+        val jobs = File(root, FileServices.JOBS)
+        val abandoned = PipelineWorkspace(jobs).Lease().create()
+        File(abandoned, "copy.xlsx").writeText("old")
+        val original = File(jobs, "unrelated.xlsx").apply { writeText("original") }
+        val workspace = PipelineWorkspace(jobs)
+        val active = workspace.Lease()
+        val copy = File(active.create(), "copy.xlsx").apply { writeText("active") }
+        assertFalse(abandoned.exists())
+        val other = workspace.Lease()
+        val finished = other.create()
+        other.removeAll()
+        assertFalse(finished.exists())
+        assertEquals("active", copy.readText())
+        active.removeAll()
+        assertFalse(copy.exists())
+        assertTrue(original.isFile)
+        assertEquals("original", original.readText())
+    }
+
+    @Test
+    fun differentFilesWaitForTheRefreshAndRunInSelectionOrder() {
+        val models = open()
+        models.selectTimetable()
+        val model = models.materials
+        val changes = "content://example/changes"
+        val next = "content://example/next"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        provider.documents[next] = pdf("new")
+        val reads = ConcurrentLinkedQueue<String>()
+        provider.beforeRead = { reads.add(it) }
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.refresh(MaterialKind.timetable) }
+            waitFor("the refresh starts") { reads.isNotEmpty() }
+            onMain {
+                model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes)
+                model.selectFile(ScopedMaterialSelection(next), MaterialKind.timetable)
+            }
+            assertEquals(listOf(TIMETABLE), reads.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("both queued files are read") { reads.size >= 3 }
+        models.settle()
+        assertEquals(listOf(TIMETABLE, changes, next), reads.toList())
+        assertFalse(model.state.value.busy || model.state.value.failed)
+        assertEquals(changes, model.state.value.record(MaterialKind.changes)?.source?.grant?.bookmark)
+        assertEquals(next, model.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+    }
+
+    @Test
+    fun cancellingARefreshDropsBothQueuedImportsAndLeavesTheModelUsable() {
+        val models = open()
+        models.selectTimetable()
+        val model = models.materials
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val finished = ConcurrentLinkedQueue<String>()
+        try {
+            onMain { model.refresh(MaterialKind.timetable) }
+            waitFor("the refresh starts") { provider.reads.get() == 2 }
+            onMain {
+                for (kind in listOf(MaterialKind.changes, MaterialKind.timetable)) {
+                    model.selectFile(ScopedMaterialSelection("content://example/${kind.rawValue}"), kind) {
+                        finished.add(kind.rawValue)
+                        null
+                    }
+                }
+                model.cancelCurrentOperation()
+            }
+            waitFor("the cancelled refresh releases the owner") { !model.state.value.busy }
+            assertTrue(model.state.value.operation.lastOperationWasCancelled)
+            assertEquals(listOf(MaterialKind.changes.rawValue, MaterialKind.timetable.rawValue), finished.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("cancelled reader exits") { !models.files.pipeline.isRecovering(Source.timetable) }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+        models.selectTimetable("new")
+        assertEquals(3, provider.reads.get())
+        assertFalse(model.state.value.busy || model.state.value.failed)
+        assertNull(model.state.value.record(MaterialKind.changes))
+    }
+
+    @Test
     fun aNewerPickReplacesAQueuedRetryWithoutChangingWorkbookIdentity() {
         val models = open()
         val url = "content://example/changes"

@@ -145,6 +145,27 @@ class HomeTodayViewTest {
     }
 
     @Test
+    fun identicalDoubleLessonsStaySeparateForEachClass() {
+        val classes = listOf("1_1", "1_CN")
+        val lessons = classes.flatMap { name ->
+            (1..2).map { timetable.lessons.first().copy(className = name, period = it) }
+        }
+        show(today(timetable.copy(lessons = lessons), changes = null, classes = classes))
+        compose.onNodeWithText("時間割変更の解析結果がありません。").performScrollTo().assertIsDisplayed()
+        val rows = compose.onAllNodesWithTag("home-lesson-row")
+        rows.assertCountEquals(2)
+        for ((index, name) in classes.withIndex()) {
+            compose.onNodeWithText(name.replace('_', '-')).performScrollTo().assertIsDisplayed()
+            rows[index].performScrollTo().assertContentDescriptionEquals(
+                "科目、架空科目A、時刻、08:50〜10:20、教員、架空教員A、教室、架空教室A、授業中",
+            ).performClick()
+            val selected = (selections[index] as HomeSchedule.Selection.Lesson).selection
+            assertEquals(name, selected.lesson.className)
+            assertEquals(1 to 2, selected.startPeriod to selected.endPeriod)
+        }
+    }
+
+    @Test
     fun cancelledAndMakeupLessonsAreLabelled() {
         show(today(timetable, changes("休講")))
         compose.onNodeWithText("休講", useUnmergedTree = true).assertIsDisplayed()

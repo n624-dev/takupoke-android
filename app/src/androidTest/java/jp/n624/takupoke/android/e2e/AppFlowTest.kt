@@ -3,21 +3,36 @@ package jp.n624.takupoke.android.e2e
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.time.Instant
 import java.util.UUID
+import jp.n624.takupoke.android.changes.ChangeEditorHolder
 import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
@@ -41,6 +56,7 @@ import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.special.SpecialScheduleKind
@@ -50,11 +66,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import java.io.File
 
 /**
  * Whole flows through the real activity, with made-up data and no network. Expected texts come from
@@ -85,6 +102,96 @@ class AppFlowTest {
         compose.await(shows("架空リンク1"))
     }
 
+    @Test fun punctuationKeepsTheListAndEqualSearchHitsKeepTheirCategoriesAndOrder() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        onMain { listOf("sample-2", "sample-3", "sample-5").forEach(test.data.links::hide) }
+        launch(test)
+        compose.tap("tab-links")
+        compose.await(hasText("架空リンク1"))
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextReplacement("!")
+        compose.onNodeWithText(tr("検索結果")).assertDoesNotExist()
+        compose.onNodeWithText("架空の学習").assertIsDisplayed()
+        compose.onNodeWithText("架空リンク1").assertIsDisplayed()
+        field.performTextReplacement("sample")
+        compose.await(hasText(tr("検索結果")))
+        val first = hasText("架空リンク1") and hasText("架空の学習")
+        val second = hasText("架空リンク4") and hasText("架空の生活")
+        compose.await(first, unmerged = false)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(second)
+        val a = compose.onNode(first).assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        val b = compose.onNode(second).assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        assertTrue(a.y < b.y || (a.y == b.y && a.x < b.x))
+    }
+
+    @Test fun emptyLinksOfferAcquisitionAndExplainHiddenLinks() {
+        val test = testData()
+        onMain { test.data.preferences.setupPresented.value = true }
+        launch(test)
+        compose.tap("tab-links")
+        compose.await(hasText(tr("一覧はまだ取得されていません。")))
+        compose.onNodeWithText("設定の「リンク・名称・授業時刻」から学校アカウントで取得してください。").assertDoesNotExist()
+        compose.tap(hasText(tr("リンク一覧を取得")))
+        compose.await(hasText(tr("学校アカウントで取得")))
+        compose.tap(hasContentDescription(tr("戻る")))
+        compose.tap(hasContentDescription(tr("非表示のリンク")))
+        compose.onNodeWithText(tr("非表示のリンクはありません。")).assertIsDisplayed()
+        compose.onNodeWithText(tr("再表示")).assertDoesNotExist()
+    }
+
+    @Test fun favouritesOnHomeAndInTheListShareEditingActions() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val links = test.data.links
+        val id = "sample-5"
+        val label = "架空リンク5"
+        fun preferences() = links.preferences.value.preferences
+        onMain {
+            links.toggleFavorite(id)
+            listOf("status", "sample-2", "sample-3", "sample-4").forEach(links::hide)
+        }
+        launch(test)
+        compose.tap("tab-links")
+        compose.await(hasText(label))
+        fun menu(favorite: Boolean) {
+            compose.onNodeWithText(label).performScrollTo().performTouchInput { longClick() }
+            visible(if (favorite) "お気に入りを解除" else "お気に入りに追加")
+            visible("デフォルトのブラウザで開く")
+            visible("非表示")
+            visible("色を変更")
+        }
+        menu(false)
+        compose.tap(hasText(tr("お気に入りに追加")))
+        assertEquals(SampleData.favoriteLinks.toSet(), preferences().favoriteIDs)
+        menu(true)
+        compose.tap(hasText(tr("色を変更")))
+        compose.tap(hasText(tr("スカイ")))
+        assertEquals(mapOf(id to "sky"), preferences().colorOverrides)
+        compose.tap("tab-home")
+        menu(true)
+        compose.tap(hasText(tr("色を変更")))
+        compose.tap(hasText(tr("既定色に戻す")))
+        assertEquals(emptyMap<String, String>(), preferences().colorOverrides)
+        menu(true)
+        compose.tap(hasText(tr("お気に入りを解除")))
+        assertEquals(SampleData.favoriteLinks.toSet() - id, preferences().favoriteIDs)
+        compose.onNodeWithText(label).assertDoesNotExist()
+        compose.tap("tab-links")
+        menu(false)
+        compose.tap(hasText(tr("非表示")))
+        compose.await(hasText(tr("表示できるリンクがありません。")))
+        assertTrue(id in preferences().hiddenIDs)
+        onMain { (preferences().hiddenIDs - id).forEach(links::restore) }
+        compose.tap(hasContentDescription(tr("非表示のリンク")))
+        compose.onNodeWithText(label).assertIsDisplayed()
+        compose.tap(hasText(tr("再表示")))
+        assertEquals(emptySet<String>(), preferences().hiddenIDs)
+        compose.tap(hasContentDescription(tr("戻る")))
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(label))
+        compose.onNodeWithText(label).assertIsDisplayed()
+    }
+
     @Test fun publicEventsCanBeDownloadedWhileThePeriodMarkerIsUnreadable() {
         val test = testData()
         val data = test.data
@@ -105,6 +212,135 @@ class AppFlowTest {
         onMain {
             data.enterBackground()
             assertNull(events.fetch(year))
+        }
+    }
+
+    private fun visible(text: String) = compose.onNodeWithText(tr(text)).performScrollTo().assertIsDisplayed()
+
+    private fun checkMaterialChoices() {
+        for (source in Source.entries) {
+            val tag = "material-row-${source.rawValue}"
+            compose.await(hasTestTag(tag) and isEnabled())
+            compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                .assert(hasContentDescription(tr("%@のファイルを選ぶ", source.title)))
+            compose.onNodeWithText(source.title, useUnmergedTree = true).assertIsDisplayed()
+        }
+        compose.onNodeWithText(tr("未解析")).assertDoesNotExist()
+    }
+
+    @Test fun offlineSetupVisitsEveryPageAndReturnsToSkip() {
+        val test = testData()
+        launch(test)
+        compose.await(hasText(tr("データを取得")), seconds = 15)
+        compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
+        compose.onNodeWithText("たくポケへようこそ").assertDoesNotExist()
+        compose.tap(hasText(tr("次へ")))
+        compose.await("material-row-timetable")
+        checkMaterialChoices()
+        visible("学校行事を取得")
+        compose.tap(hasText(tr("次へ")))
+        visible("留学生向けの授業も表示")
+        compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText(tr("通知")).assertIsDisplayed()
+        compose.onNodeWithText(tr("通知をオンにする")).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(tr("あとで設定")).assertIsDisplayed()
+        for (step in 3 downTo 1) {
+            compose.tap(hasText(tr("戻る")))
+            compose.onNodeWithText("$step / 4").assertIsDisplayed()
+        }
+        compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
+        compose.tap(hasText(tr("あとで設定")))
+        compose.await("home")
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+        compose.onNodeWithText(tr("たくポケ")).assertIsDisplayed()
+        visible("今日の予定")
+        visible("時間割を見る")
+        compose.onNodeWithText("週間時間割を見る").assertDoesNotExist()
+        compose.onNodeWithText("設定からクラスと時間割ファイルを選択してください。").assertDoesNotExist()
+        compose.tap("tab-links")
+        compose.await(hasText(tr("リンクを検索")))
+        compose.tap("tab-timetable")
+        compose.await("timetable-layer-changes")
+        compose.onNodeWithTag("timetable-layer-changes").assertIsSelected()
+        compose.tap("tab-settings")
+        compose.tap(hasText(tr("時間割ファイル")))
+        compose.await("material-row-timetable")
+        checkMaterialChoices()
+        compose.onAllNodes(hasText(tr("未選択")), useUnmergedTree = true).assertCountEquals(4)
+    }
+
+    @Test fun setupAfterNotificationChoiceOffersStart() {
+        val test = testData()
+        onMain { test.data.preferences.notificationsSetupCompleted.value = true }
+        launch(test)
+        repeat(3) { compose.tap(hasText(tr("次へ"))) }
+        compose.onNodeWithText(tr("はじめる")).assertIsDisplayed().performClick()
+        compose.await("home")
+    }
+
+    @Test fun classControlsAreOnTheirOwnSettingsPage() {
+        val test = testData()
+        onMain { test.data.preferences.setupPresented.value = true }
+        launch(test)
+        compose.tap("tab-settings")
+        compose.onNodeWithTag("class-international").assertDoesNotExist()
+        compose.onNodeWithText(tr("留学生向けの授業も表示")).assertDoesNotExist()
+        compose.tap(hasText(tr("クラス")) and hasText(tr("未選択")))
+        visible("クラスを選択")
+        visible("追加クラス（1年生のみ・任意）")
+        visible("追加なし")
+        visible("留学生向けの授業も表示")
+        compose.onNodeWithText("留学生向け授業を表示").assertDoesNotExist()
+        compose.tap(hasText(tr("クラスを選択")))
+        compose.tap(hasText("1-1"))
+        assertEquals("1_1", test.data.preferences.timetableSelectedClasses.value)
+    }
+
+    @Test fun settingsRemoveTheColorOverrideAndChangeLinkOpening() {
+        val test = testData()
+        val preferences = test.data.preferences
+        onMain {
+            preferences.setupPresented.value = true
+            preferences.mainColor.value = MainColor.blue.rawValue
+        }
+        launch(test)
+        compose.tap("tab-settings")
+        visible("メインカラー")
+        compose.tap(hasText(tr("青")))
+        compose.tap(hasText(tr("デフォルト")))
+        assertNull(preferences.mainColor.value)
+        assertFalse(preferences.mainColor.isSet)
+        visible("デフォルト").performClick()
+        compose.tap(hasText(tr("紫")))
+        assertEquals(MainColor.purple.rawValue, preferences.mainColor.value)
+        visible("リンクの開き方")
+        compose.tap(hasText(tr("アプリ内で開く")))
+        compose.tap(hasText(tr("デフォルトのブラウザ")))
+        assertEquals("external", preferences.linkOpeningMode.value)
+        visible("デフォルトのブラウザ")
+        compose.onNodeWithText("リンクをアプリ内で開く").assertDoesNotExist()
+    }
+
+    @Test fun eachHelpTopicOpensItsOwnPageAndReturnsToTheList() {
+        val test = testData()
+        onMain { test.data.preferences.setupPresented.value = true }
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap(hasText(tr("使い方")))
+        val topics = listOf(
+            "はじめに" to "1. OneDriveを準備する",
+            "時間割を見る" to "今日の予定",
+            "リンクを使う" to "リンクを開く",
+            "更新と通知" to "ファイルと学校行事",
+            "困ったとき" to "ファイルが更新されない",
+        )
+        for ((topic, heading) in topics) {
+            visible(topic).performClick()
+            visible(heading)
+            compose.onNodeWithText(tr(topic)).assertIsDisplayed()
+            compose.onNodeWithText(tr(if (topic == "更新と通知") "困ったとき" else "更新と通知")).assertDoesNotExist()
+            compose.tap(hasContentDescription(tr("戻る")))
+            visible("更新と通知")
         }
     }
 
@@ -253,6 +489,39 @@ class AppFlowTest {
         compose.onNodeWithTag("timetable-day-${SampleData.monday.iso8601}").assertExists()
     }
 
+    @Test fun anEventsWidgetTapDuringTheSwitchAfterAnOrdinaryLaunch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val app = launch(test)
+        compose.await("home")
+        waitUntil("the activity verifies the first period") { test.data.state.value.foregroundPeriodVerified }
+        File(test.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        val intent = WidgetDestination.intent(targetContext, WidgetKind.schoolEvents)
+        lateinit var restoreLaunchIntent: () -> Unit
+        app.scenario.onActivity { activity ->
+            val original = activity.intent
+            restoreLaunchIntent = { activity.setIntent(original) }
+            test.data.enterBackground()
+            test.data.enterForeground()
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, intent)
+        }
+        try {
+            compose.await(shows(tr("保存データを削除しました")))
+            compose.tap(shows(tr("あとで")))
+            compose.await("events-year")
+            compose.onNodeWithTag("tab-settings").assertIsSelected()
+            compose.tap("tab-home")
+        } finally {
+            // ActivityScenario identifies the activity by its launch intent on recreation and close.
+            onMain(restoreLaunchIntent)
+        }
+        app.scenario.recreate()
+        compose.await("home")
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+    }
+
     @Test fun anEventsWidgetTapDuringTheHalfYearSwitchOpensAfterTheNotice() {
         val test = testData()
         SampleData.fill(test, documents = false)
@@ -329,7 +598,7 @@ class AppFlowTest {
     private fun interruptedWorkbookDraft(): TestData {
         val test = testData()
         SampleData.fill(test)
-        launch(test)
+        val app = launch(test)
         compose.tap("tab-settings")
         compose.tap(shows(tr("時間割ファイル")))
         compose.tap("material-row-changes")
@@ -344,13 +613,28 @@ class AppFlowTest {
         compose.tap("change-editor-row-2")
         compose.await("change-editor-form-2")
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
+        lateinit var holder: ChangeEditorHolder
+        app.scenario.onActivity { holder = ViewModelProvider(it)[ChangeEditorHolder::class.java] }
+        val editor = checkNotNull(preview.editor)
+        val draft = onMain { holder.draft(preview, editor) }
         compose.onNodeWithTag("change-editor-field-0").performTextReplacement("3")
 
-        interruptBackgroundRead(test)
+        // Check the backing edit even while the lazy list has no field on screen.
+        interruptBackgroundRead(test) {
+            assertSame(preview, test.data.materials.state.value.changePreview)
+            assertEquals("3", draft.edit(2).values[0])
+        }
         assertSame(preview, test.data.materials.state.value.changePreview)
         // The finished check can add rows above the field and push it out of the lazy list.
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
+        fun assertDraft() {
+            val field = hasTestTag("change-editor-field-0")
+            compose.onAllNodes(field).assertCountEquals(1)
+            assertEquals("3", compose.onNode(field).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        }
+        assertDraft()
         compose.await(hasTestTag("change-editor-field-0") and shows("3"))
+        assertDraft()
         return test
     }
 
@@ -378,18 +662,23 @@ class AppFlowTest {
         compose.onNodeWithTag("change-editor-field-0").assertDoesNotExist()
     }
 
-    private fun interruptBackgroundRead(test: TestData) {
+    private fun interruptBackgroundRead(test: TestData, checkDraft: () -> Unit = {}) {
         val data = test.data
         // Text set by a test skips the keyboard. Until it is drawn, a connecting keyboard can send the old text back.
         compose.waitForIdle()
         val check = onMain {
+            checkDraft()
             data.enterBackground()
+            checkDraft()
             // Main cannot resume the dispatched period read before this foreground activation cancels it.
             val job = data.scope.launch { data.refreshInBackground() }
+            checkDraft()
             data.enterForeground()
+            checkDraft()
             job
         }
         waitUntil("foreground data reopens after cancellation") {
+            checkDraft()
             check.isCompleted && data.state.value.let { it.foregroundPeriodVerified && it.readyForCurrentPeriod }
         }
     }

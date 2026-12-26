@@ -1,5 +1,8 @@
 package jp.n624.takupoke.core.changes
 
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import jp.n624.takupoke.core.changes.ChangeParseError.Code
 import jp.n624.takupoke.core.common.storageJson
@@ -60,6 +63,29 @@ class XLSXReaderTest {
         assertCode(Code.invalidArchive) { XLSXReader.read(file) }
         file.writeText("not a workbook")
         assertCode(Code.invalidArchive) { XLSXReader.read(file) }
+    }
+
+    @Test
+    fun selectedEntryChecksumAndLinkMetadataAreCheckedIndependently() = temporary { root ->
+        val path = "xl/workbook.xml"
+        val parts = mutableMapOf(path to "架空データ")
+        val file = parts.write(root.resolve("original.xlsx"))
+        val bytes = file.readBytes()
+        // One entry and no archive comment. The final record points to its central header.
+        val directory = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val header = directory.getInt(bytes.size - 22 + 16)
+        assertEquals(0x02014b50, directory.getInt(header))
+        fun read(input: File) = XLSXArchive(input) {}.use { it.read(path, XLSXReader.maximumXMLBytes).decodeToString() }
+        assertEquals("架空データ", read(file))
+        val crc = root.resolve("checksum.xlsx")
+        crc.writeBytes(bytes.copyOf().apply { this[header + 16] = (this[header + 16].toInt() xor 1).toByte() })
+        assertCode(Code.invalidArchive) { read(crc) }
+        val link = root.resolve("link.xlsx")
+        link.writeBytes(bytes.copyOf().apply {
+            this[header + 5] = 3 // Unix
+            this[header + 41] = 0xa0.toByte() // S_IFLNK
+        })
+        assertCode(Code.invalidArchive) { XLSXArchive(link) {}.close() }
     }
 
     @Test
