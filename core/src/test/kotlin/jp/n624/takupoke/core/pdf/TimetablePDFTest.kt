@@ -213,6 +213,84 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun shortDividerCloserToTheClassLineKeepsTheNarrowLessonInTheSecondClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+            PDFRule(10.0, 160.0, 100.0, 160.0), PDFRule(100.0, 154.0, 220.0, 154.0),
+            PDFRule(100.0, 171.0, 260.0, 171.0), PDFRule(260.0, 160.0, 900.0, 160.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("N", 184.0, 162.5)))
+        assertMondayPair(result, mondayPair("2_YY", "N"))
+    }
+
+    private fun mondayPair(name: String, subject: String) = (5..6).map {
+        PDFLesson(name, 1, it, TimetableLessonNames(subject), subject, 1)
+    }
+
+    private fun assertMondayPair(result: PDFAnalysis, expected: List<PDFLesson>) {
+        assertNull(result.strictTimetableSlots)
+        val (pair, rest) = result.lessons.partition { it.weekday == 1 && it.period in 5..6 }
+        assertEquals(expected, pair)
+        assertEquals(boundaryLessons(), rest)
+    }
+
+    @Test
+    fun jointLessonBesideAShiftedLineStaysInBothClasses() {
+        val original = boundaryTable()
+        val page = original.copy(lines = original.lines.map { if (it == h(160.0)) h(140.0) else it })
+            .shiftBoundary(140.0, 8, 100.0, 180.0)
+        val lines = page.lines.map {
+            if (it.horizontal && it.y1 == 140.0 && it.x1 == 180.0) it.copy(x1 = 220.0) else it
+        }
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, 150.0)))
+        assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+    }
+
+    @Test
+    fun jointLessonReachingIntoTheThirdClassStaysInTheFirstTwo() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 in listOf(160.0, 220.0) } + listOf(
+            PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            PDFRule(10.0, 220.0, 180.0, 220.0), PDFRule(180.0, 228.0, 220.0, 228.0), PDFRule(220.0, 220.0, 1100.0, 220.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, 164.0)))
+        assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+    }
+
+    @Test
+    fun splitLessonsBesideAShiftedLineStayInOneClass() {
+        val page = boundaryTable().shiftBoundary(160.0, -8, 100.0, 180.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 190.0, 220.0, 190.0),
+            glyphs = page.glyphs + text("P", 184.0, 175.0) + text("Q", 184.0, 205.0),
+        ))
+        val split = (mondayPair("2_YY", "P") + mondayPair("2_YY", "Q")).sortedBy { it.period }
+        assertMondayPair(result, split)
+    }
+
+    @Test
+    fun aSmallOverlapKeepsTheLessonWhenNoOtherClassReadIt() {
+        val page = boundaryTable().shiftBoundary(160.0, 8, 100.0, 180.0)
+            .shiftBoundary(280.0, 20, 180.0, 220.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 274.0, 220.0, 274.0),
+            glyphs = page.glyphs + text("S", 184.0, 277.0),
+        ))
+        assertMondayPair(result, mondayPair("AI_3", "S"))
+    }
+
+    @Test
+    fun bothBordersOfTheMiddleRowCanShiftInOppositeDirections() {
+        for (offset in listOf(-11, 11)) {
+            val page = boundaryTable().shiftBoundary(160.0, offset, 100.0, 900.0)
+                .shiftBoundary(220.0, -offset, 100.0, 900.0)
+            val result = parse(page)
+            assertNull(result.strictTimetableSlots)
+            assertEquals(boundaryLessons(), result.lessons)
+        }
+    }
+
+    @Test
     fun aDividerAboveTheClassLabelKeepsBothLessonsAndChecksTheWholeRow() {
         for ((top, name) in listOf(100.0 to "1_ZZ", 160.0 to "2_YY")) {
             val page = timetable().replacing(top, top + 60, text("架空上段", 104.0, top + 12) + text("架空下段", 104.0, top + 42))

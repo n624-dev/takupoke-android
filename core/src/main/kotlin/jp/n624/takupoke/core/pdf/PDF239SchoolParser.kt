@@ -92,7 +92,8 @@ object PDF239SchoolParser {
         val classRows = PDF239Grid.rows(
             page.glyphs.filter { classBox.left < it.cx && it.cx < classBox.right && it.cy > first.bottom && it.cy < bodyBottom },
         )
-        val output = mutableListOf<PDFLesson>()
+        val output = mutableListOf<LessonCell>()
+        var lessonCount = 0
         val classes = mutableSetOf<String>()
         val provenSlots = mutableListOf<PDFTimetableSlot>()
         var fullScopeProven = true
@@ -112,8 +113,11 @@ object PDF239SchoolParser {
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
                 for (box in cells(grid, row, heading.cx)) {
                     regions += box
-                    output += lessons(grid, box, name, slot)
-                    if (output.size > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
+                    val entries = lessons(grid, box, name, slot)
+                    if (entries.isEmpty()) continue
+                    lessonCount += entries.size
+                    if (lessonCount > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
+                    output += LessonCell(column, box, row, entries)
                 }
             }
             fullScopeProven = fullScopeProven && rightEdge != null && provenSlots.size <= maximumRecords - header.size &&
@@ -121,7 +125,20 @@ object PDF239SchoolParser {
             provenSlots += header.indices.map { PDFTimetableSlot(name, it / 8 + 1, it % 8 + 1) }
         }
         if (classes.isEmpty() || output.isEmpty()) throw PDFParseError(Code.unsupported, page = 1, branch = Branch.b370)
-        return output to provenSlots.takeIf { fullScopeProven }
+        val claims = output.groupBy { it.column to it.box }
+        val lessons = output.filterNot { it.isSpillover(claims.getValue(it.column to it.box)) }.flatMap { it.entries }
+        return lessons to provenSlots.takeIf { fullScopeProven }
+    }
+
+    private class LessonCell(val column: Int, val box: PDFBox, val row: PDFBox, val entries: List<PDFLesson>) {
+        private val overlap = minOf(row.bottom, box.bottom) - maxOf(row.top, box.top)
+
+        private val coversHalf = overlap * 2 >= row.bottom - row.top || overlap * 2 >= box.bottom - box.top
+
+        /** Reaches in from an adjacent class that keeps the lesson. A joint lesson covers most of each of its rows. */
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && claims.any {
+            it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
+        }
     }
 
     /** A supplementary band can be blank or contain period headings across multiple days. */
