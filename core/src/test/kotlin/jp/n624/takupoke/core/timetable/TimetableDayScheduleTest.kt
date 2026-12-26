@@ -5,7 +5,9 @@ import java.time.LocalDate
 import java.util.UUID
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.common.displayWeekStart
 import jp.n624.takupoke.core.common.iso8601
+import jp.n624.takupoke.core.common.monday
 import jp.n624.takupoke.core.home.HomeSchedule
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
@@ -374,5 +376,112 @@ class TimetableDayScheduleTest {
         assertNotSame(first, cache.sourceIndex(key, build))
         cache.sourceIndex(key.copy(materials = UUID.randomUUID()), build)
         assertEquals(3, builds)
+    }
+
+    @Test fun overlappingSpecialCardsKeepIndividualProgressInEitherOrder() {
+        val exam = special(SpecialScheduleKind.exam, listOf("09:00〜09:40"))
+        val returns = special(SpecialScheduleKind.examReturn, listOf("10:00〜10:20"))
+        val matching = special(SpecialScheduleKind.examReturn, listOf("09:00〜09:40"))
+        for (sources in listOf(listOf(exam), listOf(returns), listOf(exam, returns), listOf(returns, exam), listOf(exam, matching))) {
+            val schedule = schedule(specials = sources)
+            val blocks = schedule.cards()
+            assertEquals(sources.size, blocks.size)
+            val expected = sources.associate { it.kind to it.periodTimes.getValue(1) }
+            assertEquals(expected, blocks.associate { block ->
+                assertEquals(1..1, block.startPeriod..block.endPeriod)
+                val kind = assertIs<Content.Special>(block.content).item.kind
+                assertEquals(expected.getValue(kind) == "09:00〜09:40", schedule.isInProgress(block, day, name, at("09:10:00")))
+                kind to schedule.cardTime(block, day, name)
+            })
+            val common = expected.values.distinct().singleOrNull()
+            assertEquals(common, schedule.commonPeriodTime(1, listOf(day), listOf(name), false))
+            assertEquals(common, schedule.cardTime(GridBlock(1, 1, Content.Change(change())), day, name))
+        }
+    }
+
+    @Test fun mergedCardsNeverBorrowAnotherDocumentsClock() {
+        for (joined in listOf(false, true)) {
+            val exam = special(SpecialScheduleKind.exam, listOf("09:00〜09:20", "09:20〜09:40"), joined)
+            val returns = special(SpecialScheduleKind.examReturn, listOf("10:00〜10:10", "10:10〜10:20"), joined)
+            val schedule = schedule(specials = listOf(exam, returns))
+            val cards = schedule.cards()
+            assertEquals(listOf(1..2, 1..2), cards.map { it.startPeriod..it.endPeriod })
+            assertEquals(mapOf(exam.kind to "09:00〜09:40", returns.kind to "10:00〜10:20"), cards.associate {
+                assertIs<Content.Special>(it.content).item.kind to schedule.cardTime(it, day, name)
+            })
+            assertEquals(listOf<String?>(null), schedule.changeTimeRanges(change()))
+        }
+    }
+
+    @Test fun replacementsSplitMergedSpecialsOnlyAtTheReplacedPeriods() {
+        val clocks = listOf("08:50〜09:35", "09:50〜10:35", "10:50〜11:35")
+        val cases = mapOf(
+            emptyList<Int>() to listOf(1..3), listOf(1) to listOf(1..1, 2..3), listOf(3) to listOf(1..2, 3..3),
+            listOf(2) to listOf(1..1, 2..2, 3..3), listOf(1, 3) to listOf(1..1, 2..2, 3..3),
+        )
+        for (kind in SpecialScheduleKind.entries) {
+            val source = special(kind, clocks, joined = true)
+            for ((replaced, ranges) in cases) {
+                val rows = replaced.map { change(period = it.toString()) }
+                val schedule = schedule(null, changes(*rows.toTypedArray()), specials = listOf(source))
+                val cards = schedule.cards()
+                assertEquals(ranges, cards.map { it.startPeriod..it.endPeriod })
+                assertEquals(rows, cards.mapNotNull { (it.content as? Content.Change)?.change })
+                for (block in cards) {
+                    val expected = clocks[block.startPeriod - 1].substringBefore("〜") + "〜" + clocks[block.endPeriod - 1].substringAfter("〜")
+                    assertEquals(expected, schedule.cardTime(block, day, name))
+                    assertEquals(block.startPeriod == 1, schedule.isInProgress(block, day, name, at("09:00:00")))
+                    if (block.startPeriod !in replaced) assertEquals(kind, assertIs<Content.Special>(block.content).item.kind)
+                }
+                assertEquals(List(3) { "08:50〜11:35" }, source.lessons.map { it.timeRange })
+            }
+            val missing = source.copy(periodTimes = emptyMap())
+            val schedule = schedule(specials = listOf(missing))
+            val item = TimetableSchedule.SpecialItem(kind, missing.lessons[1], "08:50〜11:35")
+            assertNull(schedule.cardTime(GridBlock(2, 2, Content.Special(item)), day, name))
+            assertNull(schedule.commonPeriodTime(2, listOf(day), listOf(name), false))
+        }
+    }
+
+    @Test fun changesJoinAdjacentExamSlotsButKeepDisjointSlotsSeparate() {
+        for (kind in SpecialScheduleKind.entries) for (joined in listOf(true, false)) {
+            val source = special(kind, listOf("09:10〜09:30", "09:30〜09:50"), joined)
+                .copy(coveredDates = listOf(day.iso8601, day.plusDays(1).iso8601))
+            val original = schedule(specials = listOf(source))
+            val block = original.cards().single()
+            assertEquals(1..2, block.startPeriod..block.endPeriod)
+            assertEquals("09:10〜09:50", original.cardTime(block, day, name))
+            val updated = schedule(changes = changes(change()), specials = listOf(source))
+            val replacement = updated.cards().single()
+            assertEquals(1..2, replacement.startPeriod..replacement.endPeriod)
+            assertEquals(change(), assertIs<Content.Change>(replacement.content).change)
+            assertEquals("09:10〜09:50", updated.cardTime(replacement, day, name))
+            assertFalse(updated.isInProgress(replacement, day, name, at("09:00:00")))
+            assertEquals(listOf("09:10〜09:50"), updated.changeTimeRanges(change()))
+            if (kind == SpecialScheduleKind.examReturn) assertEquals("08:50〜09:35", source.periodTime(day.plusDays(1).iso8601, 1))
+        }
+        val disjoint = change(period = "1,3")
+        assertEquals(listOf(1, 3), disjoint.detailPeriods)
+        assertEquals(listOf("08:50〜09:35", "10:30〜11:15"), schedule().changeTimeRanges(disjoint))
+        assertTrue(schedule().changeTimeRanges(change(period = "1,1")).isEmpty())
+        val missing = schedule(events = events(event(day, "テスト", EventType.special)))
+        assertEquals(listOf<String?>(null), missing.changeTimeRanges(change()))
+        val sunday = day.plusDays(6)
+        assertEquals(day, sunday.monday)
+        assertEquals(day.plusDays(7), sunday.displayWeekStart)
+    }
+
+    @Test fun missingDocumentsDistinguishUnavailableTimetablesFromHolidays() {
+        for (source in listOf(null, timetable(term = null), timetable(term = "後期"))) {
+            val schedule = schedule(source)
+            assertTrue(schedule.missingMessages(day, name).isNotEmpty())
+            assertEquals(listOf<RequiredDocument>(RequiredDocument.Timetable), schedule.missingDocuments(day, name).map { it.document })
+            assertTrue(schedule.cards().isEmpty())
+        }
+        assertTrue(schedule().missingMessages(day, "2_ZZ").isNotEmpty())
+        val holiday = schedule(null, events = events(event(day, "授業なし", EventType.noClass)))
+        assertTrue(holiday.missingDocuments(day, name).isEmpty())
+        assertTrue(holiday.missingMessages(day, name).isEmpty())
+        assertTrue(holiday.cards().isEmpty())
     }
 }

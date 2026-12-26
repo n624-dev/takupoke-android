@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.countdown
 
 import java.io.IOException
 import java.util.UUID
+import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.storageJson
@@ -163,5 +164,20 @@ class CountdownStoreTest {
         assertEquals(edited, restored)
         assertFalse(restored.showsProgress)
         assertEquals("", restored.displayedProgressLabel)
+    }
+
+    @Test fun `temporary access failure never authorizes a reset`() {
+        val original = CountdownLibrary(registrations = listOf(personal("架空の予定", "2032-06-07")))
+        store.save(original)
+        val bytes = assertNotNull(documents.read(CountdownStore.LIBRARY))
+        val unavailable = object : DocumentStore by documents {
+            override fun read(key: String): ByteArray? = throw IOException()
+        }
+        val blocked = CountdownStore(unavailable, schoolData)
+        assertFailsWith<IOException> { blocked.load() }
+        assertFailsWith<IOException> { blocked.preserveCorruptFileAndReset() }
+        assertEquals(listOf(CountdownStore.LIBRARY), documents.keys(""))
+        assertContentEquals(bytes, documents.read(CountdownStore.LIBRARY))
+        assertEquals(original, store.load())
     }
 }

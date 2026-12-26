@@ -2,6 +2,11 @@ package jp.n624.takupoke.core.common
 
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeNormalizer
+import jp.n624.takupoke.core.changes.ChangeParseAttempt
+import jp.n624.takupoke.core.changes.ChangeParseError
+import jp.n624.takupoke.core.changes.date
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -71,5 +76,41 @@ class SchoolDateTest {
         val instant = Instant.parse("2033-04-01T01:02:03.456Z")
         assertEquals(instant, storageJson.decodeFromString(InstantSerializer, storageJson.encodeToString(InstantSerializer, instant)))
         assertFailsWith<SerializationException> { storageJson.decodeFromString(InstantSerializer, "\"2033\"") }
+    }
+
+    @Test fun automaticYearAndExplicitYearUseDifferentRules() {
+        val march = date("2027-03-31")
+        assertEquals(2026, ChangeNormalizer.effectiveSchoolYear(null, march))
+        assertEquals(2027, ChangeNormalizer.effectiveSchoolYear("", date("2027-04-01")))
+        assertEquals(2032, ChangeNormalizer.effectiveSchoolYear("2032", march))
+        assertEquals("2027-03-31", ChangeNormalizer.date("3/31", march.schoolYear))
+        assertTrue(date("2033-12-31") < date("2034-01-01"))
+        val today = date("2031-03-01")
+        for (text in listOf("203", "1899", "9999", "架空", "+2032", "２０３２")) {
+            assertNull(ChangeNormalizer.effectiveSchoolYear(text, today), text)
+        }
+        for ((text, year) in mapOf("" to 2030, "  " to 2030, "1900" to 1900, "9998" to 9998, " 2032 " to 2032)) {
+            assertEquals(year, ChangeNormalizer.effectiveSchoolYear(text, today), text)
+        }
+    }
+
+    @Test fun invalidYearsNeverMatchOrTriggerReanalysis() {
+        val failure = ChangeParseAttempt(
+            Instant.EPOCH, "fictional", 2032, ChangeParseError(ChangeParseError.Code.date), ChangeAnalysis.parserVersion,
+        )
+        for (year in listOf(null, 203, 1899, 9999)) {
+            assertFalse(failure.matches("fictional", year))
+            assertFalse(ChangeParseAttempt.needsAnalysis("fictional", year, null, null))
+        }
+        assertTrue(failure.matches("fictional", 2032))
+        assertFalse(failure.matches("fictional", 2033))
+        assertFalse(ChangeParseAttempt.needsAnalysis("fictional", 2032, null, failure))
+        assertTrue(ChangeParseAttempt.needsAnalysis("fictional", 2033, null, failure))
+        val waiting = failure.copy(failure = ChangeParseError(ChangeParseError.Code.staleConfirmation))
+        fun needs(digest: String, identity: String?) =
+            ChangeParseAttempt.needsAnalysis(digest, 2032, null, waiting, personalSourceIdentity = identity)
+        assertFalse(needs("fictional", "own"))
+        assertTrue(needs("fictional", null))
+        assertTrue(needs("other", "own"))
     }
 }

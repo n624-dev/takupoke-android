@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
+import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock
 import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock.Content
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -59,6 +60,9 @@ class MappingRulesTest {
         assertEquals(original, reopened)
         assertEquals("架空正式対象A", reopened.canonicalSubject("架空対象A", "3_IT"))
         assertEquals("架空正式名称9989", reopened.canonicalSubject("架空略号9989", "3_IT"))
+        val replacement = rules(listOf(name("架空対象Ａ", "架空新正式対象B")))
+        assertEquals("架空新正式対象B", replacement.canonicalSubject("架空対象A", "3_IT"))
+        assertNull(replacement.canonicalSubject("架空略号9989", "3_IT"))
     }
 
     @Test fun conditionalTeacherUsesExactThenUniqueWidthMatchWithinItsContext() {
@@ -179,5 +183,153 @@ class MappingRulesTest {
         assertEquals(listOf("架空科目A", "架空教員A", "架空正式教室B"), comparison.groups.single().pairs.map { it.after })
         assertEquals("教室変更　架空科目A　教室：架空正式教室B", comparison.summary)
         assertEquals("架空科目A：架空室B", mapping.presenting(change.copy(changeKind = "変更")).after.subject)
+    }
+
+    @Test fun scopedInternationalSubjectsAreFilteredBeforeReplacingLessons() {
+        val generic = name("架空科目A", "架空科目A")
+        val scoped = name("留 架空科目A", "架空科目A", "3_IT", international = true)
+        val day = assertNotNull(SchoolDate(iso8601 = "2032-04-05"))
+        for (aliases in listOf(listOf(generic), listOf(scoped), listOf(generic, scoped), listOf(scoped, generic))) {
+            val mapping = decodePackage(mappingPackage(subjects = aliases)).rules
+            for (cls in listOf("3_IT", "2_IT")) {
+                val hidden = cls == "3_IT" && scoped in aliases
+                assertEquals(hidden, mapping.isInternationalStudentSubject("架空科目A", cls))
+                val lesson = fictionalLesson(cls, "架空一般科目B")
+                for (kind in listOf("休講", "補講", "変更")) {
+                    val row = fictionalChange("架空科目A", className = cls, date = day.toString(), note = "架空備考A", kind = kind)
+                    val analysis = ChangeAnalysis(
+                        sourceDigest = "fictional", sourceName = "fictional.xlsx", defaultYear = 2032,
+                        parsedAt = Instant.EPOCH, records = listOf(row),
+                    )
+                    val schedule = TimetableDaySchedule(fictionalTimetable(listOf(lesson)), analysis, null, emptyList(), true)
+                    for (international in listOf(false, true)) {
+                        val expected = if (hidden && !international) Content.Normal(lesson) else Content.Change(row)
+                        val blocks = schedule.blocks(day, cls, international) { subject, group, year ->
+                            mapping.isInternationalStudentChangeField(subject, group, year)
+                        }
+                        assertEquals(listOf(GridBlock(1, 1, expected)), blocks, "$cls $kind $international")
+                    }
+                    assertEquals(listOf(row), analysis.records)
+                }
+            }
+        }
+    }
+
+    @Test fun omittedInternationalShortNameResolvesItsConditionalTeacher() {
+        val mapping = rules(
+            listOf(name("留 架空略科A", "架空正式科目A", "2_IT", international = true)),
+            contexts = listOf(context("架空姓", "架空正式教員A", "架空正式科目A", "2_IT", 2032)),
+        )
+        val source = "架空略科A（架空姓）"
+        assertEquals("架空正式科目A", mapping.canonicalSubject("架空略科A", "2_IT"))
+        assertEquals(TimetableLessonNames("架空略科A", "架空姓"), mapping.separatingChangeField(source, "2_IT", 2032))
+        assertTrue(mapping.isInternationalStudentChangeField(source, "2_IT", 2032))
+        assertFalse(mapping.isInternationalStudentChangeField(source, "3_IT", 2032))
+    }
+
+    @Test fun widthVariantsKeepAllThreeSourceSpellings() {
+        val mapping = rules(
+            listOf(name("架空ｺｰｽA", "架空正式科目A", "4_XY")), listOf(name("架空教員A", "架空正式教員A")),
+            listOf(name("雨天時(架空室A)", "雨天時：架空正式教室A")),
+        )
+        val source = TimetableLessonNames("架空コースＡ", "架空教員Ａ", "雨天時（架空室Ａ）")
+        assertEquals(source.copy(subjectFullName = "架空正式科目A", teacherFullName = "架空正式教員A",
+            roomFullName = "雨天時：架空正式教室A"), mapping.applying(source, "4_XY"))
+        assertEquals(source.subject, mapping.applying(source, "3_XY").detailSubject)
+    }
+
+    @Test fun listsKeepTheirSourceAndUnmappedMetadata() {
+        val mapping = standardRules()
+        for (separator in listOf(",", "，", "、")) {
+            val source = TimetableLessonNames("架空略科A", "架空教員A$separator 架空教員B", "架空室A${separator}雨天時（架空室B）")
+            val names = mapping.applying(source, "4_XY")
+            assertEquals("架空正式教員A$separator 架空正式教員B", names.detailTeacher)
+            assertEquals("架空正式教室A${separator}雨天時：架空正式教室B", names.detailRoom)
+            assertEquals(source.teacher, names.teacher)
+            assertEquals(source.room, names.room)
+            assertEquals(source.cellTeacher, names.cellTeacher)
+            assertEquals(source.cellRoom, names.cellRoom)
+        }
+        val unknown = TimetableLessonNames("", "架空未登録A,架空未登録B", "架空室A,雨天時（架空未登録室）",
+            teacherFullName = "保存済みの架空正式教員名")
+        assertEquals(unknown.teacherFullName, mapping.applying(unknown, "4_XY").detailTeacher)
+        assertEquals("架空正式教室A,雨天時（架空未登録室）", mapping.applying(unknown, "4_XY").detailRoom)
+        val whole = standardRules(listOf(name("架空教員A,架空教員B", "架空合同担当A"), name("架空教員A", "架空正式教員A"),
+            name("架空教員B", "架空正式教員B")))
+        val source = TimetableLessonNames("架空略科A,架空科目B", "架空教員A,架空教員B")
+        val shown = whole.applying(source, "4_XY")
+        assertEquals("架空合同担当A", shown.detailTeacher)
+        assertEquals(source.subject, shown.detailSubject)
+        assertNull(shown.subjectFullName)
+    }
+
+    @Test fun contextualTeacherInAListNeedsTheRightClassYearAndSubject() {
+        val mapping = standardRules(contexts = listOf(context("架空姓", "架空正式教員C", "架空正式科目A", "4_XY", 2032)))
+        val row = fictionalChange("架空略科A（架空教員A,架空姓）")
+        val shown = mapping.presenting(row).after
+        assertEquals("架空略科A", shown.subject)
+        assertEquals("架空正式教員A,架空正式教員C", shown.detailTeacher)
+        for (other in listOf(row.copy(className = "3_XY"), row.copy(changeDate = "2033-10-01"),
+            row.copy(afterSubject = "架空科目B（架空教員A,架空姓）"))) {
+            assertEquals(other.afterSubject, mapping.presenting(other).after.subject)
+        }
+        val explicit = fictionalChange("架空略科A", teacher = "架空教員A,架空姓", className = "3_XY")
+        assertEquals("架空正式教員A,架空姓", mapping.presenting(explicit).after.detailTeacher)
+    }
+
+    @Test fun onlyConfirmedSuffixesSplitOnBothSidesOfAChange() {
+        val mapping = standardRules()
+        val nested = TimetableLessonNames("", room = "架空室A（架空室B,注記）")
+        assertEquals(nested.room, mapping.applying(nested, "4_XY").detailRoom)
+        val row = fictionalChange("架空略科A(架空教員B,架空教員A)", before = "架空科目X（分野A）（架空教員A,架空教員B）")
+        val shown = mapping.presenting(row)
+        assertEquals("架空科目X（分野A）", shown.before.subject)
+        assertEquals("架空正式教員A,架空正式教員B", shown.before.detailTeacher)
+        assertEquals("架空正式教員B,架空正式教員A", shown.after.detailTeacher)
+        assertEquals("架空略科A(架空教員B,架空教員A)", row.afterSubject)
+        val names = decodePackage(mappingPackage()).rules
+        val before = "架空科目X（分野A）（架空教員A）"
+        val after = "架空略科A（架空教員A）（架空室A）"
+        val source = fictionalChange(after, before, className = "3_XY")
+        val presented = names.presenting(source)
+        assertEquals("架空科目X（分野A）", presented.before.subject)
+        assertEquals("架空正式教員A", presented.before.detailTeacher)
+        assertEquals("架空略科A", presented.after.cellSubject)
+        assertEquals("架空正式科目A", presented.after.detailSubject)
+        assertEquals("架空正式教員A", presented.after.detailTeacher)
+        assertEquals("架空正式教室A", presented.after.detailRoom)
+        assertEquals(before, source.beforeSubject)
+        assertEquals(after, source.afterSubject)
+        assertEquals(TimetableLessonNames("架空略科A", "架空教員A", "架空室A"),
+            names.separatingChangeField("架空略科A(架空室A)(架空教員A)"))
+        assertEquals(TimetableLessonNames("架空科目X（分野A）", "架空教員A", "架空室A"),
+            names.separatingChangeField("架空科目X（分野A）（架空教員A）（架空室A）"))
+        val unknown = "架空科目X（分野A）（架空未登録A）"
+        assertEquals(TimetableLessonNames(unknown), names.separatingChangeField(unknown))
+        assertEquals(TimetableLessonNames("架空科目A", room = "架空教室B"), names.separatingRoomChange("架空科目A:架空教室B"))
+        assertEquals(TimetableLessonNames("架空科目A", room = "架空室A"), names.separatingRoomChange("架空科目A（架空室A）"))
+        assertEquals(TimetableLessonNames("架空科目A", room = "架空教員A"), rules(emptyList()).separatingRoomChange("架空科目A（架空教員A）"))
+    }
+
+    @Test fun teacherAndRoomSuffixesRequireUnambiguousRolesInBothOrders() {
+        val context = context("架空姓", "架空正式教員C", "架空正式科目A", "3_IT", 2032)
+        val mapping = standardRules(teachers = emptyList(), contexts = listOf(context))
+        for ((open, close) in listOf("(" to ")", "（" to "）")) {
+            for (parts in listOf(listOf("架空姓", "架空室A"), listOf("架空室A", "架空姓"))) {
+                val source = "架空略科A" + parts.joinToString("") { open + it + close }
+                assertEquals(TimetableLessonNames("架空略科A", "架空姓", "架空室A"), mapping.separatingChangeField(source, "3_IT", 2032))
+                val names = mapping.presenting(fictionalChange(source, className = "3_IT")).after
+                assertEquals("架空正式科目A", names.detailSubject)
+                assertEquals("架空正式教員C", names.detailTeacher)
+                assertEquals("架空正式教室A", names.detailRoom)
+                assertEquals("", mapping.separatingChangeField(source, "3_IT", 2033).teacher)
+                assertEquals("", mapping.separatingChangeField(source, "2_IT", 2032).teacher)
+            }
+        }
+        val unknown = "架空略科A(架空未登録室)(架空姓)"
+        assertEquals(unknown, mapping.separatingChangeField(unknown, "3_IT", 2032).subject)
+        val ambiguous = rules(teachers = listOf(name("架空教員A", "架空正式教員A")), rooms = listOf(name("架空教員A", "架空教室A")))
+        val source = "架空科目X(架空教員A)"
+        assertEquals(TimetableLessonNames(source), ambiguous.separatingChangeField(source))
     }
 }
