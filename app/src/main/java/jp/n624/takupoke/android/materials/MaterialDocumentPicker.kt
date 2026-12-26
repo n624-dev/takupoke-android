@@ -34,8 +34,9 @@ import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 
 /** What the user is asked to pick for one of the four files. */
 data class FileSelectionRequest(val source: Source) {
@@ -63,7 +64,7 @@ internal class PickedDocuments(private val context: Context, private val scope: 
     }
     private val pending = mutableMapOf<Source, Pick>()
     private val root = File(context.noBackupFilesDir, "PickedDocuments")
-    private val disk = Any()
+    val disk = Any()
     private var loaded = false
 
     private fun directory(period: SchoolDataPeriod) = File(root, "${period.schoolYear}-${period.half}")
@@ -83,12 +84,17 @@ internal class PickedDocuments(private val context: Context, private val scope: 
                 val file = File(current, source.rawValue)
                 if (Files.notExists(file.toPath())) continue
                 val text = file.readText()
-                val selection = if (text.startsWith("{")) {
+                val legacy = text.startsWith("content://")
+                val selection = if (legacy) ScopedMaterialSelection(text, UUID.randomUUID().toString()) else try {
                     storageJson.decodeFromString(ScopedMaterialSelection.serializer(), text)
-                } else {
-                    // Earlier versions saved just the address. Give it an identity before delivery.
-                    ScopedMaterialSelection(text, UUID.randomUUID().toString()).also { file.writeSelection(it) }
+                } catch (_: IllegalArgumentException) {
+                    // Keep this record intact. Other selections can still be delivered.
+                    continue
                 }
+                val uri = Uri.parse(selection.url)
+                if (uri.scheme != "content" || uri.authority.isNullOrBlank()) continue
+                // Earlier versions saved just the address. Give it an identity before delivery.
+                if (legacy) file.writeSelection(selection)
                 synchronized(this) { pending.putIfAbsent(source, Pick(period, selection)) }
             }
             loaded = true
@@ -98,8 +104,8 @@ internal class PickedDocuments(private val context: Context, private val scope: 
     private fun File.writeSelection(selection: ScopedMaterialSelection) =
         writeAtomically(storageJson.encodeToString(ScopedMaterialSelection.serializer(), selection).encodeToByteArray())
 
-    private fun save(source: Source, period: SchoolDataPeriod) {
-        scope.launch(Dispatchers.IO) {
+    private fun save(source: Source, period: SchoolDataPeriod) =
+        scope.async(Dispatchers.IO) {
             try {
                 synchronized(disk) {
                     val pick = synchronized(this@PickedDocuments) { pending[source] }
@@ -110,11 +116,12 @@ internal class PickedDocuments(private val context: Context, private val scope: 
                         file.writeSelection(pick.selection)
                     }
                 }
-            } catch (error: IOException) {
+                true
+            } catch (error: Exception) {
                 Log.w("PickedDocuments", "Could not save pending selection (${error.javaClass.simpleName})")
+                false
             }
         }
-    }
 
     @Synchronized fun reserve(source: Source, selection: ScopedMaterialSelection, period: SchoolDataPeriod) {
         if (period != SchoolDataPeriod.current()) return
@@ -137,11 +144,11 @@ internal class PickedDocuments(private val context: Context, private val scope: 
         files.provider.releaseGrants(files.reservedGrants)
     }
 
-    @Synchronized private fun finish(source: Source, pick: Pick, files: FileServices) {
-        if (pending[source] !== pick || !pick.submitted) return
+    @Synchronized private fun finish(source: Source, pick: Pick, files: FileServices): Deferred<Boolean>? {
+        if (pending[source] !== pick || !pick.submitted) return null
         pending.remove(source)
-        save(source, pick.period)
         files.releaseUnusedGrants()
+        return save(source, pick.period)
     }
 
     @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel, files: FileServices) {

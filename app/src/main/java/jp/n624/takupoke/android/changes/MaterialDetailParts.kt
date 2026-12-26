@@ -29,6 +29,7 @@ internal data class OperationState(
     val busy: Boolean = false,
     val cancellationRequested: Boolean = false,
     val lastOperationWasCancelled: Boolean = false,
+    val failureMessage: String? = null,
 ) {
     val idle: Boolean get() = ready && !busy
 }
@@ -42,6 +43,7 @@ internal class FileCheckParts(
 
 @Composable
 internal fun OperationRows(operation: OperationState, cancel: () -> Unit) {
+    operation.failureMessage?.let { WarningRow(it) }
     if (!operation.busy) return
     LoadingRow(
         tr(if (operation.cancellationRequested) "中止して処理の終了を待っています⋯" else "ファイルを処理中⋯"),

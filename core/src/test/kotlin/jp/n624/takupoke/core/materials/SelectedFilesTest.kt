@@ -42,6 +42,7 @@ import jp.n624.takupoke.core.countdown.CountdownReminder
 import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.countdown.CountdownStore
 import jp.n624.takupoke.core.countdown.FakeCountdownDelivery
+import jp.n624.takupoke.core.countdown.countdownAvailability
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -61,6 +62,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -273,12 +275,23 @@ class SelectedFilesTest {
     }
 
     @Test
-    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() = checkExamUpgrade(interrupt = false)
+    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() = checkExamUpgrade()
 
     @Test
-    fun reopeningDuringACancelledExamUpgradeKeepsTheReservation() = checkExamUpgrade(interrupt = true)
+    fun reopeningDuringACancelledExamUpgradeKeepsTheReservation() = checkExamUpgrade(Interruption.Background)
 
-    private fun checkExamUpgrade(interrupt: Boolean) {
+    @Test
+    fun retryAfterRetentionWaitsForTheOldExamParser() = checkExamUpgrade(Interruption.Retention)
+
+    @Test
+    fun cancellingAnExamUpgradeKeepsTheReservationUntilRetry() = checkExamUpgrade(Interruption.User)
+
+    @Test
+    fun cancellingADeferredExamUpgradeKeepsTheReservationUntilRetry() = checkExamUpgrade(Interruption.Deferred)
+
+    private enum class Interruption { Background, Retention, User, Deferred }
+
+    private fun checkExamUpgrade(interrupt: Interruption? = null) {
         val first = open()
         first.selectExam()
         val now = Instant.parse("2032-06-01T03:00:00Z")
@@ -297,7 +310,7 @@ class SelectedFilesTest {
         val countdown = CountdownModel(store, reminders, delivery, {
             CountdownInputs(
                 loadedPeriod = SchoolDataPeriod(2032, 1), selection = CountdownClassSelection(listOf("3_1"), false),
-                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.availability, state.scheduleAnalyses),
+                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.countdownAvailability, state.scheduleAnalyses),
             )
         }, main = main, now = { now })
         onMain { countdown.update() }
@@ -310,21 +323,33 @@ class SelectedFilesTest {
             check(resume.await(10, TimeUnit.SECONDS))
         }
         try {
-            val background = if (interrupt) next.files.scope.launch { next.specials.refreshInBackground() } else null
+            val background = if (interrupt == Interruption.Background || interrupt == Interruption.Deferred) {
+                next.files.scope.launch { next.specials.refreshInBackground() }
+            } else null
             if (background == null) onMain { next.specials.loadIfNeeded() }
             assertTrue(parsing.await(5, TimeUnit.SECONDS))
-            if (background != null) {
+            if (interrupt != null) {
                 onMain {
-                    background.cancelAndJoin()
+                    if (background != null) background.cancelAndJoin()
+                    if (interrupt == Interruption.Retention) {
+                        next.specials.closeForRetention()
+                        next.specials.resumeAfterRetention()
+                    }
                     assertTrue(next.files.pipeline.isRecovering(Source.exam))
-                    next.specials.loadIfNeeded()
+                    if (interrupt != Interruption.User) next.specials.loadIfNeeded()
+                    if (interrupt == Interruption.User || interrupt == Interruption.Deferred) next.specials.cancelCurrentOperation()
                 }
-                waitFor("the foreground load waits for the parser") { !next.specials.state.value.busy }
+                waitFor("the interrupted operation ends") { !next.specials.state.value.busy }
+                assertFalse(next.specials.state.value.ready)
             }
             state = next.specials.state.value
             onMain { countdown.update() }
             assertEquals(CountdownAvailability.loading, countdown.state.value.cards.single().availability)
             assertEquals(expected, alarm)
+            if (interrupt == Interruption.User || interrupt == Interruption.Deferred) {
+                assertTrue(state.failed && state.operation.lastOperationWasCancelled)
+                onMain { next.specials.loadIfNeeded() }
+            }
         } finally {
             resume.countDown()
         }
@@ -655,7 +680,10 @@ class SelectedFilesTest {
         val model = models.materials
         provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
         val finished = ConcurrentLinkedQueue<String>()
-        fun pick(id: String) = model.selectFile(ScopedMaterialSelection(url, id), kind) { finished.add(id) }
+        fun pick(id: String) = model.selectFile(ScopedMaterialSelection(url, id), kind) {
+            finished.add(id)
+            null
+        }
         onMain { pick("original") }
         models.settle()
         val original = assertNotNull(model.state.value.record(kind))
@@ -682,13 +710,49 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun cancellingAQueuedPickWaitsForRemovalAndLetsANewerPickProceedAfterFailure() {
+        val models = open()
+        val model = models.materials
+        val kind = MaterialKind.timetable
+        val removal = CompletableDeferred<Boolean>()
+        val resume = CountDownLatch(1)
+        provider.documents[TIMETABLE] = pdf("replacement")
+        provider.blocked = resume
+        try {
+            onMain { model.selectFile(ScopedMaterialSelection(TIMETABLE), kind) }
+            waitFor("the first read") { provider.reads.get() == 1 }
+            onMain { model.cancelCurrentOperation() }
+            waitFor("the owner stops waiting for the provider") { !model.state.value.busy }
+            onMain {
+                model.selectFile(ScopedMaterialSelection(TIMETABLE, "queued"), kind) { removal }
+                assertFalse(model.state.value.busy)
+                model.cancelCurrentOperation()
+                val waiting = model.state.value.operation
+                assertTrue(waiting.busy && waiting.cancellationRequested && !waiting.lastOperationWasCancelled)
+                model.selectFile(ScopedMaterialSelection(TIMETABLE, "latest"), kind)
+            }
+        } finally {
+            resume.countDown()
+        }
+        waitFor("the old provider exits") { !models.files.pipeline.isRecovering(Source.timetable) }
+        assertEquals(1, provider.reads.get())
+        removal.complete(false)
+        waitFor("the newer pick starts") { model.state.value.record(kind)?.source?.grant?.requestID == "latest" }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
     fun temporaryProviderFailureIsRetriedTwice() {
         val models = open()
         onMain { models.specials.setFileMonitoring(true) }
         provider.failures[EXAM] = MaterialError(MaterialError.Code.providerReadFailed)
         val finished = ConcurrentLinkedQueue<Int>()
         onMain {
-            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam) { finished.add(provider.reads.get()) }
+            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam) {
+                finished.add(provider.reads.get())
+                null
+            }
         }
         waitFor("result of the retries") {
             val state = models.specials.state.value
@@ -747,6 +811,7 @@ class SelectedFilesTest {
             provider.permissions.addAll(models.files.reservedGrants())
             models.materials.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) {
                 models.files.reservedGrants = { setOf(legacy) }
+                null
             }
         }
         assertTrue(models.materials.state.value.failed)
@@ -881,6 +946,7 @@ class SelectedFilesTest {
         assertTrue(stopped.lastOperationWasCancelled)
         assertFalse(stopped.ready)
         assertTrue(stopped.failed && !stopped.busy)
+        assertFalse(stopped.documentFailed)
 
         onMain { models.materials.loadIfNeeded() }
         models.settle()

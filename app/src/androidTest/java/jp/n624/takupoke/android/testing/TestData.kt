@@ -12,6 +12,8 @@ import jp.n624.takupoke.android.shell.ApplicationData
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.materials.OwnerQueue
+import jp.n624.takupoke.core.materials.SelectedFilesModel
 import kotlinx.coroutines.runBlocking
 
 /** An [ApplicationData] with its own empty directory. Nothing is shared with the app or other tests. */
@@ -58,6 +60,10 @@ class TestData(
         }
     }
 }
+
+/** Orders a test barrier with the model's reads without exposing its worker to the app. */
+internal val SelectedFilesModel<*, *, *>.ownerQueue: OwnerQueue
+    get() = SelectedFilesModel::class.java.getDeclaredField("queue").apply { isAccessible = true }.get(this) as OwnerQueue
 
 /** One screen with the theme and the data it needs, for `setContent`. */
 @Composable

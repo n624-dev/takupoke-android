@@ -166,7 +166,7 @@ class SpecialSchedulesModel(
 
     // Selecting and checking
 
-    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind, finished: () -> Unit = {}) =
+    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind, finished: SelectionCompletion = { null }) =
         select(selection, kind, finished)
 
     override fun startSelection(kind: SpecialScheduleKind, selection: ScopedMaterialSelection): Boolean {

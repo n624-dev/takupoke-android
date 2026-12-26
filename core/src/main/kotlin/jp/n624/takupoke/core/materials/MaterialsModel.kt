@@ -140,7 +140,7 @@ class MaterialsModel(
 
     // Selecting and checking
 
-    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind, finished: () -> Unit = {}) = select(url, kind, finished)
+    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind, finished: SelectionCompletion = { null }) = select(url, kind, finished)
 
     override fun startSelection(kind: MaterialKind, selection: ScopedMaterialSelection): Boolean {
         if (!acceptsChangeYear(kind)) return false

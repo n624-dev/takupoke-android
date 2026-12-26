@@ -6,11 +6,13 @@ import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.materials.AcquisitionAttempt
+import jp.n624.takupoke.core.materials.FileOperationState
 import jp.n624.takupoke.core.materials.MaterialError
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.materials.MaterialRecord
 import jp.n624.takupoke.core.materials.MaterialSource
+import jp.n624.takupoke.core.materials.SpecialSchedulesModelState
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAvailability
 import jp.n624.takupoke.core.special.SpecialScheduleKind
@@ -49,6 +51,24 @@ class CountdownExamsTest {
         val analysed = acquired.copy(changeAnalysis = changes(emptyList()))
         assertNull(issue(analysed, failed = true))
         assertEquals(CountdownAvailability.changesUnconfirmed, issue(analysed, year = 2033))
+    }
+
+    @Test fun `an interrupted opening does not mask a failure or deletion in the other store`() {
+        val today = day("2032-06-07")
+        val failure = FileOperationState(failed = true)
+        val stopped = failure.copy(lastOperationWasCancelled = true)
+        fun availability(regular: FileOperationState, special: FileOperationState) = selectedClassCards(
+            CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass), CountdownClassSelection(listOf("1_1"), false),
+            CountdownExamSources(
+                MaterialLibraryState(), regular.ready, regular.documentFailed, 2032,
+                SpecialSchedulesModelState(operation = special).countdownAvailability, emptyList(),
+            ),
+            SchoolDataPeriod(today), today, today.dateInJapan(12)!!,
+        ).single().availability
+        assertEquals(CountdownAvailability.loading, availability(stopped, stopped))
+        assertEquals(CountdownAvailability.analysisFailed, availability(stopped, failure))
+        assertEquals(CountdownAvailability.noDocument, availability(stopped, FileOperationState(ready = true)))
+        assertEquals(CountdownAvailability.changesUnavailable, availability(failure, stopped))
     }
 
     @Test fun `class exam holds after a failed first acquisition of the changes`() {

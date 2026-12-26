@@ -20,11 +20,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.app.ActivityOptionsCompat
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.TestFile
 import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.ownerQueue
 import jp.n624.takupoke.android.testing.waitUntil
+import jp.n624.takupoke.core.changes.ChangeRowEdit
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDataRetention
 import jp.n624.takupoke.core.common.storageJson
@@ -44,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -94,7 +99,10 @@ class MaterialDocumentPickerTest {
 
     private fun requestedTypes() = requests.map { (_, input) -> (input as Array<*>).toList() }
 
-    private fun TestData.pendingExam() = File(context.noBackupFilesDir, "PickedDocuments/${period.schoolYear}-${period.half}/exam")
+    private fun TestData.pending(source: Source) =
+        File(context.noBackupFilesDir, "PickedDocuments/${period.schoolYear}-${period.half}/${source.rawValue}")
+
+    private fun TestData.pendingExam() = pending(Source.exam)
 
     private fun TestData.examSelections() = data.files.diagnostics.snapshot.entries.filter {
         it.source == Source.exam && it.step == Step.pipelineFinished && it.reason == FilePipeline.Reason.selection
@@ -131,6 +139,118 @@ class MaterialDocumentPickerTest {
             runBlocking(Dispatchers.Main) { next.data.refreshInBackground() }
             assertTrue(next.data.specialSchedules.state.value.ready)
             assertTrue(next.data.specialSchedules.state.value.sources.isEmpty())
+            assertTrue(next.examSelections().isEmpty())
+        }
+    }
+
+    @Test fun cancellingAWorkbookReplacementWaitsForRemovalBeforeAcknowledgingIt() {
+        val first = TestData()
+        val data = first.data
+        val model = data.materials
+        val original = TestFile("original.xlsx", SampleData.changesXlsx())
+        val replacement = TestFile("replacement.xlsx", SampleData.changesXlsx(replacement = "架空変更科目"))
+        val pending = first.pending(Source.changes)
+        runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+        onMain { data.selectDocument(Source.changes, ScopedMaterialSelection(original.uri.toString()), period) }
+        waitUntil("the original workbook is saved") {
+            !model.state.value.busy && model.state.value.library.changeAnalysis != null && !pending.exists()
+        }
+        onMain { model.openChangeEditor() }
+        waitUntil("the worksheet opens") { !model.state.value.busy && model.state.value.changePreview?.editor != null }
+        val preview = checkNotNull(model.state.value.changePreview)
+        val edit = ChangeRowEdit(values = mapOf(0 to "3"))
+        assertNull(onMain { model.savePersonalChanges(preview, checkNotNull(preview.editor), mapOf(2 to edit)) })
+        waitUntil("the correction is saved") {
+            !model.state.value.busy && model.state.value.record(MaterialKind.changes)?.source?.personalChanges != null
+        }
+        val before = checkNotNull(model.state.value.record(MaterialKind.changes)).source
+        assertEquals(edit.values, before.personalChanges?.rows?.entries?.single()?.edit?.values)
+        data.files.diagnostics.clear()
+        val next = synchronized(data.files.provider) {
+            onMain { data.selectDocument(Source.changes, ScopedMaterialSelection(replacement.uri.toString()), period) }
+            waitUntil("the replacement is persisted and waiting for its grant") {
+                pending.isFile && data.files.diagnostics.snapshot.entries.any {
+                    it.source == Source.changes && it.step == Step.pipelineStage && it.stage == FilePipeline.Stage.access
+                }
+            }
+            synchronized(data.picked.disk) {
+                onMain { model.cancelCurrentOperation() }
+                val finished = CountDownLatch(1)
+                model.ownerQueue.async { finished.countDown() }
+                assertTrue(finished.await(5, TimeUnit.SECONDS))
+                val waiting = onMain { model.state.value.operation }
+                assertTrue(waiting.busy && waiting.cancellationRequested && !waiting.lastOperationWasCancelled)
+                assertTrue(pending.isFile)
+            }
+            waitUntil("the model acknowledges cancellation") { !model.state.value.busy }
+            assertTrue(model.state.value.operation.lastOperationWasCancelled)
+            assertFalse(pending.exists())
+            assertTrue(data.files.pipeline.isRecovering(Source.changes))
+            first.relaunched()
+        }
+        next.use {
+            runBlocking(Dispatchers.Main) { it.data.refreshInBackground() }
+            assertEquals(before, it.data.materials.state.value.record(MaterialKind.changes)?.source)
+            assertTrue(original.uri.toString() in it.data.files.provider.persistedGrants())
+        }
+    }
+
+    @Test fun aFailedCancellationWriteDoesNotBlockTheNextSelection() = TestData().use { test ->
+        val data = test.data
+        runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+        val first = TestFile("first.pdf", SampleData.examPdf())
+        val next = TestFile("next.pdf", SampleData.examPdf())
+        val pending = test.pendingExam()
+        synchronized(data.files.provider) {
+            onMain { data.selectDocument(Source.exam, ScopedMaterialSelection(first.uri.toString()), period) }
+            waitUntil("the first pick waits for its grant") {
+                pending.isFile && data.files.diagnostics.snapshot.entries.any {
+                    it.source == Source.exam && it.step == Step.pipelineStage && it.stage == FilePipeline.Stage.access
+                }
+            }
+            check(pending.delete() && pending.mkdir())
+            File(pending, "obstacle").writeText("blocked")
+            onMain { data.specialSchedules.cancelCurrentOperation() }
+            waitUntil("the failed removal ends") { !data.specialSchedules.state.value.busy }
+            val failed = data.specialSchedules.state.value.operation
+            assertTrue(failed.failed && !failed.lastOperationWasCancelled && failed.message != null)
+            check(pending.deleteRecursively())
+            onMain { data.selectDocument(Source.exam, ScopedMaterialSelection(next.uri.toString()), period) }
+        }
+        waitUntil("the next exam is saved") {
+            val state = data.specialSchedules.state.value
+            !state.busy && state.sources[SpecialScheduleKind.exam]?.grant?.bookmark == next.uri.toString() && !pending.exists()
+        }
+    }
+
+    @Test fun aDamagedPendingExamDoesNotHideSavedFilesOrThePendingTimetable() {
+        val first = TestData()
+        val exam = TestFile("accepted.pdf", SampleData.examPdf())
+        runBlocking(Dispatchers.Main) { first.data.refreshInBackground() }
+        onMain { first.data.selectDocument(Source.exam, ScopedMaterialSelection(exam.uri.toString()), period) }
+        waitUntil("the accepted exam is saved") {
+            val state = first.data.specialSchedules.state.value
+            !state.busy && SpecialScheduleKind.exam in state.records && !first.pendingExam().exists()
+        }
+        first.relaunched().use { next ->
+            val data = next.data
+            val pending = next.pendingExam()
+            check(pending.mkdirs())
+            runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+            assertTrue(data.state.value.retentionFailure)
+            check(pending.delete())
+            val broken = """{"url":"""
+            pending.writeText(broken)
+            val file = TestFile("intact.pdf", SampleData.timetablePdf())
+            val address = file.uri.toString()
+            next.context.contentResolver.takePersistableUriPermission(file.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            next.pending(Source.timetable).writeText(address)
+            onMain { data.enterForeground() }
+            waitUntil("the valid timetable is delivered alongside the saved exam") {
+                data.state.value.readyForCurrentPeriod && SpecialScheduleKind.exam in data.specialSchedules.state.value.records &&
+                    data.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark == address
+            }
+            assertEquals(broken, pending.readText())
             assertTrue(next.examSelections().isEmpty())
         }
     }

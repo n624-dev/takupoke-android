@@ -18,6 +18,7 @@ import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.ownerQueue
 import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
 import jp.n624.takupoke.android.testing.targetContext
@@ -25,11 +26,23 @@ import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.android.widget.WidgetClockReceiver
 import jp.n624.takupoke.android.widget.WidgetDestination
 import jp.n624.takupoke.android.widget.WidgetSnapshotReader
+import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.SchoolDataRetention
 import jp.n624.takupoke.core.countdown.CountdownAlarm
+import jp.n624.takupoke.core.countdown.CountdownAutomatic
+import jp.n624.takupoke.core.countdown.CountdownClassSelection
+import jp.n624.takupoke.core.countdown.CountdownNotice
+import jp.n624.takupoke.core.countdown.CountdownNoticePlan
+import jp.n624.takupoke.core.countdown.CountdownNoticeTarget
+import jp.n624.takupoke.core.countdown.CountdownReminder
 import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkPreferencesStore
+import jp.n624.takupoke.core.notifications.NotificationCategory
+import jp.n624.takupoke.core.notifications.NotificationContent
+import jp.n624.takupoke.core.notifications.NotificationDelivery
 import jp.n624.takupoke.core.personal.PersonalEventSettings
 import jp.n624.takupoke.core.widget.WidgetAppGroup
 import jp.n624.takupoke.core.widget.WidgetKind
@@ -41,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -126,6 +140,70 @@ class AppStartupTest {
         }
         val data = runBlocking { checkNotNull(startup.awaitData()) }
         assertSame(startup.reminders, data.reminders)
+    }
+
+    @Test fun interruptingColdVerificationKeepsAnExamDueWhileTheForegroundOpens() {
+        val period = SchoolDataPeriod.current()
+        SchoolDataRetention(context.noBackupFilesDir).replace(period)
+        val preferences = runBlocking { AppPreferences.Loader { directory }.load() }
+        val delivered = mutableListOf<String>()
+        val delivery = object : NotificationDelivery {
+            override fun allowed() = true
+            override fun allowed(category: NotificationCategory) = true
+            override suspend fun requestAuthorization() = true
+            override fun shownRevisions(identifier: String) = emptySet<String>()
+            override fun send(content: NotificationContent) { delivered += content.identifier }
+            override fun remove(identifiers: Collection<String>) = Unit
+        }
+        var now = checkNotNull(period.endsAt).minusSeconds(120)
+        val documents = MemoryDocumentStore()
+        fun reminders() = CountdownReminders(documents, delivery, {}, { emptySet() }, File(root, "receipt")) { now }
+        val target = CountdownNoticeTarget(CountdownAutomatic.identity, "exam")
+        val notice = CountdownNotice(
+            CountdownNotice.identifier(target, true, CountdownReminder(1, 20, 0)), target, "架空試験", now.plusSeconds(60),
+            CountdownClassSelection(listOf("3_1"), false).scope, expiresAt = period.endsAt,
+        )
+        val saved = reminders()
+        saved.reconcile(CountdownNoticePlan(listOf(notice), emptyMap()))
+        val data = onMain { ApplicationData(context, ScriptedNetwork(), preferences, reminders = saved) }
+        try {
+            // Hold foreground countdown evaluation until the alarm has read the saved reservations.
+            synchronized(data.database.personal) {
+                val worker = onMain {
+                    val job = data.scope.launch { data.refreshInBackground() }
+                    data.enterForeground()
+                    job
+                }
+                waitUntil("the interrupted period check finishes") { worker.isCompleted && data.state.value.foregroundPeriodVerified }
+                now = notice.fireAt
+                repeat(2) { reminders().deliverDue() }
+                assertEquals(listOf(notice.identifier), delivered)
+            }
+            waitUntil("the foreground reopens") { data.state.value.readyForCurrentPeriod && data.materials.state.value.ready }
+        } finally {
+            onMain { data.close() }
+        }
+    }
+
+    @Test fun cancellingTheWorkerKeepsTheInitialReadJoinableForForegroundActivation() {
+        SchoolDataRetention(context.noBackupFilesDir).replace(SchoolDataPeriod.current())
+        val data = runBlocking { checkNotNull(start().awaitData()) }
+        val resume = CountDownLatch(1)
+        data.materials.ownerQueue.async { check(resume.await(15, TimeUnit.SECONDS)) }
+        val worker = onMain { data.scope.launch { data.refreshInBackground() } }
+        try {
+            waitUntil("the owner queue has an initial read") { data.materials.state.value.busy }
+            onMain { worker.cancel() }
+            onMain {
+                data.enterForeground()
+                assertFalse(worker.isCompleted)
+            }
+        } finally {
+            resume.countDown()
+        }
+        waitUntil("the same activation opens the interrupted model") {
+            worker.isCompleted && data.state.value.readyForCurrentPeriod && data.materials.state.value.ready
+        }
     }
 
     @Test fun slowStorageLeavesMainFreeAndWorkersWaitForMigratedSettings() {

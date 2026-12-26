@@ -47,7 +47,9 @@ import kotlinx.coroutines.launch
 private val SpecialScheduleKind.recoveryKind
     get() = if (this == SpecialScheduleKind.exam) RecoveryDocumentKind.exam else RecoveryDocumentKind.`return`
 
-private fun FileOperationState.shown() = OperationState(ready, busy, cancellationRequested, lastOperationWasCancelled)
+private fun FileOperationState.shown() = OperationState(
+    ready, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
+)
 
 private fun checkParts(source: Source, materials: MaterialsModel?, specials: SpecialSchedulesModel?, saved: AcquisitionAttempt?) =
     FileCheckParts(

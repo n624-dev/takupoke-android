@@ -12,6 +12,7 @@ import jp.n624.takupoke.core.mapping.MappingRules
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.SpecialSchedulesModelState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAvailability
@@ -42,6 +43,9 @@ data class CountdownExamSources(
     val mappingRevision: String? = null,
     val sourceIndex: TimetableSchedule.SourceIndex? = null,
 )
+
+val SpecialSchedulesModelState.countdownAvailability: SpecialScheduleAvailability
+    get() = availability.copy(failed = operation.documentFailed)
 
 fun CountdownAvailability.Companion.classExamInputIssue(
     state: MaterialLibraryState,
@@ -77,7 +81,8 @@ internal fun selectedClassCards(
     val inputIssue = CountdownAvailability.classExamInputIssue(
         materials, sources.materialsReady, sources.materialsFailed, sources.changeSchoolYear, sources.rejectedExamRecovery,
     )
-    if (inputIssue != null && !inputIssue.presentsDatesOnHome) return placeholder(inputIssue)
+    // Waiting for changes must not hide a failed or removed exam.
+    if (inputIssue != null && inputIssue != CountdownAvailability.loading && !inputIssue.presentsDatesOnHome) return placeholder(inputIssue)
     val specials = sources.specials
     if (!specials.ready) {
         return placeholder(if (specials.failed) CountdownAvailability.analysisFailed else CountdownAvailability.loading)
@@ -94,6 +99,7 @@ internal fun selectedClassCards(
     if (record.digest != record.analysis.sourceDigest || record.analysis.version != SpecialScheduleAnalysis.parserVersion) {
         return placeholder(CountdownAvailability.analysisFailed)
     }
+    if (inputIssue == CountdownAvailability.loading) return placeholder(inputIssue)
     val current = specials.state(SpecialScheduleKind.exam) == SpecialScheduleAvailability.State.current
     val availability = inputIssue
         ?: if (current) CountdownAvailability.available else CountdownAvailability.previousResult

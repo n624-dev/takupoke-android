@@ -6,6 +6,7 @@ import jp.n624.takupoke.core.countdown.CountdownClassSelection
 import jp.n624.takupoke.core.countdown.CountdownExamSources
 import jp.n624.takupoke.core.countdown.CountdownInputs
 import jp.n624.takupoke.core.countdown.CountdownState
+import jp.n624.takupoke.core.countdown.countdownAvailability
 import jp.n624.takupoke.core.events.countdownAnnouncementCoverage
 import jp.n624.takupoke.core.events.countdownSourceEvidence
 import jp.n624.takupoke.core.materials.MaterialKind
@@ -39,9 +40,9 @@ private fun ApplicationData.examSources(): CountdownExamSources {
     val regular = materials.state.value
     val special = specialSchedules.state.value
     return CountdownExamSources(
-        materials = regular.library, materialsReady = regular.ready, materialsFailed = regular.failed,
+        materials = regular.library, materialsReady = regular.ready, materialsFailed = regular.operation.documentFailed,
         changeSchoolYear = materials.automaticChangeSchoolYear,
-        specials = special.availability, specialAnalyses = special.scheduleAnalyses,
+        specials = special.countdownAvailability, specialAnalyses = special.scheduleAnalyses,
         rejectedExamRecovery = SpecialScheduleKind.exam in special.rejectedRecoveryKinds,
         events = schoolEvents.analysis, times = times.current?.data,
         mapping = mappings.current?.rules, mappingRevision = mappings.current?.revision,

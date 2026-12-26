@@ -116,7 +116,7 @@ class ApplicationData(
         main = Dispatchers.Main.immediate, background = Dispatchers.IO,
     )
 
-    private val picked = PickedDocuments(context, scope)
+    internal val picked = PickedDocuments(context, scope)
     val files: FileServices = createFileServices(context, preferences).also {
         it.reservedGrants = { legacy.documentAddresses() + picked.addresses() }
     }
@@ -199,8 +199,8 @@ class ApplicationData(
             preferences.timetableIncludesChanges.flow,
         )
         val documents = merge(
-            materials.state.map { listOf(it.library, it.ready, it.failed) }.distinctUntilChanged(),
-            specialSchedules.state.map { listOf(it.records, it.sources, it.ready, it.failed) }.distinctUntilChanged(),
+            materials.state.map { listOf(it.library, it.ready, it.operation.documentFailed) }.distinctUntilChanged(),
+            specialSchedules.state.map { listOf(it.records, it.sources, it.ready, it.operation.documentFailed) }.distinctUntilChanged(),
         )
         val names = mappings.state.map { it.current }.distinctUntilChanged()
         val events = schoolEvents.state.map { listOf(it.saved, it.sourcePresentationRevision, it.ready, it.failed) }.distinctUntilChanged()
@@ -299,8 +299,9 @@ class ApplicationData(
             openPeriod(SchoolDataPeriod.current())
             return true
         } catch (error: CancellationException) {
-            // A foreground check can reuse the verified models until a switch has closed the gate.
-            if (!readyForCurrentPeriod) withContext(NonCancellable) { closePrivateData(null) }
+            // An interrupted check says nothing about the validity of this half year's reservations.
+            val loaded = state.value.loadedPeriod
+            if (loaded != null && loaded != SchoolDataPeriod.current()) withContext(NonCancellable) { closePrivateData(null) }
             throw error
         } catch (error: Exception) {
             Log.w("ApplicationData", "Could not open the school data", error)
@@ -338,7 +339,8 @@ class ApplicationData(
                 retention.saveProofForInstalledPeriod(period)
             }
         } else {
-            switchPeriod(retention, installed, period, invalid)
+            // Once the marker requires a switch, finish retiring the old data before another opening.
+            withContext(NonCancellable) { switchPeriod(retention, installed, period, invalid) }
         }
         withContext(Dispatchers.IO) { legacy.importAccountData(database.school) }
         materials.resumeAfterRetention()
@@ -351,7 +353,7 @@ class ApplicationData(
     private suspend fun switchPeriod(
         retention: SchoolDataRetention, installed: SchoolDataPeriod?, period: SchoolDataPeriod, invalid: Boolean,
     ) {
-        mutableState.update { it.copy(ready = false) }
+        mutableState.update { it.copy(ready = false, loadedPeriod = null) }
         // The switch is recorded only after the widgets' copy is gone. A damaged record keeps its own reason.
         val failure = if (invalid) SchoolDataRetention.Failure.InvalidMarker() else SchoolDataRetention.Failure.Cleanup()
         val had = withContext(Dispatchers.IO) { retention.hasPrivateData }
@@ -507,7 +509,7 @@ class ApplicationData(
             kotlin.coroutines.coroutineContext.ensureActive()
             Log.i("ApplicationData", "The background check was stopped", error)
         } finally {
-            run.cancel()
+            withContext(NonCancellable) { run.cancelAndJoin() }
             backgroundRun = null
             backgroundRefresh.recordExecutionEnd(result)
         }

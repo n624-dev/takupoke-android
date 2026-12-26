@@ -3,6 +3,7 @@ package jp.n624.takupoke.core.materials
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
+import kotlinx.coroutines.Deferred
 
 /** The original document of one selected file, never the app's saved copy. */
 data class SelectedFileSource(val id: Source, val bookmark: String?) {
@@ -98,16 +99,19 @@ class FileContentChangeGate {
     }
 }
 
+/** For a persisted pick, returns whether its removal was saved. */
+typealias SelectionCompletion = () -> Deferred<Boolean>?
+
 /** Files the user picked while another operation runs. They come before any automatic check. */
 class PendingFileSelections<Kind, Selection> {
-    private class Pick<Selection>(val selection: Selection, val finished: () -> Unit) {
+    private class Pick<Selection>(val selection: Selection, val finished: SelectionCompletion) {
         var started = false
     }
 
     private val items = linkedMapOf<Kind, Pick<Selection>>()
     val isEmpty: Boolean get() = items.isEmpty()
 
-    fun append(selection: Selection, kind: Kind, finished: () -> Unit) {
+    fun append(selection: Selection, kind: Kind, finished: SelectionCompletion) {
         clear(kind)
         items[kind] = Pick(selection, finished)
     }
@@ -124,10 +128,10 @@ class PendingFileSelections<Kind, Selection> {
         for (kind in items.filter { (kind, pick) -> pick.started && !active(kind) }.keys) clear(kind)
     }
 
-    fun clearAll(notify: Boolean = true) {
+    fun clearAll(notify: Boolean = true): List<Deferred<Boolean>> {
         val picks = items.values.toList()
         items.clear()
-        if (notify) picks.forEach { it.finished() }
+        return if (notify) picks.mapNotNull { it.finished() } else emptyList()
     }
 
     fun clear(kind: Kind) {
