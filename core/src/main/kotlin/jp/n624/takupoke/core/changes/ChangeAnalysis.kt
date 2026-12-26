@@ -194,7 +194,8 @@ data class ChangeParseAttempt(
                 analysis.personalSourceIdentity == personalSourceIdentity &&
                 analysis.weekdayConsent == weekdayConsent && analysis.rowSkipConsent == rowSkipConsent
             val failed = attempt?.matches(digest, defaultYear) == true &&
-                attempt.failure != null && attempt.failure.code !in retryable
+                attempt.failure != null && attempt.failure.code !in retryable &&
+                (attempt.failure.code != ChangeParseError.Code.staleConfirmation || personalSourceIdentity != null)
             return !analyzed && !failed
         }
     }

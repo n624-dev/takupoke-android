@@ -9,12 +9,11 @@ import jp.n624.takupoke.core.status.StatusPresentation
 
 /**
  * One update check of selected files that the user asked for. Its progress and result come from the pipeline's statuses
- * that started after it, so a later automatic check or another manual operation never rewrites them.
+ * bound to its own requests, even when another operation starts before the next poll.
  *
  * @param sources in the order the files are listed on screen.
  * @param deferred files whose check waited for an earlier operation when the run started.
- * @param requests the check operations that worked on each file for this run. Only their statuses are its answer, and
- *   stopping the run stops only these.
+ * @param requests the operation currently bound to each file. Only its status can answer the check.
  */
 data class FileCheckRun(
     val id: UUID = UUID.randomUUID(),
@@ -24,7 +23,7 @@ data class FileCheckRun(
     val finishedAt: Instant? = startedAt.takeIf { sources.isEmpty() },
     val outcomes: Map<Source, Outcome> =
         sources.associateWith { if (it in deferred) Outcome.WaitingForPrevious else Outcome.Pending },
-    val requests: Map<Source, List<UUID>> = emptyMap(),
+    val requests: Map<Source, FileCheckOperation> = emptyMap(),
     /** Only requests already adopted for these files can still answer. */
     val cancelledSources: Set<Source> = emptySet(),
 ) {
@@ -56,17 +55,16 @@ data class FileCheckRun(
 
     private val unfinished: List<Source> get() = sources.filter { !outcome(it).isFinished }
 
-    /** Adds the check operations the models started for these files after the run began. */
+    /** Snapshot this run's bindings. In particular, a queued pick detaches the superseded operation. */
     fun adopt(operations: Map<Source, FileCheckOperation>): FileCheckRun {
         if (isFinished) return this
-        val added = requests.toMutableMap()
+        val next = requests.toMutableMap()
         for (source in unfinished) {
             if (source in cancelledSources) continue
-            val operation = operations[source]?.takeIf { it.startedAt >= startedAt } ?: continue
-            val known = added[source].orEmpty()
-            if (operation.id !in known) added[source] = known + operation.id
+            val operation = operations[source]
+            if (operation == null) next.remove(source) else next[source] = operation
         }
-        return copy(requests = added)
+        return copy(requests = next)
     }
 
     fun update(
@@ -77,19 +75,29 @@ data class FileCheckRun(
     ): FileCheckRun {
         if (isFinished) return this
         val stopped = if (cancelled) sources.toSet() else cancelledSources
-        fun answer(source: Source) = statuses[source]?.takeIf {
-            it.startedAt >= startedAt && when (it.reason) {
-                FilePipeline.Reason.selection -> source !in stopped
-                FilePipeline.Reason.manual -> it.requestID in requests[source].orEmpty()
-                else -> false
+        fun answer(source: Source): FilePipeline.Status? {
+            val request = requests[source] ?: return null
+            val status = request.result ?: statuses[source]?.takeIf { it.requestID == request.id } ?: return null
+            return when (status.reason) {
+                FilePipeline.Reason.selection ->
+                    status.takeIf { request.selection && (source !in stopped || it.acquiredThisAttempt) }
+                FilePipeline.Reason.manual -> status.takeIf { !request.selection && it.startedAt >= request.startedAt }
+                else -> null
             }
         }
         val next = outcomes.toMutableMap()
         for (source in unfinished) {
             val status = answer(source)
             when {
-                status == null -> if (source in stopped) next[source] = Outcome.Cancelled
-                status.reason == FilePipeline.Reason.selection -> next[source] = Outcome.Replaced
+                status == null -> when {
+                    source in stopped -> next[source] = Outcome.Cancelled
+                    source !in requests && outcome(source) is Outcome.Running -> next[source] = Outcome.WaitingForPrevious
+                }
+                status.reason == FilePipeline.Reason.selection -> next[source] = when {
+                    status.requestFinishedAt == null -> outcome(status)
+                    status.acquiredThisAttempt -> Outcome.Replaced
+                    else -> Outcome.WaitingForPrevious
+                }
                 // The detail screen can finish while the pipeline keeps the source reserved until the worker exits.
                 singleFile && status.stage == Stage.cancelled && status.waitingForWorker -> next[source] = Outcome.Cancelled
                 else -> next[source] = outcome(status)
@@ -104,7 +112,7 @@ data class FileCheckRun(
     fun cancel(cancelledSources: Set<Source>, at: Instant = Instant.now()): FileCheckRun {
         if (isFinished) return this
         val next = outcomes.mapValues { (source, outcome) ->
-            val waits = requests[source].isNullOrEmpty() || outcome == Outcome.WaitingForPrevious
+            val waits = source !in requests || (outcome == Outcome.WaitingForPrevious && requests[source]?.result == null)
             if (source in cancelledSources && !outcome.isFinished && waits) Outcome.Cancelled else outcome
         }
         val end = maxOf(at, startedAt).takeIf { next.values.all { it.isFinished } }
@@ -127,12 +135,12 @@ data class FileCheckRun(
     /** The files to stop with this run: not those that wait in a queue or that another operation works on. */
     fun sourcesToStop(statuses: Map<Source, FilePipeline.Status>, running: Set<UUID>, active: Set<Source>): List<Source> =
         unfinished.filter { source ->
-            val own = requests[source] ?: return@filter false
+            val own = requests[source]?.takeUnless { it.selection }?.id ?: return@filter false
             val status = statuses[source]
             when {
-                status != null && status.requestID in own -> status.requestFinishedAt == null
+                status != null && status.requestID == own -> status.requestFinishedAt == null
                 source in active -> false
-                else -> own.any { it in running }
+                else -> own in running
             }
         }
 

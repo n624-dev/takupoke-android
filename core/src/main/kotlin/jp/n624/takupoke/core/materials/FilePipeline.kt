@@ -276,20 +276,16 @@ class FilePipeline(
     private val states = mutableMapOf<Source, Status>()
     private val completions = mutableMapOf<Source, Status>()
     private val providerAttempts = mutableMapOf<Source, Status>()
-    private var manualResults: MutableMap<Pair<Source, UUID>, Status>? = null
+    private val checkOperations = mutableMapOf<Source, FileCheckOperation>()
     private val backoffs = mutableMapOf<Source, Backoff>()
     private val published = MutableStateFlow(Observation())
 
     /** Changes with every stage. Only screens that show a file's state should collect it. */
     val observations: StateFlow<Observation> = published.asStateFlow()
 
-    /** Keep terminal answers between the check center's polls, even when another job replaces the status. */
-    internal fun pollManualResults(): Map<Pair<Source, UUID>, Status> = lock.withLock {
-        manualResults.orEmpty().also { manualResults = mutableMapOf() }
-    }
-
-    internal fun stopPollingManualResults() {
-        lock.withLock { manualResults = null }
+    /** Dispatch and completion can both fall between two UI polls. Keep the answer on its operation. */
+    internal fun bind(source: Source, operation: FileCheckOperation) {
+        lock.withLock { checkOperations[source] = operation }
     }
 
     val intentSnapshot: Map<Source, Long>
@@ -325,10 +321,15 @@ class FilePipeline(
         intents[source] = (intents[source] ?: 0L) + 1
     }
 
-    fun cancel(vararg sources: Source) {
+    fun cancel(vararg sources: Source) = cancel(sources, requestID = null)
+
+    internal fun cancelCheck(source: Source, requestID: UUID) = cancel(arrayOf(source), requestID)
+
+    private fun cancel(sources: Array<out Source>, requestID: UUID?) {
         var changed = false
         lock.withLock {
             for (source in sources) {
+                if (requestID != null && active[source]?.requestID != requestID) continue
                 raiseIntent(source)
                 val ticket = active[source] ?: continue
                 val stopped = ticket.cancel()
@@ -374,7 +375,7 @@ class FilePipeline(
         states.remove(source)
         completions.remove(source)
         providerAttempts.remove(source)
-        manualResults?.keys?.removeAll { it.first == source }
+        checkOperations.remove(source)
     }
 
     /**
@@ -653,7 +654,7 @@ class FilePipeline(
         completions[source] = status
         // A timeout cannot commit its acquisition record. Local work must not hide that attempt.
         if (status.attemptedAcquisition || status.acquiredThisAttempt) providerAttempts[source] = status
-        if (status.reason == Reason.manual) manualResults?.set(source to status.requestID, status)
+        if (checkOperations[source]?.id == status.requestID) checkOperations.remove(source)?.result = status
     }
 
     companion object {
