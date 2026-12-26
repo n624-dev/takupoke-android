@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.MainActivity
 import jp.n624.takupoke.android.TakupokeApplication
+import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -19,7 +20,8 @@ class LaunchTest {
         InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as TakupokeApplication
 
     @Before fun skipSetup() {
-        application.data.preferences.setupPresented.value = true
+        val data = runBlocking { checkNotNull(application.startup.awaitData()) }
+        data.preferences.setupPresented.value = true
     }
 
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()

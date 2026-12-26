@@ -1,4 +1,7 @@
 {
+  "%@（%@年生・%@年度・%@）": "%@ (Year %@, academic year %@, %@)",
+  "科目ID %@": "subject ID %@",
+  "科目コード %@": "subject code %@",
   "リンクのメニューを表示": "Show link menu",
   "検索をクリア": "Clear search"
 }

@@ -74,6 +74,6 @@ data class LegacySettings(
         private val colors = MainColor.entries - MainColor.systemDefault
 
         fun decode(bytes: ByteArray): LegacySettings =
-            Json { ignoreUnknownKeys = true }.decodeFromString(serializer(), bytes.decodeToString())
+            Json { ignoreUnknownKeys = true }.decodeFromString(serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
     }
 }

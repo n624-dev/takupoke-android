@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.LocalDate
 import jp.n624.takupoke.core.events.SchoolEventsFixture
 import jp.n624.takupoke.core.events.SourceStatusScenario
+import jp.n624.takupoke.core.events.selectedEventsYear
 import jp.n624.takupoke.core.mapping.DistributedDataState
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
@@ -56,11 +57,36 @@ class AppStatusEvidenceTest {
     @Test
     fun selectedYearAcceptsOnlyFourDigitYears() {
         val today = LocalDate.of(2033, 3, 31)
+        for (text in listOf("", " ", " 2031 ", "1900", "9998", "２０３１", "20３1")) {
+            assertEquals(selectedEventsYear(text, 2032), AppStatusEvidence.selectedYear(text, today), text)
+        }
         assertEquals(2032, AppStatusEvidence.selectedYear(" ", today))
         assertEquals(2031, AppStatusEvidence.selectedYear(" 2031 ", today))
         for (value in listOf("1899", "9999", "203", "+203", "02032", "年度")) {
             assertNull(AppStatusEvidence.selectedYear(value, today), value)
         }
+    }
+
+    @Test
+    fun manualResultsAndFailuresBelongToTheRequestedYear() = runTest {
+        val fixture = SchoolEventsFixture(this, root)
+        val model = fixture.model
+        val services = services(SourceStatusScenario.events(2032))
+        model.fetch(2032)!!.join()
+        val healthy = fixture.evidence(services).eventsStatus
+        assertEquals(Tone.good, healthy.tone)
+        assertNull(model.state.value.messageFor(2033))
+
+        fixture.network.bodyHTTP = 404
+        model.fetch(2033)!!.join()
+        assertEquals(Tone.attention, fixture.evidence(services, year = 2033).eventsStatus.tone)
+        assertEquals(model.message, model.state.value.messageFor(2033))
+        assertNull(model.state.value.messageFor(2032))
+        assertEquals(healthy, fixture.evidence(services).eventsStatus)
+
+        model.fetch(2031)!!.join()
+        assertEquals(Tone.attention, fixture.evidence(services, year = 2031).eventsStatus.tone)
+        assertEquals(healthy, fixture.evidence(services).eventsStatus)
     }
 
     @Test

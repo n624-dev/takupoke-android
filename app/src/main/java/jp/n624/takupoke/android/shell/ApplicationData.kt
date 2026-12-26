@@ -78,8 +78,9 @@ import kotlinx.coroutines.withContext
 class ApplicationData(
     val context: Context,
     val network: HttpNetwork = OkHttpNetwork(),
-    val preferences: AppPreferences = AppPreferences(context),
+    val preferences: AppPreferences,
     val database: SchoolDatabase = SchoolDatabase(context),
+    val backgroundRefresh: BackgroundRefresh = BackgroundRefresh(context),
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -102,7 +103,6 @@ class ApplicationData(
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 
     val notificationCenter = NotificationCenter(context)
-    val backgroundRefresh = BackgroundRefresh(context)
     val notifications = ScheduleNotifications(
         notificationCenter, preferences, NotificationBaselineStore(database.school), scope,
         main = Dispatchers.Main.immediate, background = Dispatchers.IO,
@@ -281,6 +281,7 @@ class ApplicationData(
     private suspend fun closePrivateData(failure: SchoolDataRetention.Failure?) {
         mutableState.update { it.copy(ready = false, loadedPeriod = null, retentionFailureReason = failure) }
         WidgetSnapshotStore.invalidate(forgetRevision = true)
+        if (foreground && failure != null) schoolEvents.setSourceChecksActive(true)
         stopPrivateWork(resetNotifications = false)
     }
 
@@ -347,7 +348,7 @@ class ApplicationData(
         setFileMonitoring(false)
         account.cancel()
         // Pending reads are dropped before the first suspension.
-        schoolEvents.resetForRetention()
+        if (resetNotifications || !state.value.retentionFailure) schoolEvents.resetForRetention()
         mappings.resetForRetention()
         times.resetForRetention()
         syllabus.resetForRetention()
@@ -368,12 +369,14 @@ class ApplicationData(
 
     fun enterForeground() {
         foreground = true
+        if (state.value.retentionFailure) schoolEvents.setSourceChecksActive(true)
         backgroundRefresh.noteForeground()
         scope.launch { activate() }
     }
 
     fun enterBackground() {
         foreground = false
+        schoolEvents.setSourceChecksActive(false)
         setFileMonitoring(false)
         scope.launch { backgroundRefresh.scheduleOnEnteringBackground() }
     }
@@ -437,7 +440,6 @@ class ApplicationData(
     }
 
     private fun setFileMonitoring(active: Boolean) {
-        schoolEvents.setSourceChecksActive(active)
         if (active) homeClock.start() else homeClock.pause()
         materials.setFileMonitoring(active && state.value.ready)
         specialSchedules.setFileMonitoring(active && state.value.ready)

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.runner.AndroidJUnitRunner
 import java.io.IOException
+import jp.n624.takupoke.android.shell.AppPreferences
 import jp.n624.takupoke.android.shell.ApplicationData
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpRequest
@@ -16,7 +17,7 @@ class OfflineRunner : AndroidJUnitRunner() {
 }
 
 class OfflineApplication : TakupokeApplication() {
-    override fun createData() = ApplicationData(this, OfflineNetwork)
+    override fun createData(preferences: AppPreferences) = ApplicationData(this, OfflineNetwork, preferences)
 
     /** The scheduled check may become due during a test. With no files of its own it would give back the permissions of the test's files. */
     override suspend fun refreshInBackground() = Unit

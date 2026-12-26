@@ -2,9 +2,11 @@ package jp.n624.takupoke.core.mapping
 
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpResponse
+import jp.n624.takupoke.core.common.MemoryDocumentStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -61,8 +63,9 @@ class AccountDataModelTest {
         HttpResponse(200, body = json(answer).toString().encodeToByteArray())
     }
 
-    private fun TestScope.account(browser: AuthorizationBrowser = AuthorizationBrowser { url ->
+    private fun TestScope.account(browser: AuthorizationBrowser = AuthorizationBrowser { url, state ->
         signIns += query(url)
+        assertEquals(state, signIns.last()["state"])
         "${MappingOIDC.REDIRECT_URI}?code=fictional-code&state=${signIns.last()["state"]}"
     }) = AccountDataModel(backgroundScope, browser, network)
 
@@ -87,6 +90,32 @@ class AccountDataModelTest {
         assertEquals(signIns[0]["code_challenge"], MappingOIDC.challenge(form.getValue("code_verifier")))
     }
 
+    @Test fun onlyARejectedTokenRequiresSignInOnTheNextManualDownload() = runTest {
+        val issuerAnswer = network.answer
+        var status = 403
+        network.answer = { request ->
+            when (request.path) {
+                "/mapping-revision" -> HttpResponse(200, mapOf("ETag" to "\"$fictionalRevision\""))
+                "/mappings/current" -> HttpResponse(status)
+                else -> issuerAnswer(request)
+            }
+        }
+        val account = account()
+        val model = MappingModel(MemoryDocumentStore(), backgroundScope, network, storage = StandardTestDispatcher(testScheduler))
+        suspend fun download() {
+            assertNotNull(account.refresh(model, Source(), Source(), Source(), AccountDataSelection.mappings)).join()
+            assertTrue(model.state.value.failed)
+        }
+        download()
+        assertEquals(1, signIns.size)
+        status = 401
+        download()
+        assertEquals(1, signIns.size)
+        download()
+        assertEquals(2, signIns.size)
+        assertEquals(3, network.requests.count { it.path == "/mappings/current" })
+    }
+
     @Test fun aDifferentScopeOrAFailedSignInIsReportedForEverySelectedDataSet() = runTest {
         grantedScope = "openid mapping.read"
         val (mappings, links, times, syllabus) = List(4) { Source() }
@@ -98,7 +127,7 @@ class AccountDataModelTest {
     }
 
     @Test fun waitingTooLongAndCancellingAreDifferent() = runTest {
-        val waiting = account { awaitCancellation() }
+        val waiting = account { _, _ -> awaitCancellation() }
         val timedOut = Source()
         assertNotNull(waiting.refresh(timedOut, Source(), Source(), Source())).join()
         assertIs<MappingError.AuthenticationTimedOut>(timedOut.reported)
@@ -119,6 +148,17 @@ class AccountDataModelTest {
         assertEquals(AccountDataSelection.STANDARD, items["acr_values"])
         assertEquals("S256", items["code_challenge_method"])
         assertEquals(MappingOIDC.REDIRECT_URI, items["redirect_uri"])
+    }
+
+    @Test fun lateCallbacksDoNotBelongToANewerSignIn() {
+        val callback = MappingOIDC.REDIRECT_URI
+        for (response in listOf("code=returned", "error=access_denied")) {
+            assertFalse(MappingOIDC.matchesCallback("$callback?$response&state=old", "new"))
+            assertFalse(MappingOIDC.matchesCallback("$callback?$response&state=old&state=new", "new"))
+            assertFalse(MappingOIDC.matchesCallback("$callback/extra?$response&state=new", "new"))
+            assertFalse(MappingOIDC.matchesCallback("$callback?$response&state=new#part", "new"))
+            assertTrue(MappingOIDC.matchesCallback("$callback?$response&state=new", "new"))
+        }
     }
 
     @Test fun onlyTheExpectedCallbackIsAccepted() {

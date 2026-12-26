@@ -56,6 +56,23 @@ class SyllabusTests {
         assertEquals(both, destination("架空体育", syllabus, "5_IT"))
     }
 
+    @Test fun identicalNamesShowGradeYearAndDistinctSubjectIdentifiers() {
+        val syllabus = data(
+            subject("A", "架空科目", grades = listOf(2), year = 2031),
+            subject("B", "架空科目"), subject("C", "架空科目"), subject("C", "架空科目", parameter = "subject_id"),
+            subject("C", "架空科目"),
+        )
+        val choices = (destination("架空科目", syllabus, "5_X") as SyllabusDestination.Candidates).candidates
+        assertEquals(listOf(url("A", year = 2031), url("B"), url("C"), url("C", "subject_id")), choices.map { it.url })
+        assertEquals(
+            listOf(
+                "架空科目（2年生・2031年度・科目コード A）", "架空科目（3年生・2030年度・科目コード B）",
+                "架空科目（3年生・2030年度・科目コード C）", "架空科目（3年生・2030年度・科目ID C）",
+            ),
+            choices.map { it.label },
+        )
+    }
+
     @Test fun electivesListEveryOptionOrTheNamedOnes() {
         val syllabus = data(
             subject("9201", "架空芸術（音楽）", listOf(1)), subject("9202", "架空芸術（美術）", listOf(1)),

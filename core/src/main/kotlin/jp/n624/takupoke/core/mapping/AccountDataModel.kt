@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.mapping
 
 import jp.n624.takupoke.core.common.BoundedHTTPResponse
 import jp.n624.takupoke.core.common.HttpNetwork
+import jp.n624.takupoke.core.common.HttpRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -61,7 +62,13 @@ class AccountDataModel(
             updates.forEach { it.source.report(error) }
             return
         }
-        for (update in updates) reporting(update.source) { update.source.download(token, update.revision, network) }
+        // Observe the status before each service translates it into its own authentication error.
+        val downloads = object : HttpNetwork {
+            override suspend fun read(request: HttpRequest, maximum: Int) = network.read(request, maximum).also {
+                if (it.statusCode == 401 && request.headers["Authorization"] == "Bearer $token") oidc.reject(token)
+            }
+        }
+        for (update in updates) reporting(update.source) { update.source.download(token, update.revision, downloads) }
     }
 
     /** One data set's failure is shown there and does not stop the others; cancelling the operation does. */

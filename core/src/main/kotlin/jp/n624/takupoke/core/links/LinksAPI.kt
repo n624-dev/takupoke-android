@@ -3,6 +3,7 @@ package jp.n624.takupoke.core.links
 import jp.n624.takupoke.core.common.InstantSerializer
 import jp.n624.takupoke.core.l10n.tr
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import java.net.URI
 import java.net.URISyntaxException
@@ -171,6 +172,9 @@ data class SavedLinks(
     @Serializable(with = InstantSerializer::class) val checkedAt: Instant,
     val revision: String? = null,
 ) {
+    /** Lives only as long as this particular list. */
+    @Transient internal var searchIndex: LinkSearch.Index? = null
+
     fun validated(): SavedLinks {
         if (!LinksResponse.validETag(apiETag)) throw LinksError(LinksError.Code.invalidResponse)
         payload.validated()

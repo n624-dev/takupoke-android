@@ -107,7 +107,7 @@ private fun CandidateDialog(
     title = { Text(tr("開く科目を選択")) },
     text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            candidates.forEach { candidate -> ButtonRow(candidate.name) { choose(candidate) } }
+            candidates.forEach { candidate -> ButtonRow(candidate.label) { choose(candidate) } }
         }
     },
 )

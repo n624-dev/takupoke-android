@@ -15,16 +15,21 @@ import kotlinx.coroutines.CompletableDeferred
 
 /** Opens the sign-in page in a Custom Tab, which shares the browser's existing Microsoft sign-in. */
 class CustomTabBrowser(private val context: Context) : AuthorizationBrowser {
-    override suspend fun authorize(url: String): String {
-        val callback = CompletableDeferred<String>()
-        SignInActivity.pending = callback
+    override suspend fun authorize(url: String, state: String): String {
+        val request = PendingSignIn(url, state)
+        SignInActivity.pending = request
         try {
             context.startActivity(SignInActivity.intent(context).putExtra(SignInActivity.PAGE, url))
-            return callback.await()
+            return request.callback.await()
         } finally {
-            if (SignInActivity.pending === callback) SignInActivity.pending = null
+            if (SignInActivity.pending === request) SignInActivity.pending = null
         }
     }
+}
+
+internal class PendingSignIn(val page: String, private val state: String) {
+    val callback = CompletableDeferred<String>()
+    fun accepts(address: String) = callback.isActive && MappingOIDC.matchesCallback(address, state)
 }
 
 /**
@@ -54,19 +59,20 @@ class SignInActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val request = pending
-        val callback = intent.data
+        val callback = intent.dataString
         val page = intent.getStringExtra(PAGE)
         when {
             request == null -> finish()
             callback != null -> {
-                request.complete(callback.toString())
+                if (request.accepts(callback)) request.callback.complete(callback)
                 finish()
             }
+            page != null && page != request.page -> finish()
             opened || page == null -> {
-                request.completeExceptionally(CancellationException("Sign-in was closed"))
+                request.callback.completeExceptionally(CancellationException("Sign-in was closed"))
                 finish()
             }
-            else -> open(page, request)
+            else -> open(page, request.callback)
         }
     }
 
@@ -85,7 +91,7 @@ class SignInActivity : Activity() {
         private const val OPENED = "opened"
 
         /** The sign-in in progress. Only the main thread uses it. */
-        var pending: CompletableDeferred<String>? = null
+        var pending: PendingSignIn? = null
 
         fun intent(context: Context): Intent = Intent(context, SignInActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -99,9 +105,9 @@ class SignInActivity : Activity() {
 class SignInCallbackActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val callback = intent.data
-        if (callback?.scheme == MappingOIDC.REDIRECT_SCHEME && SignInActivity.pending != null) {
-            startActivity(SignInActivity.intent(this).setData(callback))
+        val callback = intent.dataString
+        if (callback != null && SignInActivity.pending?.accepts(callback) == true) {
+            startActivity(SignInActivity.intent(this).setData(intent.data))
         }
         finish()
     }

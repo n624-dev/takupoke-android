@@ -22,7 +22,7 @@ import java.util.Base64
 /** Shows the sign-in page. */
 fun interface AuthorizationBrowser {
     /** The callback address. Throws `CancellationException` when the user closes the page. */
-    suspend fun authorize(url: String): String
+    suspend fun authorize(url: String, state: String): String
 }
 
 /** Authorization code flow with PKCE. The token stays in memory only. Use it on one thread. */
@@ -53,6 +53,10 @@ class MappingOIDC(private val browser: AuthorizationBrowser) {
         }
     }
 
+    internal fun reject(token: String) {
+        if (cachedToken?.matches(token) == true) cachedToken = null
+    }
+
     /** Forgets the token. A running sign-in is cancelled with its coroutine. */
     fun cancel() {
         cachedToken = null
@@ -63,7 +67,7 @@ class MappingOIDC(private val browser: AuthorizationBrowser) {
         val state = randomURLToken()
         val nonce = randomURLToken()
         val url = authorizationURL(selection, state, nonce, challenge(verifier))
-        val callback = withTimeoutOrNull(SIGN_IN_LIMIT_MILLIS) { browser.authorize(url) }
+        val callback = withTimeoutOrNull(SIGN_IN_LIMIT_MILLIS) { browser.authorize(url, state) }
             ?: throw MappingError.AuthenticationTimedOut()
         val code = authorizationCode(callback, state)
 
@@ -146,27 +150,32 @@ class MappingOIDC(private val browser: AuthorizationBrowser) {
             }
         }
 
-        /** Accepts only this app's callback address with one matching state, one code and no error. */
+        /** Route both success and error callbacks only to the sign-in that opened the page. */
+        fun matchesCallback(callback: String, state: String): Boolean = callbackItems(callback, state) != null
+
         internal fun authorizationCode(callback: String, state: String): String {
+            val items = callbackItems(callback, state) ?: throw MappingError.Authentication()
+            if ("error" in items) throw MappingError.Authentication()
+            return items["code"]?.singleOrNull()?.takeIf { it.isNotEmpty() } ?: throw MappingError.Authentication()
+        }
+
+        private fun callbackItems(callback: String, state: String): Map<String, List<String>>? {
+            if (callback.substringBefore('?') != REDIRECT_URI) return null
             val uri = try {
                 URI(callback)
             } catch (_: URISyntaxException) {
-                throw MappingError.Authentication()
+                return null
             }
-            val items = uri.rawQuery.orEmpty().split("&").map { item ->
-                decodeQuery(item.substringBefore("=")) to decodeQuery(item.substringAfter("=", ""))
+            if (uri.rawFragment != null) return null
+            fun decode(value: String) = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+            val items = try {
+                uri.rawQuery.orEmpty().split("&").groupBy(
+                    { decode(it.substringBefore("=")) }, { decode(it.substringAfter("=", "")) },
+                )
+            } catch (_: IllegalArgumentException) {
+                return null
             }
-            fun values(name: String) = items.filter { it.first == name }.map { it.second }
-            val code = values("code").singleOrNull().orEmpty()
-            val valid = uri.scheme == REDIRECT_SCHEME && uri.rawAuthority == null && uri.path == "/oauth/callback" &&
-                uri.rawFragment == null && values("state") == listOf(state) && values("error").isEmpty() && code.isNotEmpty()
-            return if (valid) code else throw MappingError.Authentication()
-        }
-
-        private fun decodeQuery(value: String): String = try {
-            URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
-        } catch (_: IllegalArgumentException) {
-            throw MappingError.Authentication()
+            return items.takeIf { it["state"] == listOf(state) }
         }
 
         internal fun challenge(verifier: String): String =

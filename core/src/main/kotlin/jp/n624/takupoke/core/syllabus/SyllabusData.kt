@@ -98,7 +98,7 @@ data class SavedSyllabus(
 
 /** Where "Open Syllabus" goes for one lesson. */
 sealed interface SyllabusDestination {
-    data class Candidate(val name: String, val url: URI) {
+    data class Candidate(val name: String, val url: URI, val label: String) {
         val id: String get() = url.toString()
     }
 
@@ -145,9 +145,21 @@ object SyllabusLookup {
         val name = MappingRules.comparable(subject)
         if (name.isEmpty()) return SyllabusDestination.SubjectList(list)
 
-        fun candidates(subjects: List<SyllabusData.Subject>) = subjects.mapNotNull { found ->
-            subjectURL(school, departmentID, found)?.let { SyllabusDestination.Candidate(found.name, it) }
-        }.distinctBy { it.id }
+        fun candidates(subjects: List<SyllabusData.Subject>): List<SyllabusDestination.Candidate> {
+            val choices = subjects.mapNotNull { found ->
+                subjectURL(school, departmentID, found)?.let { found to it }
+            }.distinctBy { it.second }
+            val counts = choices.groupingBy { MappingRules.comparable(it.first.name) }.eachCount()
+            return choices.map { (found, url) ->
+                val label = if (counts[MappingRules.comparable(found.name)] == 1) found.name else {
+                    val grades = found.grades.joinToString(tr("、"))
+                    val code = if (found.linkParameter == "subject_id") tr("科目ID %@", found.subjectCode)
+                    else tr("科目コード %@", found.subjectCode)
+                    tr("%@（%@年生・%@年度・%@）", found.name, grades, found.linkYear.toString(), code)
+                }
+                SyllabusDestination.Candidate(found.name, url, label)
+            }
+        }
 
         fun named(subjects: List<SyllabusData.Subject>) = subjects.filter { MappingRules.comparable(it.name) == name }
 

@@ -1,1 +1,4 @@
-{}
+{
+ "設定の変更を保存できませんでした。アプリを終了する前に再試行してください。": "Couldn’t save your settings changes. Try again before closing the app.",
+ "設定の読み込みまたは保存に失敗しました。端末の空き容量を確認して再試行してください。": "Couldn’t load or save your settings. Check the available storage on your device and try again."
+}

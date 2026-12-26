@@ -144,7 +144,7 @@ private fun ColumnScope.SavedYear(model: SchoolEventsModel, year: Int, saved: Sa
 private fun ColumnScope.OperationResult(model: SchoolEventsModel, year: Int?) {
     val state by model.state.collectAsStateWithLifecycle()
     if (state.busy) LoadingRow(tr("学校行事を取得中⋯"), cancel = model::cancel)
-    state.message?.let { message ->
+    state.messageFor(year)?.let { message ->
         when {
             state.lastOperationWasCancelled ->
                 ListRow { StatusLabel(StatusPresentation(message, StatusPresentation.Tone.neutral)) }
