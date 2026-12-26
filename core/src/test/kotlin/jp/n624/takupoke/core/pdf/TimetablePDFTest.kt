@@ -379,14 +379,20 @@ class TimetablePDFTest {
     @Test
     fun aMergedLowerSubdivisionBelongsToTheLastClass() {
         val page = boundaryTable().shiftBoundary(220.0, 10, 180.0, 220.0)
-        val divided = page.copy(
-            lines = page.lines + listOf(v(200.0, 160.0, 252.0), PDFRule(180.0, 252.0, 220.0, 252.0)),
-            glyphs = page.glyphs + text("R", 184.0, 190.0),
-        )
         val upper = mondayPair("2_YY", "R").take(1)
-        assertMondayPair(parse(divided), upper)
-        val occupied = divided.copy(glyphs = divided.glyphs + text("Q", 184.0, 266.0))
-        assertMondayPair(parse(occupied), upper + mondayPair("AI_3", "Q"))
+        for (bottom in listOf(280.0, 279.75)) {
+            val divided = page.copy(
+                lines = page.lines.filterNot { it == h(280.0) } + listOf(
+                    v(200.0, 160.0, 252.0), PDFRule(180.0, 252.0, 220.0, 252.0),
+                    PDFRule(10.0, 280.0, 180.0, 280.0), PDFRule(180.0, bottom, 220.0, bottom),
+                    PDFRule(220.0, 280.0, 1100.0, 280.0),
+                ),
+                glyphs = page.glyphs + text("R", 184.0, 190.0),
+            )
+            assertMondayPair(parse(divided), upper)
+            val occupied = divided.copy(glyphs = divided.glyphs + text("Q", 184.0, 266.0))
+            assertMondayPair(parse(occupied), upper + mondayPair("AI_3", "Q"))
+        }
     }
 
     @Test

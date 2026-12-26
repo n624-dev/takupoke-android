@@ -199,7 +199,7 @@ object PDF239SchoolParser {
             if (first >= common || first == row.bottom) return@mapIndexed row.copy(bottom = first)
             val x = header[column].cx
             // Keep blank subdivisions down to the shared rule, even with separately drawn cell borders.
-            val shared = rules(x).any { it == common }
+            val shared = rules(x).any { abs(it - common) <= 0.8 }
             // The class label ends there too, so a merged subdivision still belongs to the row.
             if (shared && abs(common - row.bottom) <= 0.8) return@mapIndexed row.copy(bottom = common)
             val period = try {

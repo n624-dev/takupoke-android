@@ -27,11 +27,15 @@ internal fun PDFPageLayout.withSpecialScheduleRules(): PDFPageLayout {
             crossings.ceilingKey(rule.start() - 0.8)?.let { it <= rule.end() + 0.8 } == true
 
         val parallel = lines.indices.filter { repaired[it] != null && (if (alongY) lines[it].vertical else lines[it].horizontal) }
-        // A stroke ending on the table bottom needs another column continuing past that border.
+        // A stroke ending on the table bottom needs an inner column continuing past that border.
+        // The outermost borders can be a frame around the whole page.
         val reach = TreeMap<Double, Double>()
         if (alongY) {
             var end = Double.NEGATIVE_INFINITY
-            for (rule in parallel.map { lines[it] }.sortedBy { it.start() }) {
+            val inner = parallel.map { lines[it] }
+            val left = inner.minOfOrNull { it.axis() }
+            val right = inner.maxOfOrNull { it.axis() }
+            for (rule in inner.filter { it.axis() != left && it.axis() != right }.sortedBy { it.start() }) {
                 if (rule.end() > end) {
                     end = rule.end()
                     reach[rule.start()] = end
