@@ -245,11 +245,21 @@ class WorkbookEvidenceTest {
         parts.edit("xl/_rels/workbook.xml.rels", "<Relationship Id=",
             """<Relationship Id="s0" Type="${XLSXReader.documentRelationships}/worksheet" Target="worksheets/empty.xml"/><Relationship Id=""")
         parts.read { file ->
+            val preferred = XLSXReader.editableWorkbook(file, null)
+            assertEquals(listOf("空欄", "時間割変更"), preferred.sheets)
+            assertEquals("時間割変更", preferred.table.sheet)
+            assertFalse(preferred.requiresLayoutConfirmation)
+            assertEquals("2032-07-10", preferred.table.records(emptyMap(), 2032).single().changeDate)
+        }
+        parts.edit("xl/workbook.xml", "時間割変更", "架空変更")
+        parts.read { file ->
             val empty = XLSXReader.editableWorkbook(file, null)
-            assertEquals(listOf("空欄", "時間割変更"), empty.sheets)
+            assertEquals(listOf("空欄", "架空変更"), empty.sheets)
+            assertEquals("空欄", empty.table.sheet)
+            assertTrue(empty.table.rows.isEmpty())
             assertTrue(empty.requiresLayoutConfirmation)
             assertCode(Code.headers) { empty.table.records(emptyMap(), 2032) }
-            val selected = XLSXReader.editableWorkbook(file, null, sheet = "時間割変更")
+            val selected = XLSXReader.editableWorkbook(file, null, sheet = "架空変更")
             assertEquals("2032-07-10", selected.table.records(emptyMap(), 2032).single().changeDate)
         }
     }
@@ -410,7 +420,7 @@ class WorkbookEvidenceTest {
         val exclusions = saved.single { it.saved == ChangeIssueGroup.Saved.Excluded }
         assertEquals(listOf(6, 7, 8, 9), exclusions.rows)
         val undone = exclusions.apply(ChangeIssueGroup.Action.Undo, setOf(7, 42), table.headers, edits)
-        assertEquals(edits - 7, undone)
+        assertEquals(edits + (7 to ChangeRowEdit()), undone)
         assertEquals(listOf(Code.weekdayOnly), table.review(undone, 2032).getValue(7).map { it.code })
         val records = table.records(edits, 2032)
         assertEquals(listOf("1_ZZ", "3_ZZ", "1_ZZ", "2_ZZ", "2_ZZ", "3_ZZ"), records.map { it.className })

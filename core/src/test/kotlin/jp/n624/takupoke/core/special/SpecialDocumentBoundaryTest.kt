@@ -13,7 +13,10 @@ import jp.n624.takupoke.core.recovery.RecoveryConversion
 import jp.n624.takupoke.core.recovery.RecoveryDocumentBuilder
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoveryEngine
+import jp.n624.takupoke.core.recovery.RecoveryException
+import jp.n624.takupoke.core.recovery.RecoveryFailure
 import jp.n624.takupoke.core.recovery.RecoveryFixtures
+import jp.n624.takupoke.core.recovery.RecoveryValidator
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.flexibleExamPage
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithMergedClassHeader
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithSplitCell
@@ -127,7 +130,18 @@ class SpecialDocumentBoundaryTest {
     fun ownershipOfDividedRows() = listOf(13 to false, 13 to true, 16 to false).flatMap { (row, below) ->
         Border.entries.map { border ->
             DynamicTest.dynamicTest("row $row below=$below $border") {
-                val page = divided(row, below, border)
+                val original = divided(row, below, border)
+                val page = if (border == Border.Both) {
+                    // A continuous grade cell still owns both halves. Split it too to leave one row unlabelled.
+                    checkAdded(original, if (row == 13) "5_ES" else "AI_2")
+                    val split = 145.0 + row * 25
+                    original.copy(
+                        lines = original.lines + PDFRule(0.0, split, 110.0, split),
+                        glyphs = original.glyphs.map {
+                            if (below && it.x < 110 && it.y == split - 13) it.copy(y = it.y + 25) else it
+                        },
+                    )
+                } else original
                 if (border == Border.Closed) {
                     checkAdded(page, if (row == 13) "5_ES" else "AI_2")
                 } else {
@@ -145,6 +159,8 @@ class SpecialDocumentBoundaryTest {
     private fun checkAdded(page: PDFPageLayout, owner: String) {
         val read = parse(page)
         assertEquals(17, read.coveredClasses.size)
+        assertEquals((1..8).toSet(), read.periodTimes.keys)
+        assertEquals(9, read.lessons.size)
         assertTrue(read.validScopes)
         val (extra, unchanged) = read.lessons.partition { it.subject.endsWith("段科目") }
         assertEquals(parse(returnPageWithSplitCell()).lessons, unchanged)
@@ -244,12 +260,26 @@ class SpecialDocumentBoundaryTest {
         val analysis = RecoveryConversion.special(RecoveryFixtures.preview(doc, result, term))
         assertEquals(86, analysis.lessons.size)
         assertEquals(mapOf("2-3" to "09:20〜10:40"), analysis.consecutiveTimes)
+        val key = keys.first()
+        val replicas = doc.clockReplicas.getValue(key)
+        val missing = replicas.last().page
+        val absent = doc.sources.filter { it.page == missing }.map { it.id }.toSet()
+        val incomplete = doc.copy(
+            clockReplicas = doc.clockReplicas + (key to replicas.dropLast(1)),
+            clockEvidence = doc.clockEvidence + (key to doc.clockEvidence.getValue(key).filterNot { it in absent }),
+        )
+        assertTrue("explicitSpanBinding" in RecoveryValidator.validate(incomplete, result).errors)
+        assertTrue("clockScope" in RecoveryValidator.validate(doc.copy(explicitSpanTimeKeys = null), result).errors)
         val removed = pages.map { page -> page.withoutGlyphs { it.x >= 300 && it.y == 470.0 } }
         val prior = RecoveryDocumentBuilder.build(removed, exam.recoveryKind, hash)
         assertTrue(assertNotNull(prior.explicitSpanTimeKeys).isEmpty())
         val legacy = prior.copy(explicitSpanTimeKeys = null)
         val saved = RecoveryConversion.special(RecoveryFixtures.preview(legacy, RecoveryEngine.run(legacy), term))
         val updated = assertNotNull(RecoveryConversion.updatingExamClocks(saved, strict))
+        assertEquals(86, saved.lessons.size)
+        assertEquals((1..6).toSet(), saved.periodTimes.keys)
+        assertEquals(listOf(2, 3), saved.lessons.filter { it.className == "1_1" && it.date == "2026-04-01" }.map { it.period })
+        assertEquals("09:20〜10:40", updated.independentContinuousClock("2026-04-01", "1_1", 2..3, null))
         assertEquals(saved.lessons, updated.lessons)
         assertEquals(saved.recovery, updated.recovery)
         assertNull(updated.consecutiveTimes)
@@ -274,7 +304,10 @@ class SpecialDocumentBoundaryTest {
             assertEquals(doc, accepted.recovery?.document)
             assertEquals(result, accepted.recovery?.result)
             val legacy = accepted.copy(version = accepted.version - 1)
-            assertEquals(accepted, RecoveryConversion.recertifiedSpecial(legacy, hash))
+            assertEquals(accepted, RecoveryConversion.recertifiedSpecial(accepted, hash))
+            assertNull(RecoveryConversion.recertifiedSpecial(legacy, hash))
+            assertEquals(accepted, RecoveryConversion.projectedSpecial(legacy, hash))
+            assertNull(RecoveryConversion.projectedSpecial(legacy.copy(lessons = legacy.lessons.drop(1)), hash))
             assertNull(RecoveryConversion.recertifiedSpecial(legacy.copy(lessons = legacy.lessons.drop(1)), hash))
             for (other in listOf(renamed.copy(storedName = "new"), renamed.copy(digest = "other"))) {
                 assertEquals(PDFParseError.Code.storage, assertFailsWith<PDFParseError> {
@@ -340,14 +373,40 @@ class SpecialDocumentBoundaryTest {
         }
     }
 
+    /** Complete cells of each height establish the positions of missing teacher and room fields. */
+    private fun calibratedReturnPage(): PDFPageLayout {
+        val page = returnPageWithSplitCell()
+        return page.copy(lines = page.lines + PDFRule(260.0, 332.5, 300.0, 332.5))
+            .adding("架空基準科目H", 262.0, 322.0)
+            .adding("架空基準教員H", 262.0, 327.0)
+            .adding("架空基準教室H", 262.0, 331.4, height = 0.8)
+            .adding("架空基準科目I", 262.0, 335.0)
+            .adding("架空基準教員I", 262.0, 340.0)
+            .adding("架空基準教室I", 262.0, 344.0, height = 0.6)
+            .adding("架空基準教員J", 502.0, 327.0)
+            .adding("架空基準教室J", 502.0, 337.0)
+            .adding("架空基準科目K", 382.0, 130.0)
+            .adding("架空基準教員K", 382.0, 136.0)
+            .adding("架空基準教室K", 382.0, 141.0)
+    }
+
+    @Test
+    fun returnRowsWithoutRoleReferencesRemainUnresolved() {
+        val failure = assertFailsWith<RecoveryException> {
+            RecoveryEngine.recover(listOf(returnPageWithSplitCell()), examReturn.recoveryKind, hash)
+        }
+        assertEquals(RecoveryFailure.RolesUnresolved, failure.failure)
+    }
+
     @Test
     fun specialConversionRetainsBlanksAndSpansButRequiresAllThreeHeaders() {
         val term = SchoolDataPeriod(2026, 1)
         for (kind in SpecialScheduleKind.entries) {
-            val pages = if (kind == exam) SpecialScheduleFixtures.examPages(mergedFirstTwo = true) else listOf(returnPageWithSplitCell())
+            val pages = if (kind == exam) SpecialScheduleFixtures.examPages(mergedFirstTwo = true) else listOf(calibratedReturnPage())
             val (doc, result) = RecoveryEngine.recover(pages, kind.recoveryKind, hash)
             val read = RecoveryConversion.special(RecoveryFixtures.preview(doc, result, term))
             assertEquals(17 * 5 * kind.periodCount, doc.requiredSlots.distinct().size)
+            assertEquals((1..kind.periodCount).toSet(), read.periodTimes.keys)
             val first = "2026-04-01"
             val second = "2026-04-02"
             if (kind == exam) {
@@ -358,7 +417,18 @@ class SpecialDocumentBoundaryTest {
                 assertEquals(List(2) { listOf("架空科目A", "架空教員A", "架空教室A") }, merged.map { it.lines })
                 assertEquals(listOf("架空科目A", "", ""), read.lessons.single { it.className == "1_2" && it.date == first }.lines)
             } else {
-                assertEquals(7, read.lessons.size)
+                assertEquals(10, read.lessons.size)
+                val (reference, original) = read.lessons.partition { it.subject.startsWith("架空基準") }
+                assertEquals(7, original.size)
+                assertEquals(listOf("H", "I", "K").map { name ->
+                    val split = name != "K"
+                    val period = if (split) 4 else 7
+                    SpecialScheduleLesson(first, if (split) "3_IT" else "1_1", period, period, period,
+                        if (split) "09:30〜10:10" else "12:00〜12:40",
+                        listOf("架空基準科目$name", "架空基準教員$name", "架空基準教室$name"), 1)
+                }, reference.sortedBy { it.subject })
+                assertEquals(listOf("架空科目C", "架空基準教員J", "架空基準教室J"), original.single { it.subject == "架空科目C" }.lines)
+                assertEquals(listOf(5, 6), original.filter { it.subject == "架空科目D" }.map { it.period })
                 val parallel = read.lessons.filter { it.className == "3_IT" && it.date == first && it.period == 3 }
                 assertEquals(listOf("A", "B").map { listOf("架空科目$it", "架空教員$it", "") }, parallel.map { it.lines })
                 val merged = read.lessons.filter { it.className == "1_1" && it.date == second }
@@ -366,7 +436,9 @@ class SpecialDocumentBoundaryTest {
                 assertTrue(merged.all { it.spanStart == 5 && it.spanEnd == 6 && it.timeRange == "12:50〜14:20" })
                 assertEquals(List(2) { listOf("架空科目E", "", "") }, merged.map { it.lines })
                 assertEquals(true, doc.clockBindings["$second:5-6"]?.derivedSpan)
-                assertEquals(read, RecoveryConversion.recertifiedSpecial(read.copy(version = 38), hash))
+                val legacy = read.copy(version = 38)
+                assertEquals(read, RecoveryConversion.projectedSpecial(legacy, hash))
+                assertNull(RecoveryConversion.recertifiedSpecial(legacy, hash))
                 assertFailsWith<PDFParseError> {
                     RecoveryConversion.special(RecoveryFixtures.preview(doc.copy(normalTimeNoteEvidence = emptyList()), result, term))
                 }

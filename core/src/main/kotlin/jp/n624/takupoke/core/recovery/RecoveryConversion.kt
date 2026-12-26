@@ -181,14 +181,27 @@ object RecoveryConversion {
         return verifiedSpecial(analysis, hash, check)
     }
 
-    internal fun verifiedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit): SpecialScheduleAnalysis? {
+    internal fun verifiedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit): SpecialScheduleAnalysis? =
+        projectedSpecial(analysis, hash, check)?.let { analysis }
+
+    /** Rebuilds the view of an accepted result without certifying a new reading of the PDF. */
+    internal fun projectedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit = {}): SpecialScheduleAnalysis? {
         val adopted = analysis.recovery ?: return null
-        val sameFile = analysis.version <= SpecialScheduleAnalysis.parserVersion && analysis.sourceDigest == hash &&
+        val sameFile = analysis.version in 4..SpecialScheduleAnalysis.parserVersion && analysis.sourceDigest == hash &&
             analysis.hasValidConsecutiveTimes && adopted.document.kind == analysis.kind.recoveryKind
         if (!sameFile || !RecoveryValidator.verified(adopted, hash, check)) return null
+        // Earlier readers could bind a clock to only the suffix of a printed period list.
+        if (analysis.version < 39) {
+            for (lesson in analysis.lessons) {
+                if (lesson.spanStart >= lesson.spanEnd) continue
+                val key = "${lesson.date}:${lesson.spanStart}-${lesson.spanEnd}"
+                if (adopted.document.clockBindings[key]?.derivedSpan == false) return null
+            }
+        }
         // Separately read examination clocks belong to the acceptance and stay with it.
         val current = special(adopted, analysis.sourceName).copy(recoveredExamClockEvidence = analysis.recoveredExamClockEvidence)
-        return analysis.takeIf { current.copy(version = it.version) == it }
+        if (current.copy(version = analysis.version) != analysis) return null
+        return if (adopted.result.metadata == RecoveryValidator.metadata) current else analysis
     }
 
     /** Adds the clocks a later normal reading proved to an accepted examination timetable, and nothing else. */

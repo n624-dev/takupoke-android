@@ -371,13 +371,13 @@ internal class RecoveryDocumentCheck(
     private fun checkClocks() {
         val merged = doc.cells.filter { it.slots.size > 1 }
             .map { cell -> "${cell.slots[0].day}:${cell.slots.minOf { it.period }}-${cell.slots.maxOf { it.period }}" }
+        // Older documents have no independent clock chart. Their merged cells still need bound times.
         val printed = doc.explicitSpanTimeKeys.orEmpty()
         val spans = (merged + printed).toSet()
         val keys = doc.times.keys + spans
         val sameKeys = spans == doc.spanTimes.keys && keys == doc.clockEvidence.keys && keys.containsAll(doc.clockBindings.keys) &&
             doc.clockBindings.keys.containsAll(doc.clockReplicas.keys)
         require(sameKeys, "clockScope")
-        require(doc.explicitSpanTimeKeys != null, "clockScope")
         checkPrintedSpans(printed)
         require(doc.clockEvidence.values.flatten().toSet().containsAll(timeIds), "clockCoverage")
         require(doc.times.size == doc.days.size * periodCount && evidence(doc.timeEvidence), "times")
