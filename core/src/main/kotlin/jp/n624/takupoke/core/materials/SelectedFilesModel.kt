@@ -383,7 +383,8 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             val projection = if (opening && interrupted) null else worker?.let { value -> runCatching { project(value) }.getOrNull() }
             val deferred = control.deferredUpgrades?.takeUnless { interrupted }
             val remaining = if (projection != null) remainingUpgrades(pending) else pending
-            val waiting = remaining + deferred.orEmpty()
+            // A finished attempt can need the user, for example to confirm a header, so it no longer waits.
+            val waiting = if (deferred == null) remaining else deferred + (remaining - control.attemptedUpgrades)
             val recovered = worker?.let(::wasPartiallyRecovered) == true
             val outcomes = files.pipeline.observation
             files.scope.launch {
@@ -395,12 +396,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                         apply(projection)
                         projectedCompletions = outcomes.completed.filterKeys { it in sources }
                     }
-                    pendingLoad = when {
-                        operation.cancellationRequested -> emptySet()
-                        deferred != null -> deferred
-                        else -> pendingLoad intersect waiting
-                    }
-                    val ready = projection != null && (waiting.isEmpty() || selected().keys.any { source(it) !in waiting })
+                    val blocked = deferred ?: (pendingLoad intersect waiting)
+                    pendingLoad = if (operation.cancellationRequested) emptySet() else blocked
+                    // Only files another job still holds keep the model closed.
+                    val ready = projection != null && (blocked.isEmpty() || selected().keys.any { source(it) !in blocked })
                     operation = operation.copy(ready = ready, wasPartiallyRecovered = recovered, pendingUpgrades = waiting)
                     val error = result.exceptionOrNull()
                         ?: FilePipeline.Failure.cancelled.takeIf { operation.cancellationRequested && !ready }

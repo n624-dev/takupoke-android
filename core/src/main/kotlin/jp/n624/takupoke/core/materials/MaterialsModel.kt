@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.changes.ChangeParseError
 import jp.n624.takupoke.core.changes.ChangePreview
 import jp.n624.takupoke.core.changes.ChangeRowEdit
 import jp.n624.takupoke.core.changes.ChangeWorkbookReview
+import jp.n624.takupoke.core.changes.hasOldChangeAnalysis
 import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.changes.saveChangeEditor
 import jp.n624.takupoke.core.common.schoolDate
@@ -106,7 +107,13 @@ class MaterialsModel(
 
     override fun wasPartiallyRecovered(worker: MaterialWorker): Boolean = worker.library.wasPartiallyRecovered
 
-    override fun outdatedAnalyses(worker: MaterialWorker): Map<Source, MaterialKind> = worker.outdatedAnalyses(automaticChangeSchoolYear)
+    override fun outdatedAnalyses(worker: MaterialWorker): Map<Source, MaterialKind> {
+        val year = automaticChangeSchoolYear
+        val outdated = worker.outdatedAnalyses(year)
+        // An invalid year only postpones the workbook's upgrade.
+        val postponed = year == null && worker.library.hasOldChangeAnalysis
+        return if (postponed) outdated + (Source.changes to MaterialKind.changes) else outdated
+    }
 
     override fun apply(projection: Projection) = mutableState.update { old ->
         val next = projection.display.state

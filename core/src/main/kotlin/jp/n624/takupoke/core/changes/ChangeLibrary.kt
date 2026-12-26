@@ -19,15 +19,23 @@ fun ChangeAnalysis.matches(record: MaterialRecord, defaultYear: Int?): Boolean =
 fun ChangeEditBaseline(source: MaterialSource): ChangeEditBaseline =
     ChangeEditBaseline(source.personalChanges, source.weekdayConsent, source.rowSkipConsent)
 
+/** Saved by an older parser, whether or not the configured school year allows a new analysis now. */
+val MaterialLibrary.hasOldChangeAnalysis: Boolean
+    get() {
+        val record = state.record(MaterialKind.changes)
+        if (record == null || localURL(MaterialKind.changes) == null) return false
+        val attempt = state.changeParseAttempt
+        val oldAnalysis = state.changeAnalysis?.let { it.version < ChangeAnalysis.parserVersion } == true
+        val oldFailure = attempt != null && attempt.sourceDigest == record.digest &&
+            (attempt.parserVersion?.let { it < ChangeAnalysis.parserVersion } ?: (attempt.failure?.code == Code.unknownAll))
+        return oldAnalysis || oldFailure
+    }
+
 /** Whether an app update made the saved result or failure outdated. */
 fun MaterialLibrary.needsStoredChangeAnalysis(defaultYear: Int?): Boolean {
-    val record = state.record(MaterialKind.changes)
-    if (record == null || localURL(MaterialKind.changes) == null) return false
+    if (!hasOldChangeAnalysis) return false
+    val record = state.record(MaterialKind.changes) ?: return false
     val attempt = state.changeParseAttempt
-    val oldAnalysis = state.changeAnalysis?.let { it.version < ChangeAnalysis.parserVersion } == true
-    val oldFailure = attempt != null && attempt.sourceDigest == record.digest &&
-        (attempt.parserVersion?.let { it < ChangeAnalysis.parserVersion } ?: (attempt.failure?.code == Code.unknownAll))
-    if (!oldAnalysis && !oldFailure) return false
     return ChangeParseAttempt.needsAnalysis(
         digest = record.digest, defaultYear = defaultYear, analysis = state.changeAnalysis, attempt = attempt,
         weekdayConsent = record.source.weekdayConsent, rowSkipConsent = record.source.rowSkipConsent,

@@ -12,6 +12,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeParseAttempt
 import jp.n624.takupoke.core.changes.ChangeParseError
@@ -184,7 +185,7 @@ class SelectedFilesTest {
 
     private fun open(
         load: Boolean = true,
-        year: String = "2032",
+        year: () -> String = { "2032" },
         limits: FilePipeline.Limits = FilePipeline.Limits(retryDelay = 0.02),
         removed: (SpecialScheduleKind) -> Unit = {},
     ): Models {
@@ -193,7 +194,7 @@ class SelectedFilesTest {
                 root, provider, analyzer, observe = { _, events -> QuietDocument(events) }, main = main,
                 limits = limits, preferences = preferences,
             )
-            Models(files, MaterialsModel(files) { year }, SpecialSchedulesModel(files, removed)).also {
+            Models(files, MaterialsModel(files, year), SpecialSchedulesModel(files, removed)).also {
                 if (load) {
                     it.materials.loadIfNeeded()
                     it.specials.loadIfNeeded()
@@ -567,8 +568,67 @@ class SelectedFilesTest {
 
     @Test
     fun storedWorkbookRecoveryDoesNotConfirmALegacyHeaderMismatch() {
-        val library = MaterialLibrary(File(root, FileServices.MATERIALS))
         val year = 2032
+        val edits = storeLegacyHeaderMismatch(year)
+        val saved = MaterialLibrary(File(root, FileServices.MATERIALS))
+        val accepted = saved.state.changeAnalysis
+        val legacy = saved.record.source.personalChanges
+
+        val model = open().materials
+        val recovered = model.state.value.library
+        assertEquals(ChangeAnalysis.parserVersion, recovered.changeParseAttempt?.parserVersion)
+        assertEquals(ChangeParseError(ChangeParseError.Code.staleConfirmation), recovered.changeParseAttempt?.failure)
+        assertEquals(accepted, recovered.changeAnalysis)
+        assertEquals(legacy, recovered.record(MaterialKind.changes)?.source?.personalChanges)
+        val reopened = MaterialLibrary(File(root, FileServices.MATERIALS)).changeEditor(year)
+        assertTrue(reopened.requiresLayoutConfirmation)
+        assertEquals(edits, reopened.edits)
+    }
+
+    @Test
+    fun aDelayedWorkbookUpgradeThatNeedsAHeaderConfirmationStillOpensTheEditor() {
+        val models = open()
+        val model = models.materials
+        val url = "content://example/changes"
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(url), MaterialKind.changes) }
+        models.settle()
+        val resume = CountDownLatch(1)
+        provider.beforeRead = { resume.await(10, TimeUnit.SECONDS) }
+        var edits = emptyMap<Int, ChangeRowEdit>()
+        try {
+            onMain { model.refresh(MaterialKind.changes) }
+            waitFor("the workbook refresh starts") { provider.reads.get() == 2 }
+            onMain { model.closeForRetention() }
+            edits = storeLegacyHeaderMismatch(2032)
+            onMain {
+                model.resumeAfterRetention()
+                model.loadIfNeeded()
+            }
+            waitFor("the upgrade waits for the old refresh") { !model.state.value.busy }
+            assertFalse(model.state.value.ready)
+            assertTrue(models.files.pipeline.isRecovering(Source.changes))
+        } finally {
+            resume.countDown()
+        }
+        waitFor("the upgrade asks for a confirmation") {
+            val state = model.state.value
+            !state.busy && state.library.changeParseAttempt?.parserVersion == ChangeAnalysis.parserVersion
+        }
+        models.settle()
+        assertEquals(ChangeParseError.Code.staleConfirmation, model.state.value.library.changeParseAttempt?.failure?.code)
+        assertTrue(model.state.value.ready)
+
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val editor = assertNotNull(model.state.value.changePreview?.editor)
+        assertTrue(editor.requiresLayoutConfirmation)
+        assertEquals(edits, editor.edits)
+    }
+
+    /** Corrections of a workbook whose header moved afterwards, saved by an older version. */
+    private fun storeLegacyHeaderMismatch(year: Int): Map<Int, ChangeRowEdit> {
+        val library = MaterialLibrary(File(root, FileServices.MATERIALS))
         val rows = exampleRows.replacing(1, 3, "3") + exampleRows
         val first = library.acquire(workbook(rows))
         val view = library.changeEditor(year, headerRow = 3)
@@ -588,16 +648,7 @@ class SelectedFilesTest {
                 changeAnalysis = accepted, changeParseAttempt = ChangeParseAttempt(Instant.now(), record.digest, year, stale, 17),
             ),
         )
-
-        val model = open().materials
-        val recovered = model.state.value.library
-        assertEquals(ChangeAnalysis.parserVersion, recovered.changeParseAttempt?.parserVersion)
-        assertEquals(stale, recovered.changeParseAttempt?.failure)
-        assertEquals(accepted, recovered.changeAnalysis)
-        assertEquals(legacy, recovered.record(MaterialKind.changes)?.source?.personalChanges)
-        val reopened = MaterialLibrary(File(root, FileServices.MATERIALS)).changeEditor(year)
-        assertTrue(reopened.requiresLayoutConfirmation)
-        assertEquals(edits, reopened.edits)
+        return edits
     }
 
     @Test
@@ -930,7 +981,7 @@ class SelectedFilesTest {
 
     @Test
     fun rejectedRestoredWorkbookReleasesOnlyItsUnusedPermission() {
-        val models = open(year = "203")
+        val models = open(year = { "203" })
         waitFor("initial cleanup") { provider.used != null }
         val changes = "content://example/changes"
         val legacy = "content://example/legacy"
@@ -1089,8 +1140,12 @@ class SelectedFilesTest {
     @Test
     fun aBlockedWorkbookUpgradeKeepsCountdownsLoadingWhileTheTimetableOpens() = reopenWithBlockedWorkbook(upgrade = true)
 
-    private fun reopenWithBlockedWorkbook(upgrade: Boolean) {
-        val models = open()
+    @Test
+    fun anInvalidSchoolYearOnlyPostponesABlockedWorkbookUpgrade() = reopenWithBlockedWorkbook(upgrade = true, invalidYear = true)
+
+    private fun reopenWithBlockedWorkbook(upgrade: Boolean, invalidYear: Boolean = false) {
+        val year = AtomicReference("2032")
+        val models = open(year = year::get)
         models.selectTimetable()
         val model = models.materials
         val url = "content://example/changes"
@@ -1137,6 +1192,13 @@ class SelectedFilesTest {
                 assertEquals(FileCheckRun.Outcome.Unchanged, run.outcome(Source.timetable))
                 assertEquals(FileCheckRun.Outcome.Failed, run.outcome(Source.changes))
                 assertTrue(models.files.pipeline.isRecovering(Source.changes))
+            }
+            if (invalidYear) {
+                year.set("2")
+                onMain { model.analyzePDF(MaterialKind.timetable) }
+                models.settle()
+                assertFalse(model.state.value.operation.countdownReady)
+                year.set("2032")
             }
             provider.permissions.add(unused)
             resume.countDown()
