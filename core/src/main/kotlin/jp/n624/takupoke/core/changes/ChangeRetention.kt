@@ -76,6 +76,7 @@ private class TakenBack(
         } else {
             val key = record.originalRowFingerprint ?: record.rawText
             if (sourceRows[key]?.singleOrNull() == null) return false
+            if (record.originalRowFingerprint == null && record.hasOriginalSeparator()) return false
             uniqueOriginalRows[key] ?: return false
         }
         val sameSelection = analysis.sourceSelectionIdentity != null &&
@@ -90,6 +91,13 @@ private class TakenBack(
         val matches = if (record.originalRowFingerprint == null) current.rawText == record.rawText
         else current.originalRowFingerprint == record.originalRowFingerprint
         return matches && (current.changeDate != record.changeDate || current.period != record.period)
+    }
+
+    /** A separator inside an original cell hides where the cell ends. One that was only typed as a correction does not. */
+    private fun ScheduleChange.hasOriginalSeparator(): Boolean {
+        val original by lazy { ChangeNormalizer.text(rawText) }
+        return listOf(beforeSubject, afterSubject, teacher, room, note, period, changeKind.orEmpty())
+            .any { " | " in it && it in original }
     }
 }
 
