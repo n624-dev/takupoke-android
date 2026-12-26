@@ -48,6 +48,7 @@ import jp.n624.takupoke.android.testing.tap
 import jp.n624.takupoke.android.testing.targetContext
 import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.android.widget.WidgetDestination
+import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.MainColor
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDate
@@ -705,6 +706,26 @@ class AppFlowTest {
         compose.await(shows(tr("編集中に試験の自動表示の設定が変更されたため、保存できませんでした。設定を開き直してください。")))
         compose.onNodeWithTag("countdown-save").assertExists()
         assertEquals(original.automatic, model.state.value.library.automatic)
+    }
+
+    @Test fun countdownEventPickerUsesTheSameYearsAsTheEventsField() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.tap("countdown-add")
+        compose.tap(shows(tr("学校行事を選ぶ")))
+        val field = compose.onAllNodes(hasSetTextAction())[1]
+        field.performTextReplacement("9997")
+        val selected = shows(JapaneseDateDisplay.schoolYear(9997))
+        compose.await(selected)
+        for (text in listOf("+9998", "９９９８", "99 98", "09998", "9999", " ")) {
+            field.performTextReplacement(text)
+            compose.onNode(selected).assertExists()
+        }
+        field.performTextReplacement(" 9998 ")
+        compose.await(shows(JapaneseDateDisplay.schoolYear(9998)))
     }
 
     @Test fun failedEventYearOnlyWarnsOnTheMatchingCountdownScreen() {

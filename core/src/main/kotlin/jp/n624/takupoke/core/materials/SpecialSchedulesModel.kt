@@ -92,7 +92,7 @@ class SpecialSchedulesModel(
     override fun project(worker: SpecialScheduleStore): Projection {
         val display = worker.displayableRecords()
         fun urls(kinds: Collection<SpecialScheduleKind>, url: (SpecialScheduleKind) -> File?) =
-            kinds.mapNotNull { kind -> url(kind)?.let { kind to it } }.toMap()
+            kinds.mapNotNull { kind -> url(kind)?.takeIf { it.isFile }?.let { kind to it } }.toMap()
         return Projection(
             display, worker.sources, worker.acquisitionAttempts, urls(SpecialScheduleKind.entries, worker::selectedURL),
             urls(display.records.keys, worker::savedURL),

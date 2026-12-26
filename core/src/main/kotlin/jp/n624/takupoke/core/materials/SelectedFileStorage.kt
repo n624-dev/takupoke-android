@@ -29,6 +29,7 @@ class SelectedFileStorage<Document : Any>(
     private val storedNames: (Document) -> Set<String>,
     private val isValid: (String, Document) -> Boolean,
     private val replace: (File, ByteArray) -> Unit = ::replaceAtomically,
+    private val requiredNames: (Document) -> Set<String> = storedNames,
 ) {
     val files = File(root, "files")
     private val staging = File(root, "staging")
@@ -82,7 +83,7 @@ class SelectedFileStorage<Document : Any>(
         } catch (_: IllegalArgumentException) {
             return null
         }
-        return value.takeIf { isValid(key, it) && storedNames(it).all { name -> File(files, name).isFile } }
+        return value.takeIf { isValid(key, it) && requiredNames(it).all { name -> File(files, name).isFile } }
     }
 
     /** The documents move last, so an interrupted move is repeated at the next opening. */
