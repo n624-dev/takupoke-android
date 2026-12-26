@@ -5,10 +5,14 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
@@ -47,6 +51,7 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -316,6 +321,62 @@ class AppFlowTest {
         compose.tap("countdown-list-card")
         compose.tap(shows(tr("編集")))
         compose.onNodeWithTag("countdown-name").performTextReplacement("架空の下書き")
+        interruptBackgroundRead(test)
+        compose.await("countdown-name")
+        compose.onNode(shows("架空の下書き")).assertExists()
+    }
+
+    private fun interruptedWorkbookDraft(): TestData {
+        val test = testData()
+        SampleData.fill(test)
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap(shows(tr("時間割ファイル")))
+        compose.tap("material-row-changes")
+        compose.await("detail-list")
+        compose.scrollList("detail-list", hasTestTag("change-open-editor"))
+        compose.tap(hasTestTag("change-open-editor") and isEnabled())
+        compose.await("change-apply")
+        val preview = checkNotNull(test.data.materials.state.value.changePreview)
+        val all = shows(tr("すべての行"))
+        compose.onNode(hasTestTag("detail-list") and hasAnyAncestor(isDialog())).performScrollToNode(all)
+        compose.tap(all)
+        compose.tap("change-editor-row-2")
+        compose.await("change-editor-form-2")
+        compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
+        compose.onNodeWithTag("change-editor-field-0").performTextReplacement("3")
+
+        interruptBackgroundRead(test)
+        assertSame(preview, test.data.materials.state.value.changePreview)
+        compose.onNode(hasTestTag("change-editor-field-0") and shows("3")).assertExists()
+        return test
+    }
+
+    @Test fun workbookDraftSurvivesAnInterruptedCheckUntilThePeriodChanges() {
+        val test = interruptedWorkbookDraft()
+        File(test.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        onMain { test.data.enterForeground() }
+        compose.await(shows(tr("保存データを削除しました")))
+        assertNull(test.data.materials.state.value.changePreview)
+        compose.onNodeWithTag("change-editor-field-0").assertDoesNotExist()
+    }
+
+    @Test fun workbookDraftSurvivesAnInterruptedCheckUntilRetentionFails() {
+        val test = interruptedWorkbookDraft()
+        val marker = File(test.context.noBackupFilesDir, "school-data-period.json")
+        check(marker.delete() && marker.mkdir())
+        onMain { test.data.enterForeground() }
+        waitUntil("retention closes the workbook") {
+            test.data.state.value.retentionFailure && test.data.materials.state.value.changePreview == null
+        }
+        assertNull(test.data.state.value.loadedPeriod)
+        assertNull(test.data.materials.state.value.record(MaterialKind.changes))
+        compose.onNodeWithTag("change-editor-field-0").assertDoesNotExist()
+    }
+
+    private fun interruptBackgroundRead(test: TestData) {
         val data = test.data
         val check = onMain {
             data.enterBackground()
@@ -327,8 +388,6 @@ class AppFlowTest {
         waitUntil("foreground data reopens after cancellation") {
             check.isCompleted && data.state.value.let { it.foregroundPeriodVerified && it.readyForCurrentPeriod }
         }
-        compose.await("countdown-name")
-        compose.onNode(shows("架空の下書き")).assertExists()
     }
 
     @Test fun automaticEditorKeepsItsOriginalAcrossTabsAndRotation() {

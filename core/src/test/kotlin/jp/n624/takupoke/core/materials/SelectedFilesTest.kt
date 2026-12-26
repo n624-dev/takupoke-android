@@ -136,7 +136,11 @@ class SelectedFilesTest {
         @Volatile
         var beforeSpecial: () -> Unit = {}
 
+        @Volatile
+        var beforeTimetable: () -> Unit = {}
+
         override fun timetable(file: File, digest: String, name: String, check: () -> Unit): PDFAnalysis {
+            beforeTimetable()
             failure?.let { throw it }
             val lesson = PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)
             return PDFAnalysis(
@@ -849,6 +853,40 @@ class SelectedFilesTest {
         assertTrue(models.materials.state.value.operation.lastOperationWasCancelled)
         assertFalse(models.materials.state.value.failed)
         assertEquals(before, models.materials.state.value.record(MaterialKind.timetable)?.digest)
+    }
+
+    @Test
+    fun cancellingTheInitialTimetableUpgradeOffersARetryFromTheSavedCopy() {
+        open().selectTimetable()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val state = library.state
+        library.persist(state.copy(pdfAnalyses = state.pdfAnalyses.mapValues { it.value.copy(version = 34) }))
+        provider.documents.clear()
+        val models = open(load = false)
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeTimetable = {
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            onMain { models.materials.loadIfNeeded() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            onMain { models.materials.cancelCurrentOperation() }
+        } finally {
+            resume.countDown()
+        }
+        models.settle()
+        val stopped = models.materials.state.value.operation
+        assertTrue(stopped.lastOperationWasCancelled)
+        assertFalse(stopped.ready)
+        assertTrue(stopped.failed && !stopped.busy)
+
+        onMain { models.materials.loadIfNeeded() }
+        models.settle()
+        val loaded = models.materials.state.value
+        assertTrue(loaded.ready && !loaded.failed)
+        assertEquals(PDFAnalysis.parserVersion, loaded.library.pdfAnalyses.values.single().version)
     }
 
     @Test

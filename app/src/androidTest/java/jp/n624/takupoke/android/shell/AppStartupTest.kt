@@ -1,5 +1,7 @@
 package jp.n624.takupoke.android.shell
 
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.os.Looper
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -20,14 +22,21 @@ import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
 import jp.n624.takupoke.android.testing.targetContext
 import jp.n624.takupoke.android.testing.waitUntil
+import jp.n624.takupoke.android.widget.WidgetClockReceiver
 import jp.n624.takupoke.android.widget.WidgetDestination
+import jp.n624.takupoke.android.widget.WidgetSnapshotReader
 import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.countdown.CountdownAlarm
 import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkPreferencesStore
+import jp.n624.takupoke.core.personal.PersonalEventSettings
+import jp.n624.takupoke.core.widget.WidgetAppGroup
 import jp.n624.takupoke.core.widget.WidgetKind
+import jp.n624.takupoke.core.widget.WidgetSnapshot
+import jp.n624.takupoke.core.widget.WidgetSnapshotPublication
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -55,6 +64,21 @@ class AppStartupTest {
     private val context = TestData.IsolatedContext(root)
     private val directory = File(root, "settings").apply { mkdirs() }
     private val file = File(directory, "preferences.json")
+    private val widgetFile = File(directory, WidgetAppGroup.fileName)
+    private val widgetContext = object : ContextWrapper(targetContext) {
+        @Volatile var allowed = true
+        override fun getNoBackupFilesDir() = directory
+        override fun checkSelfPermission(permission: String) =
+            if (allowed) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+    }
+
+    private fun widgetSnapshot() = WidgetSnapshot(
+        days = listOf(WidgetSnapshot.Day(
+            day = "2032-04-12", lessons = emptyList(), note = "架空の休み",
+            personal = listOf(WidgetSnapshot.Personal("架空の面談", "終日")),
+        )),
+        personalSelection = PersonalEventSettings.widgetSelection(setOf("fictional")),
+    )
 
     private fun start(
         loader: AppPreferences.Loader = AppPreferences.Loader { directory },
@@ -130,6 +154,112 @@ class AppStartupTest {
         assertTrue(data.preferences.notifyScheduleChanges.value)
         assertFalse(legacy.exists())
         assertTrue(file.isFile)
+    }
+
+    @Test fun widgetClockRedrawsAndSchedulesBeforeSettingsThenRestoresConfirmedEvents() {
+        val saved = widgetSnapshot()
+        val clean = checkNotNull(saved.withoutPersonalEvents())
+        widgetFile.writeBytes(WidgetAppGroup.encode(saved))
+        file.writeText(
+            """{"timetableSelectedClasses":"2_X","personalEventsEnabled":true,"personalEventsInWidgets":true,"personalEventsCalendars":"[\"fictional\"]"}""",
+        )
+        val resume = CountDownLatch(1)
+        val startup = start(AppPreferences.Loader {
+            check(resume.await(15, TimeUnit.SECONDS))
+            directory
+        })
+        val publication = WidgetSnapshotPublication<Int>()
+        val draws = mutableListOf<WidgetSnapshot?>()
+        val alarms = mutableListOf<WidgetSnapshot?>()
+        val reader = WidgetSnapshotReader(
+            scope, publication,
+            redraw = { draws.add(publication.shown.value.snapshot) },
+            schedule = { _, value -> alarms.add(value) },
+        )
+        try {
+            reader.start(widgetContext)
+            waitUntil("the initial widget redraw", seconds = 3) { alarms.isNotEmpty() }
+            val finished = CountDownLatch(1)
+            onMain { WidgetClockReceiver().deliver(widgetContext, finished::countDown, reader::refresh) }
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+            assertNull(startup.state.value.data)
+            assertEquals(listOf(clean, clean), draws)
+            assertEquals(draws, alarms)
+            assertEquals(saved, WidgetAppGroup.decode(widgetFile.readBytes()))
+        } finally {
+            resume.countDown()
+        }
+        waitUntil("settings authorize a new redraw") { alarms.lastOrNull() == saved }
+        assertEquals(saved, draws.last())
+    }
+
+    @Test fun failedSettingsDoNotDelayCalendarWithdrawalOrTheNextAlarm() {
+        val saved = widgetSnapshot()
+        widgetFile.writeBytes(WidgetAppGroup.encode(saved))
+        check(file.mkdir())
+        val startup = start()
+        assertNull(runBlocking { startup.awaitData() })
+        val publication = WidgetSnapshotPublication<Int>()
+        val alarms = mutableListOf<WidgetSnapshot?>()
+        val reader = WidgetSnapshotReader(scope, publication, {}, { _, value -> alarms.add(value) })
+        runBlocking { reader.refresh(widgetContext).join() }
+        val clean = saved.withoutPersonalEvents()
+        assertEquals(clean, alarms.single())
+        assertEquals(saved, WidgetAppGroup.decode(widgetFile.readBytes()))
+        widgetContext.allowed = false
+        runBlocking { reader.refresh(widgetContext).join() }
+        assertEquals(listOf(clean, clean), alarms)
+        assertEquals(clean, WidgetAppGroup.decode(widgetFile.readBytes()))
+    }
+
+    @Test fun restartedWidgetCannotShowAClearedClassWhileItsOldRemovalIsBlocked() = runBlocking {
+        val old = File(root, "before").apply { mkdirs() }
+        val preferences = AppPreferences.Loader { old }.load()
+        preferences.timetableSelectedClasses.value = "2_X"
+        preferences.flush()
+        val saved = File(old, WidgetAppGroup.fileName)
+        saved.writeBytes(WidgetAppGroup.encode(widgetSnapshot()))
+        val original = WidgetSnapshotPublication<Int>()
+        val reading = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val read = async(Dispatchers.IO) {
+            original.load(saved) {
+                reading.countDown()
+                check(resume.await(15, TimeUnit.SECONDS))
+                true
+            }
+        }
+        try {
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            preferences.timetableSelectedClasses.value = ""
+            preferences.flush()
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { original.remove { saved } }
+            assertFalse(removal.isCompleted)
+            old.copyRecursively(directory, overwrite = true)
+            val loading = CountDownLatch(1)
+            val startup = start(AppPreferences.Loader {
+                check(loading.await(10, TimeUnit.SECONDS))
+                directory
+            })
+            val restarted = WidgetSnapshotPublication<Int>()
+            val reader = WidgetSnapshotReader(scope, restarted)
+            try {
+                reader.load(widgetContext)
+                assertNull(restarted.shown.value.snapshot)
+                assertTrue(widgetFile.isFile)
+            } finally {
+                loading.countDown()
+            }
+            val data = checkNotNull(startup.awaitData())
+            assertNull(data.state.value.loadedPeriod)
+            assertEquals("", data.preferences.timetableSelectedClasses.value)
+            assertTrue(reader.load(widgetContext))
+            assertNull(restarted.shown.value.snapshot)
+            assertFalse(widgetFile.exists())
+        } finally {
+            resume.countDown()
+            read.await()
+        }
     }
 
     @Test fun unreadableSettingsSurviveRetryAndTheWidgetIntentSurvivesRecreation() {

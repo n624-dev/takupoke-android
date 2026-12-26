@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import jp.n624.takupoke.android.TakupokeApplication
+import jp.n624.takupoke.android.shell.clearedWidgetClass
 import jp.n624.takupoke.core.widget.WidgetAppGroup
+import jp.n624.takupoke.core.widget.WidgetSnapshot
 import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
 import jp.n624.takupoke.core.widget.WidgetSnapshotPublication
 import java.io.File
@@ -16,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,7 +29,7 @@ import kotlinx.coroutines.withContext
 object WidgetSnapshotStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val publication = WidgetSnapshotPublication<WidgetSnapshotBuilder.Input>()
-    private val drawing = Mutex()
+    private val reader = WidgetSnapshotReader(scope, publication)
     internal val shown = publication.shown
     private var context: Context? = null
 
@@ -36,10 +39,7 @@ object WidgetSnapshotStore {
         if (this.context != null) return
         val application = context.applicationContext
         this.context = application
-        scope.launch(Dispatchers.IO) {
-            val saved = file(application)
-            if (publication.hasPendingRemoval(saved) || saved.exists() && load(application)) refresh(application)
-        }
+        reader.start(application)
         var night = night(application.resources.configuration)
         application.registerComponentCallbacks(object : ComponentCallbacks {
             // Before Android 12 a widget's text keeps the colors it was drawn with.
@@ -55,11 +55,6 @@ object WidgetSnapshotStore {
     }
 
     private fun night(configuration: Configuration) = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-
-    private fun file(context: Context) = File(context.noBackupFilesDir, WidgetAppGroup.fileName)
-
-    private fun calendarAllowed(context: Context) =
-        context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
     /** Drops a build that is still running, because its data changed. `forgetRevision` makes the next one write again. */
     fun invalidate(forgetRevision: Boolean = false) {
@@ -110,22 +105,61 @@ object WidgetSnapshotStore {
         }
     }
 
-    /** Reads the file again and draws every widget for the present time. */
-    internal fun refresh(context: Context): Job = scope.launch {
-        drawing.withLock {
-            load(context)
-            WidgetUpdates.redraw(context)
-            WidgetUpdates.schedule(context, shown.value.snapshot)
+    internal fun refresh(context: Context) = reader.refresh(context)
+
+    internal suspend fun load(context: Context) = reader.load(context)
+}
+
+private fun file(context: Context) = File(context.noBackupFilesDir, WidgetAppGroup.fileName)
+
+private fun calendarAllowed(context: Context) =
+    context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+internal class WidgetSnapshotReader(
+    private val scope: CoroutineScope,
+    private val publication: WidgetSnapshotPublication<*>,
+    private val redraw: suspend (Context) -> Unit = WidgetUpdates::redraw,
+    private val schedule: (Context, WidgetSnapshot?) -> Unit = WidgetUpdates::schedule,
+) {
+    private val drawing = Mutex()
+
+    fun start(context: Context) {
+        val startup = (context.applicationContext as TakupokeApplication).startup
+        scope.launch(Dispatchers.IO) {
+            val saved = file(context)
+            if (!saved.exists() && !publication.hasPendingRemoval(saved)) return@launch
+            if (startup.state.value.data == null) {
+                refresh(context)
+                // Also observe a successful retry. No broadcast or drawing lock waits for it.
+                startup.state.first { it.data != null }
+            }
+            refresh(context)
         }
     }
 
-    internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
-        // Settings can reach disk before a queued cleanup, even when the permission itself is still granted.
-        val calendars = withContext(Dispatchers.Main.immediate) {
-            (context.applicationContext as? TakupokeApplication)?.startup?.awaitData()?.personalEvents
+    /** Reads the file again and draws every widget for the present time. */
+    fun refresh(context: Context): Job = scope.launch {
+        drawing.withLock {
+            load(context)
+            redraw(context)
+            schedule(context, publication.shown.value.snapshot)
         }
-        publication.load(file(context)) { selection ->
-            calendars?.state?.value?.allowsWidgetSelection(selection) == true && calendarAllowed(context)
+    }
+
+    suspend fun load(context: Context): Boolean = withContext(Dispatchers.Main.immediate) {
+        val startup = (context.applicationContext as? TakupokeApplication)?.startup
+        fun data() = startup?.state?.value?.data
+        fun hasClass() = data()?.preferences?.timetableSelectedClasses?.value?.isNotEmpty()
+        // Check and start removal on main so a later class selection can supersede it.
+        if (hasClass() == false) {
+            return@withContext withContext(NonCancellable) { publication.remove { file(context) }.changed }
+        }
+        withContext(Dispatchers.IO) {
+            val selected = { hasClass() ?: !clearedWidgetClass(context.noBackupFilesDir).exists() }
+            publication.load(file(context), selected) { selection ->
+                if (!calendarAllowed(context)) false
+                else data()?.personalEvents?.state?.value?.allowsWidgetSelection(selection)
+            }
         }
     }
 }

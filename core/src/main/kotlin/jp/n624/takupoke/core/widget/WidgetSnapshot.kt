@@ -615,21 +615,22 @@ class WidgetSnapshotPublication<Revision : Any> {
         if (synchronized(lock) { hidePersonal } && !at.renameTo(pending(at))) at.delete()
     }
 
-    /** Returns true when a launcher may still show withdrawn events from the previous process. */
-    fun load(at: File, calendarAllowed: (String?) -> Boolean): Boolean = synchronized(files) {
+    /** A null calendar decision hides events until settings load, without withdrawing them from the file. */
+    fun load(at: File, classSelected: () -> Boolean = { true }, calendarAllowed: (String?) -> Boolean?): Boolean = synchronized(files) {
         if (synchronized(lock) { removing }) return false
         temporary(at).delete()
         val current = read(at)
         val data = current ?: read(pending(at))
         val snapshot = data?.let(WidgetAppGroup::decode)
         val allowed = calendarAllowed(snapshot?.personalSelection)
+        val selected = classSelected()
         val clean = synchronized(lock) {
             if (removing) return false
-            val strip = !allowed || hidePersonal || current == null
+            val strip = allowed != true || hidePersonal || current == null
             val edited = if (strip) snapshot?.withoutPersonalEvents() else null
-            if (!allowed && !hidePersonal && current != null && (edited != null || snapshot == null)) hidePersonalEvents()
+            if (allowed == false && !hidePersonal && current != null && (edited != null || snapshot == null)) hidePersonalEvents()
             val visible = edited ?: snapshot
-            mutable.value = Shown(visible, Instant.now())
+            mutable.value = Shown(visible.takeIf { selected }, Instant.now())
             if (data == null) return false
             if (current == null || hidePersonal) visible else null
         }

@@ -92,6 +92,7 @@ class ApplicationData(
 ) {
     /** For the models; lives as long as the process. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val instanceID = UUID.randomUUID()
 
     private val mutableState = MutableStateFlow(ApplicationState())
     val state: StateFlow<ApplicationState> = mutableState.asStateFlow()
@@ -298,11 +299,14 @@ class ApplicationData(
             openPeriod(SchoolDataPeriod.current())
             return true
         } catch (error: CancellationException) {
-            withContext(NonCancellable) { closePrivateData(null) }
+            // A foreground check can reuse the verified models until a switch has closed the gate.
+            if (!readyForCurrentPeriod) withContext(NonCancellable) { closePrivateData(null) }
             throw error
         } catch (error: Exception) {
             Log.w("ApplicationData", "Could not open the school data", error)
-            closePrivateData(error as? SchoolDataRetention.Failure ?: SchoolDataRetention.Failure.Cleanup())
+            withContext(NonCancellable) {
+                closePrivateData(error as? SchoolDataRetention.Failure ?: SchoolDataRetention.Failure.Cleanup())
+            }
             return false
         } finally {
             preparing = false

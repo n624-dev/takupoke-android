@@ -29,7 +29,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,12 +68,14 @@ fun ContentView(navigation: AppNavigation) {
     val generation = state.schoolDataGeneration
     val ready = state.readyForCurrentPeriod && navigation.schoolDataGeneration == generation
     val holder = key(SchoolDataPeriod.current()) { rememberSaveableStateHolder() }
+    // A new activity can adopt the same generation. Its number alone can repeat in a new process.
+    val revision = "${data.instanceID}/$generation"
+    val savedRevision = rememberSaveable { mutableStateOf(revision) }
 
-    LaunchedEffect(navigation, generation) {
-        if (navigation.schoolDataGeneration != generation) {
-            holder.removeState("tabs")
-            navigation.useSchoolData(generation)
-        }
+    LaunchedEffect(navigation, revision) {
+        if (generation != 0 && savedRevision.value != revision) holder.removeState("tabs")
+        savedRevision.value = revision
+        navigation.useSchoolData(generation)
     }
 
     WatchPeriod(data)

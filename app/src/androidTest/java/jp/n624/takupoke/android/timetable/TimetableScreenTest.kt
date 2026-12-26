@@ -224,7 +224,12 @@ class TimetableScreenTest {
     }
 
     @Test
-    fun savedTabsRestoreTheSelectedWeekInANewProcessUntilThePeriodIsReplaced() {
+    fun savedTabsRestoreTheSelectedWeekInANewProcessUntilThePeriodIsReplaced() = restoreTabs(relaunch = true)
+
+    @Test
+    fun savedTabsRestoreTheSelectedWeekInTheSameProcessUntilThePeriodIsReplaced() = restoreTabs(relaunch = false)
+
+    private fun restoreTabs(relaunch: Boolean) {
         val restoration = StateRestorationTester(compose)
         onMain {
             app.data.preferences.setupPresented.value = true
@@ -242,11 +247,14 @@ class TimetableScreenTest {
         scrollTo("timetable-week-grid")
         compose.onNodeWithTag("timetable-day-$selected").assertExists()
 
+        assertTrue(app.data.state.value.schoolDataGeneration > 0)
         fun restore() {
-            app = app.relaunched()
+            if (relaunch) app = app.relaunched() else onMain { app.data.enterBackground() }
             restoration.emulateSavedInstanceStateRestore()
             onMain { app.data.enterForeground() }
-            waitUntil("the timetable files reopen") { app.data.materials.state.value.ready }
+            waitUntil("the timetable files reopen") {
+                app.data.state.value.foregroundPeriodVerified && app.data.materials.state.value.ready
+            }
         }
         restore()
         compose.tap("tab-timetable")
