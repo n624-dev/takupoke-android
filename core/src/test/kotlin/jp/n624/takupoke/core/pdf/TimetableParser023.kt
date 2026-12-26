@@ -13,7 +13,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /** Parses the one-page weekly timetable. School events come from the API, not from a PDF. */
-internal object TimetableParser023Narrow {
+internal object TimetableParser023 {
     const val maximumRecords = PDFSchoolParser.maximumRecords
     private val schoolYear = Regex("令和([0-9]{1,2})年度")
     private val classLabel = Regex("[1-9]|[A-Z]{2,8}")
@@ -159,7 +159,7 @@ internal object TimetableParser023Narrow {
         /**
          * Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson.
          * The limit stays below a third, which a joint lesson can fill in a row with one other lesson,
-         * and allows a point for lines that are drawn slightly apart.
+         * and allows for lines that are drawn slightly apart.
          */
         fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && (overlap + 0.3) * 10 < height * 3 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
@@ -170,14 +170,14 @@ internal object TimetableParser023Narrow {
     private fun firstLessonRow(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): PDFBox {
         val rules = grid.page.lines.filter { it.horizontal && row.top + 0.3 < it.y1 && it.y1 < labelTop }
         val bottom = rules.filter {
-            it.x1 <= row.right + 0.8 && it.x2 > row.right
+            it.x1 <= row.right + 3 && it.x2 > row.right
         }.minOfOrNull { it.y1 } ?: return row
         var reached = row.right
         for (rule in rules.filter { abs(it.y1 - bottom) <= 0.5 }.sortedBy { it.x1 }) {
             // Clipped strokes can leave small gaps in the rule.
             if (rule.x1 <= reached + 3) reached = maxOf(reached, rule.x2)
         }
-        if (reached < right - 0.8) return row
+        if (reached < right - 3) return row
         // Some exports start the lesson columns below an empty band shared with the class label.
         if (grid.page.glyphs.none { it.cx in row.right..right && it.cy in row.top..bottom }) {
             val divided = grid.page.lines.any {
@@ -240,14 +240,23 @@ internal object TimetableParser023Narrow {
         }
     }
 
-    /** The rule above a narrow blank strip that separates another box from the lessons, when both side borders stop there. */
+    /**
+     * The rule above a blank strip that separates another box from the lessons. Both side borders stop there,
+     * and nothing beside the box starts at the same height, as the cells below a merged blank part would.
+     */
     private fun detachedBelow(grid: PDF239Grid, x: Double, cuts: List<Double>): Double? =
         cuts.zipWithNext().firstOrNull { (top, bottom) ->
-            if (bottom - top !in 3.0..10.0) return@firstOrNull false
+            // The grid lets each border reach 0.8 points further than it is drawn.
+            if (bottom - top <= 1.6) return@firstOrNull false
             try {
                 val strip = grid.box(x, (top + bottom) / 2)
                 val lower = grid.box(x, bottom + 1)
-                strip.left < lower.left - 0.5 && lower.right + 0.5 < strip.right && grid.glyphs(strip).isEmpty()
+                val besides = listOf(lower.left - 1, lower.right + 1)
+                strip.left < lower.left - 0.5 && lower.right + 0.5 < strip.right &&
+                    grid.glyphs(strip.copy(left = lower.left, right = lower.right)).isEmpty() &&
+                    grid.page.lines.none { rule ->
+                        rule.horizontal && abs(rule.y1 - bottom) <= 0.8 && besides.any { rule.x1 <= it && it <= rule.x2 }
+                    }
             } catch (_: PDFParseError) {
                 false
             }
