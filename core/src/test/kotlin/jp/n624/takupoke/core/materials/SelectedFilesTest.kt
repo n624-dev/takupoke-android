@@ -50,6 +50,11 @@ import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.recovery.RecoveryConversion
+import jp.n624.takupoke.core.recovery.RecoveryEngine
+import jp.n624.takupoke.core.recovery.RecoveryFixtures
+import jp.n624.takupoke.core.recovery.RecoveryJobState
+import jp.n624.takupoke.core.recovery.RecoveryPreview
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleLesson
@@ -292,6 +297,79 @@ class SelectedFilesTest {
         )
         file.writeText(storageJson.encodeToString(StoredSpecialSchedule.serializer(), old))
         return old
+    }
+
+    private fun recoveryPreview(id: String, digest: String, name: String): RecoveryPreview {
+        val (document, result) = RecoveryFixtures.read(id)
+        val fresh = document.copy(pdfHash = digest)
+        val source = RecoveryFixtures.preview(document, result, SchoolDataPeriod(2026, 1)).source
+        return RecoveryPreview(fresh, RecoveryEngine.run(fresh), source.copy(digest = digest, originalName = name))
+    }
+
+    @Test
+    fun retryOfACurrentAcceptanceOffersRecoveryAgainOnlyForTheSelectedFile() {
+        val first = open()
+        first.selectTimetable()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val record = library.state.records.single()
+        val week = RecoveryConversion.timetable(recoveryPreview("week-plain", record.digest, record.originalName))
+        library.savePDFAnalysis(week)
+        val reads = AtomicInteger()
+        analyzer.beforeTimetable = { reads.incrementAndGet() }
+        val next = open()
+        assertEquals(0, reads.get())
+        for (failure in listOf(null, PDFParseError(PDFParseError.Code.unsupported))) {
+            analyzer.failure = failure
+            onMain { next.materials.analyzePDF(MaterialKind.timetable) }
+            next.settle()
+            val state = next.materials.state.value.library
+            assertEquals(week, state.pdfAnalyses.values.single())
+            assertEquals(RecoveryJobState.pending, state.pdfParseAttempts.values.single().recoveryJob?.state)
+        }
+        assertEquals(2, reads.get())
+        analyzer.failure = null
+        next.selectTimetable("B")
+        val replacement = next.materials.state.value.library
+        assertNull(replacement.pdfAnalyses.values.single().recovery)
+        assertNull(replacement.pdfParseAttempts.values.single().recoveryJob)
+    }
+
+    @Test
+    fun acceptedPdfsAreReadOnUpgradeAndManualRetryWithoutReplacingTheAcceptedLessons() {
+        val kind = SpecialScheduleKind.examReturn
+        val first = open()
+        first.selectTimetable()
+        first.selectExam(kind = kind)
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val record = library.state.records.single()
+        val week = RecoveryConversion.timetable(recoveryPreview("week-plain", record.digest, record.originalName))
+            .copy(version = PDFAnalysis.parserVersion - 1)
+        library.savePDFAnalysis(week)
+        val store = SpecialScheduleStore(root.resolve(FileServices.SPECIALS))
+        val selected = store.sources.getValue(kind)
+        store.saveAnalysis(RecoveryConversion.special(recoveryPreview("return-western", selected.digest, selected.originalName)))
+        val special = assertNotNull(saveOldSpecial(kind).record).analysis
+        val regularReads = AtomicInteger()
+        val specialReads = AtomicInteger()
+        analyzer.beforeTimetable = { regularReads.incrementAndGet() }
+        analyzer.beforeSpecial = { specialReads.incrementAndGet() }
+        val next = open()
+        fun retained(count: Int) {
+            assertEquals(count, regularReads.get())
+            assertEquals(count, specialReads.get())
+            val state = next.materials.state.value.library
+            assertEquals(week, state.pdfAnalyses.values.single().copy(failedUpgradeVersion = null))
+            assertEquals(special, next.specials.state.value.records.getValue(kind).analysis)
+            assertEquals(RecoveryJobState.pending, state.pdfParseAttempts.values.single().recoveryJob?.state)
+            assertEquals(RecoveryJobState.pending, next.specials.state.value.sources.getValue(kind).recoveryJob?.state)
+        }
+        retained(1)
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        onMain { next.materials.analyzePDF(MaterialKind.timetable) }
+        next.settle()
+        onMain { next.specials.analyzePDF(kind) }
+        next.settle()
+        retained(2)
     }
 
     @Test

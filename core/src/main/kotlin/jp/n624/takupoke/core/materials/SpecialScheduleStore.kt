@@ -43,16 +43,6 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
     val records: Map<SpecialScheduleKind, SpecialScheduleRecord> get() = each { it.record }
     val acquisitionAttempts: Map<SpecialScheduleKind, AcquisitionAttempt> get() = each { it.acquisitionAttempt }
 
-    init {
-        for ((kind, record) in records) {
-            val proved = MaterialRecovery.recertified(record.analysis, record.digest)
-            val current = sources[kind]?.digest == record.digest
-            if (proved != null && current && proved != record.analysis) {
-                update(kind) { it.copy(record = record.copy(analysis = proved)) }
-            }
-        }
-    }
-
     private fun <T : Any> each(value: (StoredSpecialSchedule) -> T?): Map<SpecialScheduleKind, T> = buildMap {
         for (kind in SpecialScheduleKind.entries) storage.saved[kind.name]?.let(value)?.let { put(kind, it) }
     }
@@ -78,7 +68,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         val visible = records.toMutableMap()
         for ((kind, record) in records) {
             if (record.analysis.recovery == null) continue
-            val proved = MaterialRecovery.recertified(record.analysis, record.digest)
+            val proved = MaterialRecovery.displayable(record.analysis, record.digest)
             if (proved != null) {
                 visible[kind] = record.copy(analysis = proved)
             } else {
@@ -141,14 +131,21 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
 
     /** An accepted recovery stays; a later normal reading of the same file may only add proven clocks to it. */
     fun acceptParsedAnalysis(parsed: SpecialScheduleAnalysis, selectedURL: File, check: () -> Unit) {
-        val prior = records[SpecialScheduleKind.exam].takeIf { parsed.kind == SpecialScheduleKind.exam }
+        val prior = records[parsed.kind]
         val accepted = prior != null && prior.digest == parsed.sourceDigest &&
             RecoveryValidator.previouslyAccepted(prior.analysis.recovery, prior.digest)
         if (prior == null || !accepted) {
             saveAnalysis(parsed)
             return
         }
-        val updated = RecoveryConversion.updatingExamClocks(prior.analysis, parsed)
+        val verified = MaterialRecovery.recertified(prior.analysis, parsed.sourceDigest)
+        if (verified == null || verified.schoolYear != parsed.schoolYear ||
+            verified.lessons.groupingBy { it }.eachCount() != parsed.lessons.groupingBy { it }.eachCount() ||
+            verified.coveredClasses != parsed.coveredClasses || verified.coveredDates != parsed.coveredDates ||
+            verified.periodTimes != parsed.periodTimes
+        ) throw PDFParseError(PDFParseError.Code.ambiguous)
+        val updated = if (parsed.kind == SpecialScheduleKind.exam) RecoveryConversion.updatingExamClocks(verified, parsed)
+            else verified.takeIf { it.dedicatedTimeDate == parsed.dedicatedTimeDate && it.consecutiveTimes == parsed.consecutiveTimes }
         val digest = selectedURL.inputStream().use { MaterialFileReader.copy(it, null, isWorkbook = false, check = check).digest }
         if (updated == null || digest != prior.digest) throw PDFParseError(PDFParseError.Code.ambiguous)
         check()
@@ -162,6 +159,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         if (records[analysis.kind] != saved || analysis.sourceDigest != saved.digest || analysis.sourceName != saved.originalName ||
             analysis.version != SpecialScheduleAnalysis.parserVersion || !valid(analysis)
         ) throw invalidState()
+        if (saved.analysis.recovery != null) throw PDFParseError(PDFParseError.Code.ambiguous)
         update(saved.kind) { it.copy(record = saved.copy(analysis = analysis, failedUpgradeVersion = null)) }
     }
 
@@ -199,7 +197,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         val source = sources[kind] ?: throw invalidState()
         val version = SpecialScheduleAnalysis.parserVersion
         val record = records[kind]
-        val retained = if (failure.isTerminal && record != null && record.analysis.version < version &&
+        val retained = if (failure.isTerminal && record != null && MaterialRecovery.outdated(record.analysis) &&
             (previousCopy || record.digest == source.digest)
         ) record.copy(failedUpgradeVersion = version) else record
         if (previousCopy) {
@@ -211,9 +209,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
                 source.digest, kind.recoveryKind, version, source.digest, source.attemptParserVersion, source.failure, source.recoveryJob,
             )
         if (keepsPendingJob) return
-        val saved = record?.analysis
-        val accepted = saved?.version == version && RecoveryValidator.previouslyAccepted(saved.recovery, source.digest)
-        val job = if (accepted) null else RecoveryPolicy.pendingJob(failure, source.digest, kind.recoveryKind, Instant.now())
+        val job = RecoveryPolicy.pendingJob(failure, source.digest, kind.recoveryKind, Instant.now())
         val failed = source.copy(failure = failure, attemptParserVersion = version, recoveryJob = job)
         update(kind) { it.copy(source = failed, record = retained) }
     }

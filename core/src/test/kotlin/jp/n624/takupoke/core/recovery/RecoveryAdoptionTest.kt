@@ -12,6 +12,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.materials.MaterialRecovery
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
@@ -52,6 +53,27 @@ class RecoveryAdoptionTest {
         assertEquals(analysis, RecoveryConversion.recertifiedSpecial(analysis, hash))
         assertNull(RecoveryConversion.recertifiedSpecial(analysis.copy(coveredDates = analysis.coveredDates.drop(1)), hash))
         assertNull(RecoveryConversion.recertifiedSpecial(analysis.copy(lessons = analysis.lessons.drop(1)), hash))
+    }
+
+    @Test
+    fun earlierReadingsRemainComparableButCannotCertifyTheCurrentParser() {
+        val week = preview("week-plain")
+        val current = RecoveryConversion.timetable(week, now)
+        val prior = current.copy(version = current.version - 1)
+        val result = week.result.copy(metadata = week.result.metadata.copy(recoveryVersion = "2"))
+        val old = RecoveryAdopted(week.document, result, RecoveryValidator.accept(week.document, result, now))
+        for (saved in listOf(prior, current.copy(recovery = old))) {
+            assertFalse(RecoveryConversion.trustsAcquisitionCache(saved, hash))
+            assertFalse(MaterialRecovery.trustsAcquisitionCache(saved, hash))
+            assertNull(RecoveryValidator.recertifiedTimetable(saved, hash))
+            assertEquals(saved, MaterialRecovery.displayable(saved, hash))
+            assertEquals(RecoveryManualComparison.Result(true, emptyList()), week.changes(saved, null))
+        }
+        val special = RecoveryConversion.special(preview("return-western"), now)
+        val earlier = special.copy(version = special.version - 1)
+        assertFalse(RecoveryConversion.trustsAcquisitionCache(earlier, hash))
+        assertNull(RecoveryConversion.recertifiedSpecial(earlier, hash))
+        assertEquals(earlier, MaterialRecovery.displayable(earlier, hash))
     }
 
     @Test

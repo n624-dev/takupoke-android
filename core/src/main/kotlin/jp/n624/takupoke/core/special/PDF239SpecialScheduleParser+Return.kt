@@ -162,7 +162,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
  * A divider can cross both the class label and every period. When that leaves lessons between
  * two possible class boundaries, the grade column must independently identify the boundary.
  */
-private fun returnClassRows(
+internal fun returnClassRows(
     page: PDFPageLayout, grid: PDF239Grid, classes: List<Run>, periods: List<PDFGlyph>, grades: List<Run>,
 ): List<PDFBox> {
     val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
@@ -306,20 +306,21 @@ fun PDF239SpecialScheduleParser.returnContentBand(
     } catch (_: PDFParseError) {
         return unchanged
     }
-    // One rule can be drawn as several touching strokes.
-    val separators = page.lines.filter {
-        it.horizontal && classCell.top + 0.3 < it.y1 && it.y1 < firstClass.box.top
-    }.groupBy { it.y1 }.filterValues { rules ->
-        var reached = firstColumn.left
-        for (rule in rules.sortedBy { it.x1 }) if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
-        reached + 0.8 >= lastColumn.right
-    }.keys.sorted()
-    for (bottom in separators) {
-        check()
-        val glyphs = grid.glyphs(PDFBox(firstColumn.left, classCell.top, lastColumn.right, bottom))
-        val days = runs(glyphs).filter { periodAnnotationPattern.matches(it.text) }
-            .map { run -> periods.indices.minBy { abs(periods[it].cx - run.cx) } / 8 }
-        if (days.distinct().size > 1) return ReturnContentBand(bottom, glyphs)
+    // Use the first strokes below the headings. A later lesson divider cannot
+    // supply a missing part of the separator or absorb lesson text into the band.
+    val rules = page.lines.filter {
+        it.horizontal && classCell.top + 0.3 < it.y1 && it.y1 < firstClass.box.top &&
+            it.x2 > firstColumn.left && it.x1 < lastColumn.right
     }
+    val top = rules.minOfOrNull { it.y1 } ?: return unchanged
+    val parts = rules.filter { it.y1 <= top + 0.5 }
+    if (parts.minOf { it.x1 } > firstColumn.left + 0.8 || parts.maxOf { it.x2 } < lastColumn.right - 0.8) return unchanged
+    val bottom = parts.maxOf { it.y1 }
+    check()
+    val glyphs = grid.glyphs(PDFBox(firstColumn.left, classCell.top, lastColumn.right, bottom))
+    val labels = runs(glyphs)
+    if (labels.any { !periodAnnotationPattern.matches(it.text) }) return unchanged
+    val days = labels.map { run -> periods.indices.minBy { abs(periods[it].cx - run.cx) } / 8 }
+    if (days.distinct().size > 1) return ReturnContentBand(bottom, glyphs)
     return unchanged
 }

@@ -657,6 +657,35 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aBrokenHeadingSeparatorCannotMoveDownToTheNextCompleteLessonDivider() {
+        val base = RecoveryFixtures.pages("return-header-band").single()
+        val lines = base.lines.filterNot { it.horizontal && it.y1 == 140.0 } +
+            PDFRule(140.0, 140.0, 220.0, 140.0) + PDFRule(260.0, 140.0, 1740.0, 140.0) +
+            PDFRule(140.0, 151.0, 1740.0, 151.0)
+        val page = base.copy(lines = lines, glyphs = base.glyphs.map {
+            if (it.x > 140 && it.y in 143.0..155.0) it.copy(y = 152.0 + (it.y - 143.0) * 2 / 3, height = 3.0) else it
+        }).adding("架空科目F", 222.0, 141.0, height = 2.0)
+            .adding("架空教員F", 222.0, 144.0, height = 2.0)
+            .adding("架空室F", 222.0, 147.0, height = 2.0)
+        val expected = listOf(
+            "2026-04-01 1_1 3 F", "2026-04-01 1_1 5 D", "2026-04-01 1_1 6 D",
+            "2026-04-01 2_ES 1 A", "2026-04-02 1_1 5 E", "2026-04-02 1_1 6 E",
+        )
+        val acrossLabel = page.copy(lines = lines.map { if (it.horizontal && it.y1 == 151.0) it.copy(x1 = 110.0) else it })
+        for (input in listOf(page, acrossLabel)) {
+            for (result in listOf(parse(input, examReturn), recover(input, examReturn))) {
+                assertEquals(17, result.coveredClasses.size)
+                assertEquals((1..8).toSet(), result.periodTimes.keys)
+                assertEquals(expected, result.lessons.map {
+                    val code = it.lines.first().last()
+                    assertEquals(listOf("架空科目$code", "架空教員$code", "架空室$code"), it.lines)
+                    "${it.date} ${it.className} ${it.period} $code"
+                }.sorted())
+            }
+        }
+    }
+
+    @Test
     fun aSeparatorDrawnInTouchingPartsStillEndsTheHeadings() {
         val original = parse(returnPageWithMergedClassHeader(includeHeadings = false), examReturn)
         val page = returnPageWithMergedClassHeader()

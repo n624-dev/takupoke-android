@@ -43,10 +43,6 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
     var state: MaterialLibraryState = merge(storage.saved)
         private set
 
-    init {
-        state.record(MaterialKind.timetable)?.let { recertifyAcceptedTimetable(it.digest) }
-    }
-
     fun newStagingURL(): File = storage.newStagingURL()
     fun discardStaging(url: File) = storage.discardStaging(url)
 
@@ -150,7 +146,7 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
         val visible = state.pdfAnalyses.toMutableMap()
         for ((key, analysis) in state.pdfAnalyses) {
             if (analysis.recovery == null) continue
-            val proved = MaterialRecovery.recertified(analysis, analysis.sourceDigest)
+            val proved = MaterialRecovery.displayable(analysis, analysis.sourceDigest)
             if (proved != null) {
                 visible[key] = proved
             } else {
@@ -226,11 +222,20 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
         val key = MaterialKind.timetable.rawValue
         val original = state.pdfAnalyses[key] ?: return false
         if (original.recovery == null || state.record(MaterialKind.timetable)?.digest != hash) return false
-        val current = MaterialRecovery.recertified(original, hash) ?: return false
-        if (current.version == original.version && current.recovery == original.recovery) return true
-        val attempt = PDFParseAttempt(date = original.parsedAt, sourceDigest = hash, parserVersion = PDFAnalysis.parserVersion)
-        persist(state.copy(pdfAnalyses = state.pdfAnalyses + (key to current), pdfParseAttempts = state.pdfParseAttempts + (key to attempt)))
-        return true
+        return MaterialRecovery.recertified(original, hash) != null
+    }
+
+    /** Only explicit adoption may replace a different accepted reading of the same PDF. */
+    internal fun acceptParsedTimetable(parsed: PDFAnalysis) {
+        val saved = state.pdfAnalyses[parsed.kind.rawValue]
+        if (saved != null && RecoveryValidator.previouslyAccepted(saved.recovery, parsed.sourceDigest)) {
+            if (MaterialRecovery.recertified(saved, parsed.sourceDigest) == null || saved.schoolYear != parsed.schoolYear ||
+                saved.term != parsed.term || saved.lessons.groupingBy { it }.eachCount() != parsed.lessons.groupingBy { it }.eachCount()
+            ) throw PDFParseError(PDFParseError.Code.ambiguous)
+            savePDFAnalysis(saved)
+        } else {
+            savePDFAnalysis(parsed)
+        }
     }
 
     fun recordPDFFailure(error: PDFParseError, kind: MaterialKind, previousCopy: Boolean = false) {
@@ -238,7 +243,7 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
         val parserVersion = PDFAnalysis.currentVersion(kind)
         val source = state.record(kind)
         val analysis = state.pdfAnalyses[key]
-        val analyses = if (error.isTerminal && analysis != null && analysis.version < parserVersion &&
+        val analyses = if (error.isTerminal && analysis != null && MaterialRecovery.outdated(analysis) &&
             (previousCopy || analysis.sourceDigest == source?.digest)
         ) state.pdfAnalyses + (key to analysis.copy(failedUpgradeVersion = parserVersion)) else state.pdfAnalyses
         if (previousCopy) {
@@ -254,9 +259,7 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
             )
         if (keepsPendingJob) return
         val now = Instant.now()
-        val job = source?.takeUnless {
-            analysis?.version == parserVersion && RecoveryValidator.previouslyAccepted(analysis.recovery, it.digest)
-        }?.let { RecoveryPolicy.pendingJob(error, it.digest, RecoveryDocumentKind.timetable, now) }
+        val job = source?.let { RecoveryPolicy.pendingJob(error, it.digest, RecoveryDocumentKind.timetable, now) }
         val attempt = PDFParseAttempt(now, source?.digest, error, job, parserVersion)
         persist(state.copy(pdfAnalyses = analyses, pdfParseAttempts = state.pdfParseAttempts + (key to attempt)))
     }

@@ -15,7 +15,7 @@ fun RecoveryPreview.changes(
     var byPeriod = false
     if (document.kind == RecoveryDocumentKind.timetable) {
         if (previousTimetable?.recovery != null) {
-            val saved = RecoveryValidator.recertifiedTimetable(previousTimetable, previousTimetable.sourceDigest, check)
+            val saved = RecoveryValidator.verifiedTimetable(previousTimetable, previousTimetable.sourceDigest, check)
             previous = saved?.recovery?.let { snapshot(it.document, it.result) }
         } else if (previousTimetable?.kind == MaterialKind.timetable) {
             previous = previousTimetable.strictComparisonSnapshot(check)
@@ -23,7 +23,7 @@ fun RecoveryPreview.changes(
         }
     } else if (previousSpecial?.kind?.recoveryKind == document.kind) {
         previous = if (previousSpecial.recovery != null) {
-            val saved = RecoveryConversion.recertifiedSpecial(previousSpecial, previousSpecial.sourceDigest, check)
+            val saved = RecoveryConversion.verifiedSpecial(previousSpecial, previousSpecial.sourceDigest, check)
             saved?.recovery?.let { snapshot(it.document, it.result) }
         } else {
             previousSpecial.strictComparisonSnapshot(check)

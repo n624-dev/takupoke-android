@@ -1,13 +1,19 @@
 package jp.n624.takupoke.core.recovery
 
 import jp.n624.takupoke.core.common.iso8601
+import jp.n624.takupoke.core.pdf.PDF239Grid
+import jp.n624.takupoke.core.pdf.PDF239WeeklyGeometry
 import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.pdf.bounds
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser
 import jp.n624.takupoke.core.special.examRowsReachBoundaries
+import jp.n624.takupoke.core.special.returnClassRows
+import jp.n624.takupoke.core.special.returnContentBand
 import jp.n624.takupoke.core.special.returnDateHeadings
 import jp.n624.takupoke.core.special.withSpecialScheduleRules
 import kotlin.math.abs
@@ -113,7 +119,9 @@ internal class RecoveryDocumentBuilder private constructor(
     /** Claims characters. Each one can be claimed once, and two identical characters at one place are refused. */
     fun add(sheet: RecoverySheet, glyphs: List<PDFGlyph>, cellId: String = ""): String {
         if (glyphs.isEmpty()) throw ambiguous()
-        val indices = glyphs.map(RecoverySheet::identity).toSet().flatMap { sheet.index[it].orEmpty() }
+        val identities = glyphs.map(RecoverySheet::identity).toSet()
+        if (identities.size != glyphs.size) throw ambiguous(Stage.textOrder)
+        val indices = identities.flatMap { sheet.index[it].orEmpty() }
         if (indices.size != glyphs.size || indices.any { it in sheet.used }) throw ambiguous(Stage.textOrder)
         sheet.used += indices
         val id = "p${sheet.number}-s${sources.size + 1}"
@@ -147,9 +155,14 @@ internal class RecoveryDocumentBuilder private constructor(
             when {
                 ruled != null -> addRuledAxes(sheet, ruled)
                 kind == RecoveryDocumentKind.exam -> readExamAxes(sheet)
-                else -> readWeekAxes(sheet)
+                else -> readWeekDays(sheet)
             }
-            cellReader.read(sheet)
+            if (kind == RecoveryDocumentKind.timetable && ruled == null) {
+                readWeeklyTable(sheet)
+            } else {
+                val contentTop = if (kind == RecoveryDocumentKind.`return`) readReturnClasses(sheet) else null
+                cellReader.read(sheet, contentTop)
+            }
             if (kind != RecoveryDocumentKind.timetable) clocks.read(sheet)
             readAnnotations(sheet)
             if (sheet.used.size != page.glyphs.size) throw ambiguous()
@@ -276,9 +289,8 @@ internal class RecoveryDocumentBuilder private constructor(
         if (!examRowsReachBoundaries(page, sheet.periods, rows)) throw ambiguous(Stage.calendarDates)
     }
 
-    private fun readWeekAxes(sheet: RecoverySheet) {
+    private fun readWeekDays(sheet: RecoverySheet) {
         val page = sheet.page
-        val grid = sheet.grid
         val headerY = sheet.headerY
         val isReturn = kind == RecoveryDocumentKind.`return`
         val bandTop = headerY - page.height / 8
@@ -294,15 +306,36 @@ internal class RecoveryDocumentBuilder private constructor(
             sheet.horizontal += RecoverySheet.Axis(day, listOf(id), sheet.above(headingBand(sheet, heading)), heading.cx)
             dayEvidence.getOrPut(day) { mutableListOf() } += id
         }
-        val periods = sheet.periods
-        val first = if (isReturn) {
-            val step = periods[1].cx - periods[0].cx
-            if (step <= 5) throw ambiguous()
-            PDFBox(periods[0].cx - step / 2, 0.0, periods[0].cx + step / 2, headerY + 2)
-        } else {
-            grid.box(periods[0].cx, periods[0].cy)
+    }
+
+    private fun readWeeklyTable(sheet: RecoverySheet) {
+        val gradeIds = mutableMapOf<RecoveryBox, String>()
+        val grid = PDF239Grid(sheet.page, check)
+        val texts = linkedMapOf<PDFBox, String>()
+        val (claims, _) = PDF239WeeklyGeometry.read(grid, sheet.periods, check, label = { classBox, row, y ->
+            val gradeBox = sheet.grid.box(classBox.left - 2, y)
+            val axis = classAxis(sheet, classBox, row, gradeBox, sheet.grid.glyphs(gradeBox), gradeIds, null)
+            sheet.vertical += axis
+            axis.value
+        }) { box, _, _, _ ->
+            work.charge()
+            val text = texts.getOrPut(box) {
+                if (texts.size >= 10_000) throw overLimit()
+                sheet.grid.timetableText(sheet.grid.glyphs(box)).joinToString("\n")
+            }
+            PDF239WeeklyGeometry.Content(text, Unit)
         }
-        val classBox = if (isReturn) returnClassBox(sheet, first.left - 2, first.bottom) else grid.box(first.left - 2, first.bottom + 20)
+        cellReader.readWeekly(sheet, claims, texts.keys.toList())
+    }
+
+    private fun readReturnClasses(sheet: RecoverySheet): Double? {
+        val page = sheet.page
+        val headerY = sheet.headerY
+        val periods = sheet.periods
+        val step = periods[1].cx - periods[0].cx
+        if (step <= 5) throw ambiguous()
+        val first = PDFBox(periods[0].cx - step / 2, 0.0, periods[0].cx + step / 2, headerY + 2)
+        val classBox = returnClassBox(sheet, first.left - 2, first.bottom)
         val bottom = page.lines.filter { it.vertical && abs(it.x1 - classBox.right) < 0.3 }.maxOfOrNull { it.y2 } ?: throw unsupported()
         val rows = RecoveryGrid.rows(
             page.glyphs.filter { classBox.left < it.cx && it.cx < classBox.right && it.cy > first.bottom && it.cy < bottom },
@@ -310,20 +343,36 @@ internal class RecoveryDocumentBuilder private constructor(
         val grades = headings(page.glyphs.filter { it.cx < classBox.left && it.cy > headerY && it.cy < bottom })
             .filter { grade.matches(it.key) }.sortedBy { it.box.y }
         val gradeIds = mutableMapOf<RecoveryBox, String>()
-        for (row in rows) {
-            val y = middle(row)
-            val (gradeBox, gradeGlyphs) = gradeCell(sheet, classBox, y, grades, rows)
-            val name = RecoveryText.key(RecoveryText.joined(gradeGlyphs)) + "_" + RecoveryText.key(RecoveryText.joined(row))
-            if (name !in RecoveryValidator.knownClasses) throw ambiguous(Stage.classLabel)
-            // One printed grade can belong to several rows, but it is claimed only once.
-            val gradeId = gradeIds.getOrPut(RecoveryStructure.bounds(gradeGlyphs)) { add(sheet, gradeGlyphs) }
-            val ids = listOf(gradeId, add(sheet, row))
-            val own = grid.box((classBox.left + classBox.right) / 2, y)
-            val classRow = own.copy(top = maxOf(own.top, grid.box(periods[0].cx, y).top))
-            val region = sheet.left(recoveryBox(gradeBox.copy(right = classBox.right)))
-            sheet.vertical += RecoverySheet.Axis(name, ids, region, y, classRow)
-            classEvidence.getOrPut(name) { mutableListOf() } += ids
+        if (rows.isEmpty()) throw unsupported(Stage.classLabel)
+        val owners = rows.map { gradeCell(sheet, classBox, middle(it), grades, rows) }
+        fun run(glyphs: List<PDFGlyph>): PDF239SpecialScheduleParser.Run {
+            if (glyphs.isEmpty()) throw ambiguous(Stage.classLabel)
+            return PDF239SpecialScheduleParser.Run(RecoveryText.joined(glyphs), glyphs.bounds())
         }
+        val labels = rows.map(::run)
+        val classRows = returnClassRows(page, PDF239Grid(page, check), labels, periods, owners.map { run(it.second) })
+        val band = PDF239SpecialScheduleParser.returnContentBand(page, labels.first(), classRows.first(), periods, check)
+        for ((index, row) in rows.withIndex()) {
+            val (gradeBox, gradeGlyphs) = owners[index]
+            val own = classRows[index]
+            val classRow = if (index == 0) own.copy(top = band.top) else own
+            sheet.vertical += classAxis(sheet, classBox, row, gradeBox, gradeGlyphs, gradeIds, classRow)
+        }
+        return band.top.takeIf { band.headings.isNotEmpty() }
+    }
+
+    private fun classAxis(
+        sheet: RecoverySheet, classBox: PDFBox, row: List<PDFGlyph>, gradeBox: PDFBox, gradeGlyphs: List<PDFGlyph>,
+        gradeIds: MutableMap<RecoveryBox, String>, classRow: PDFBox?,
+    ): RecoverySheet.Axis {
+        val name = RecoveryText.key(RecoveryText.joined(gradeGlyphs)) + "_" + RecoveryText.key(RecoveryText.joined(row))
+        if (name !in RecoveryValidator.knownClasses) throw ambiguous(Stage.classLabel)
+        // One printed grade can belong to several rows, but it is claimed only once.
+        val gradeId = gradeIds.getOrPut(RecoveryStructure.bounds(gradeGlyphs)) { add(sheet, gradeGlyphs) }
+        val ids = listOf(gradeId, add(sheet, row))
+        val region = sheet.left(recoveryBox(gradeBox.copy(right = classBox.right)))
+        classEvidence.getOrPut(name) { mutableListOf() } += ids
+        return RecoverySheet.Axis(name, ids, region, middle(row), classRow)
     }
 
     private fun gradeCell(
