@@ -156,7 +156,7 @@ class ApplicationData(
 
     private fun deliverDocuments() {
         val period = state.value.loadedPeriod ?: return
-        if (readyForCurrentPeriod && picked.deliver(period, materials, specialSchedules)) files.releaseUnusedGrants()
+        if (readyForCurrentPeriod) picked.deliver(period, materials, specialSchedules, files)
     }
 
     /** An activity is visible. */

@@ -26,13 +26,20 @@ import jp.n624.takupoke.android.testing.TestFile
 import jp.n624.takupoke.android.testing.onMain
 import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.SchoolDataRetention
+import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
 import jp.n624.takupoke.core.materials.FilePipeline
+import jp.n624.takupoke.core.materials.MaterialFileReader
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.ScopedMaterialSelection
+import jp.n624.takupoke.core.materials.SourceGrant
+import jp.n624.takupoke.core.materials.SpecialScheduleStore
+import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.special.SpecialScheduleKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -86,6 +93,103 @@ class MaterialDocumentPickerTest {
     }
 
     private fun requestedTypes() = requests.map { (_, input) -> (input as Array<*>).toList() }
+
+    private fun TestData.pendingExam() = File(context.noBackupFilesDir, "PickedDocuments/${period.schoolYear}-${period.half}/exam")
+
+    private fun TestData.examSelections() = data.files.diagnostics.snapshot.entries.filter {
+        it.source == Source.exam && it.step == Step.pipelineFinished && it.reason == FilePipeline.Reason.selection
+    }
+
+    @Test fun cancellingABlockedFirstExamPickReleasesItsGrantAndDoesNotReplay() {
+        val first = TestData()
+        val file = TestFile("cancel.pdf", SampleData.examPdf())
+        val address = file.uri.toString()
+        val data = first.data
+        onMain { data.enterForeground() }
+        waitUntil("both file models open") {
+            data.state.value.readyForCurrentPeriod && data.materials.state.value.ready && data.specialSchedules.state.value.ready
+        }
+        // The provider takes this lock to check the lasting permission after reading the bytes.
+        synchronized(data.files.provider) {
+            onMain { data.selectDocument(Source.exam, ScopedMaterialSelection(address), period) }
+            waitUntil("the pick is saved and the provider is blocked") {
+                first.pendingExam().isFile && data.files.diagnostics.snapshot.entries.any {
+                    it.source == Source.exam && it.step == Step.pipelineStage && it.stage == FilePipeline.Stage.access
+                }
+            }
+            assertTrue(address in data.files.provider.persistedGrants())
+            onMain { data.specialSchedules.cancelCurrentOperation() }
+            waitUntil("the cancelled request is forgotten") {
+                !data.specialSchedules.state.value.busy && data.files.reservedGrants().isEmpty() && !first.pendingExam().exists()
+            }
+            assertTrue(data.files.pipeline.isRecovering(Source.exam))
+        }
+        waitUntil("the unused permission is returned") {
+            !data.files.pipeline.isRecovering(Source.exam) && address !in data.files.provider.persistedGrants()
+        }
+        first.relaunched().use { next ->
+            runBlocking(Dispatchers.Main) { next.data.refreshInBackground() }
+            assertTrue(next.data.specialSchedules.state.value.ready)
+            assertTrue(next.data.specialSchedules.state.value.sources.isEmpty())
+            assertTrue(next.examSelections().isEmpty())
+        }
+    }
+
+    @Test fun aLegacyPendingAddressKeepsItsNewIdentityAcrossRestarts() = TestData().use { test ->
+        val address = "content://example.invalid/document/legacy"
+        val file = test.pendingExam()
+        file.parentFile!!.mkdirs()
+        file.writeText(address)
+        fun restore(): ScopedMaterialSelection {
+            val picked = PickedDocuments(test.context, test.data.scope)
+            picked.restore(period)
+            assertEquals(listOf(address), picked.addresses())
+            return storageJson.decodeFromString(ScopedMaterialSelection.serializer(), file.readText())
+        }
+        val migrated = restore()
+        assertFalse(migrated.requestID.isNullOrEmpty())
+        assertEquals(migrated, restore())
+    }
+
+    @Test fun aRestoredRetryOfTheSameExamIsAppliedExactlyOnce() {
+        val first = TestData()
+        val bytes = SampleData.examPdf()
+        val file = TestFile("retry.pdf", bytes)
+        val address = file.uri.toString()
+        val kind = SpecialScheduleKind.exam
+        val root = first.context.noBackupFilesDir
+        SchoolDataRetention(root).replace(period)
+        val store = SpecialScheduleStore(File(root, "SpecialSchedules"))
+        val staged = store.newStagingURL()
+        val copy = MaterialFileReader.copy(bytes.inputStream(), staged, isWorkbook = false, check = {})
+        store.saveSelection(staged, kind, file.name, copy.count, copy.digest, SourceGrant(address, file.name, "previous"))
+        store.recordFailure(PDFParseError(PDFParseError.Code.unreadable), kind)
+        onMain { first.data.selectDocument(Source.exam, ScopedMaterialSelection(address), period) }
+        waitUntil("the explicit retry is saved before opening") { first.pendingExam().isFile }
+        val pending = first.pendingExam().readBytes()
+
+        val second = first.relaunched()
+        onMain { second.data.enterForeground() }
+        waitUntil("the same bytes are analyzed again") {
+            val state = second.data.specialSchedules.state.value
+            kind in state.records && state.sources[kind]?.failure == null && !state.busy &&
+                second.data.files.reservedGrants().isEmpty() && !second.pendingExam().exists()
+        }
+        assertEquals(FilePipeline.Stage.succeeded, second.examSelections().single().stage)
+        val saved = second.data.specialSchedules.state.value.sources.getValue(kind).storedName
+
+        second.relaunched().use { third ->
+            // Recreate a process exit after the source was committed but before the pending file was deleted.
+            third.pendingExam().writeBytes(pending)
+            onMain { third.data.enterForeground() }
+            waitUntil("the committed request is acknowledged") {
+                val state = third.data.specialSchedules.state.value
+                state.ready && !state.busy && third.data.files.reservedGrants().isEmpty() && !third.pendingExam().exists()
+            }
+            assertTrue(third.examSelections().isEmpty())
+            assertEquals(saved, third.data.specialSchedules.state.value.sources.getValue(kind).storedName)
+        }
+    }
 
     @Test fun restoredResultWaitsForStorageWithoutTheOriginalScreen() = TestData().use { test ->
         val file = TestFile("restored.pdf", SampleData.timetablePdf())

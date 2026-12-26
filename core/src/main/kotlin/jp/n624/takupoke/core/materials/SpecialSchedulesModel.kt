@@ -125,9 +125,7 @@ class SpecialSchedulesModel(
     override fun failureMessage(error: Throwable): String = FileOperationOutcome.knownMessage(error)
         ?: tr("%@を保存できませんでした。", reportedKind?.title ?: tr("試験時間割・試験返却時間割"))
 
-    fun loadIfNeeded() {
-        if (!operation.ready) start(null, success = null, work = ::recoverStoredAnalyses)
-    }
+    override fun load() = start(null, success = null, work = ::recoverStoredAnalyses)
 
     private fun recoverStoredAnalyses(store: SpecialScheduleStore, control: AcquisitionControl) {
         val outdated = store.records.filter { (kind, record) ->
@@ -137,9 +135,14 @@ class SpecialSchedulesModel(
         SelectedFileRefresher.refresh(outdated.keys.toList(), files.diagnostics, control::check) { source ->
             val kind = outdated.getValue(source)
             val record = store.records.getValue(kind)
-            val previous = record.digest != store.sources[kind]?.digest
-            val file = if (previous) store.savedURL(kind) else store.selectedURL(kind)
-            if (file == null || !MaterialFileReader.matchesStoredCopy(file, record.byteCount, record.digest, isWorkbook = false)) return@refresh
+            fun matches(file: File?) = file != null &&
+                MaterialFileReader.matchesStoredCopy(file, record.byteCount, record.digest, isWorkbook = false)
+            val selected = store.selectedURL(kind).takeIf { record.digest == store.sources[kind]?.digest }
+            val previous = !matches(selected)
+            if (previous) {
+                val saved = store.savedURL(kind)
+                if (saved == selected || !matches(saved)) return@refresh
+            }
             pipeline(store, kind, FilePipeline.Reason.automatic, control, previous) { isolated, inner ->
                 analyze(isolated, kind, inner, previous)
             }
@@ -163,12 +166,13 @@ class SpecialSchedulesModel(
 
     // Selecting and checking
 
-    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind) = select(selection, kind)
+    fun importPDF(selection: ScopedMaterialSelection, kind: SpecialScheduleKind, finished: () -> Unit = {}) =
+        select(selection, kind, finished)
 
     override fun startSelection(kind: SpecialScheduleKind, selection: ScopedMaterialSelection): Boolean {
         start(kind, tr("%@を解析して保存しました。", kind.title)) { store, control ->
             pipeline(store, kind, FilePipeline.Reason.selection, control) { isolated, inner ->
-                acquire(isolated, kind, selection.url, null, inner)
+                acquire(isolated, kind, selection.url, null, inner, requestID = selection.requestID)
                 analyze(isolated, kind, inner)
             }
         }
@@ -318,12 +322,13 @@ class SpecialSchedulesModel(
         grant: SourceGrant?,
         control: AcquisitionControl,
         keepsUnchanged: Boolean = false,
+        requestID: String? = null,
     ): Boolean {
         val staged = store.newStagingURL()
         try {
             val file = control.copyProviderFile(url, staged, kind.source, "pdf")
             control.pipelineTicket?.enter(FilePipeline.Stage.access)
-            val permission = grant ?: control.provider.grant(url, file.name)
+            val permission = grant ?: control.provider.grant(url, file.name).copy(requestID = requestID)
             val same = grant != null && file.digest == store.sources[kind]?.digest
             if (grant != null) files.diagnostics.record(if (same) Step.hashSame else Step.hashChanged, kind.source)
             control.pipelineTicket?.enter(FilePipeline.Stage.validating)

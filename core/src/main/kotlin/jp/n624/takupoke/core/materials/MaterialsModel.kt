@@ -133,15 +133,14 @@ class MaterialsModel(
     override fun failureMessage(error: Throwable): String =
         FileOperationOutcome.knownMessage(error) ?: MaterialError.Code.unavailable.localizedDescription
 
-    fun loadIfNeeded() {
-        if (operation.ready) return
+    override fun load() {
         val year = automaticChangeSchoolYear
         performChange(success = null) { worker, control -> worker.recoverStoredAnalyses(year, control) }
     }
 
     // Selecting and checking
 
-    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind) = select(url, kind)
+    fun selectFile(url: ScopedMaterialSelection, kind: MaterialKind, finished: () -> Unit = {}) = select(url, kind, finished)
 
     override fun startSelection(kind: MaterialKind, selection: ScopedMaterialSelection): Boolean {
         if (!acceptsChangeYear(kind)) return false

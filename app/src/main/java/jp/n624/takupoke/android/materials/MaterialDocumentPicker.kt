@@ -21,7 +21,9 @@ import androidx.compose.ui.platform.LocalContext
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.UUID
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.common.writeAtomically
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
@@ -56,7 +58,7 @@ internal val LocalMaterialDocumentPicker = staticCompositionLocalOf<(FileSelecti
 
 /** A result may arrive before the saved files open. Retention releases permissions on an IO thread. */
 internal class PickedDocuments(private val context: Context, private val scope: CoroutineScope) {
-    private class Pick(val period: SchoolDataPeriod, val selection: ScopedMaterialSelection, val restored: Boolean = false) {
+    private class Pick(val period: SchoolDataPeriod, val selection: ScopedMaterialSelection) {
         var submitted = false
     }
     private val pending = mutableMapOf<Source, Pick>()
@@ -80,12 +82,21 @@ internal class PickedDocuments(private val context: Context, private val scope: 
             for (source in Source.entries) {
                 val file = File(current, source.rawValue)
                 if (Files.notExists(file.toPath())) continue
-                val selection = ScopedMaterialSelection(file.readText())
-                synchronized(this) { pending.putIfAbsent(source, Pick(period, selection, restored = true)) }
+                val text = file.readText()
+                val selection = if (text.startsWith("{")) {
+                    storageJson.decodeFromString(ScopedMaterialSelection.serializer(), text)
+                } else {
+                    // Earlier versions saved just the address. Give it an identity before delivery.
+                    ScopedMaterialSelection(text, UUID.randomUUID().toString()).also { file.writeSelection(it) }
+                }
+                synchronized(this) { pending.putIfAbsent(source, Pick(period, selection)) }
             }
             loaded = true
         }
     }
+
+    private fun File.writeSelection(selection: ScopedMaterialSelection) =
+        writeAtomically(storageJson.encodeToString(ScopedMaterialSelection.serializer(), selection).encodeToByteArray())
 
     private fun save(source: Source, period: SchoolDataPeriod) {
         scope.launch(Dispatchers.IO) {
@@ -96,7 +107,7 @@ internal class PickedDocuments(private val context: Context, private val scope: 
                     if (pick == null || pick.period != period) Files.deleteIfExists(file.toPath())
                     else {
                         Files.createDirectories(directory(period).toPath())
-                        file.writeAtomically(pick.selection.url.encodeToByteArray())
+                        file.writeSelection(pick.selection)
                     }
                 }
             } catch (error: IOException) {
@@ -111,7 +122,7 @@ internal class PickedDocuments(private val context: Context, private val scope: 
         runCatching {
             context.contentResolver.takePersistableUriPermission(Uri.parse(selection.url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        pending[source] = Pick(period, selection)
+        pending[source] = Pick(period, selection.copy(requestID = UUID.randomUUID().toString()))
         save(source, period)
     }
 
@@ -126,42 +137,43 @@ internal class PickedDocuments(private val context: Context, private val scope: 
         files.provider.releaseGrants(files.reservedGrants)
     }
 
-    /** True when a permission is no longer reserved here. */
-    @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel): Boolean {
-        var finished = false
+    @Synchronized private fun finish(source: Source, pick: Pick, files: FileServices) {
+        if (pending[source] !== pick || !pick.submitted) return
+        pending.remove(source)
+        save(source, pick.period)
+        files.releaseUnusedGrants()
+    }
+
+    @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel, files: FileServices) {
         for ((source, pick) in pending.toMap()) {
+            if (pick.period != period || pick.submitted) continue
             val regular = materials.state.value
             val special = specials.state.value
-            val (ready, model) = when (source) {
-                Source.timetable, Source.changes -> regular.ready to materials
-                Source.exam, Source.examReturn -> special.ready to specials
+            val ready = when (source) {
+                Source.timetable, Source.changes -> regular.ready
+                Source.exam, Source.examReturn -> special.ready
             }
-            if (pick.period != period || !ready) continue
+            if (!ready) continue
             val grant = when (source) {
                 Source.timetable -> regular.record(MaterialKind.timetable)?.source?.grant
                 Source.changes -> regular.record(MaterialKind.changes)?.source?.grant
                 Source.exam -> special.sources[SpecialScheduleKind.exam]?.grant
                 Source.examReturn -> special.sources[SpecialScheduleKind.examReturn]?.grant
             }
+            pick.submitted = true
+            val finished = { finish(source, pick, files) }
             // The process can end between committing a selection and removing its pending copy.
-            val saved = pick.restored && grant?.references(pick.selection) == true
-            if (!saved && !pick.submitted) {
-                pick.submitted = true
-                when (source) {
-                    Source.timetable -> materials.selectFile(pick.selection, MaterialKind.timetable)
-                    Source.changes -> materials.selectFile(pick.selection, MaterialKind.changes)
-                    Source.exam -> specials.importPDF(pick.selection, SpecialScheduleKind.exam)
-                    Source.examReturn -> specials.importPDF(pick.selection, SpecialScheduleKind.examReturn)
-                }
+            if (grant?.requestID != null && grant.requestID == pick.selection.requestID && grant.references(pick.selection)) {
+                finished()
+                continue
             }
-            // A rejected selection has already ended here and may leave the model's state unchanged.
-            if (saved || model.finishedSelection(source)) {
-                pending.remove(source)
-                save(source, period)
-                finished = true
+            when (source) {
+                Source.timetable -> materials.selectFile(pick.selection, MaterialKind.timetable, finished)
+                Source.changes -> materials.selectFile(pick.selection, MaterialKind.changes, finished)
+                Source.exam -> specials.importPDF(pick.selection, SpecialScheduleKind.exam, finished)
+                Source.examReturn -> specials.importPDF(pick.selection, SpecialScheduleKind.examReturn, finished)
             }
         }
-        return finished
     }
 }
 

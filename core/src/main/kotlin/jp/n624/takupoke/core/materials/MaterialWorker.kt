@@ -86,7 +86,7 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
 
     fun selectFile(selection: ScopedMaterialSelection, kind: MaterialKind, control: AcquisitionControl) {
         val sameOriginal = kind == MaterialKind.changes && library.state.record(kind)?.source?.grant?.references(selection) == true
-        acquire(selection.url, null, kind, control, reuseUnchanged = sameOriginal)
+        acquire(selection.url, null, kind, control, reuseUnchanged = sameOriginal, requestID = selection.requestID)
     }
 
     fun refresh(kind: MaterialKind, control: AcquisitionControl) {
@@ -135,12 +135,19 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
         )
     }
 
-    private fun acquire(url: String, grant: SourceGrant?, kind: MaterialKind, control: AcquisitionControl, reuseUnchanged: Boolean) {
+    private fun acquire(
+        url: String,
+        grant: SourceGrant?,
+        kind: MaterialKind,
+        control: AcquisitionControl,
+        reuseUnchanged: Boolean,
+        requestID: String? = null,
+    ) {
         val staged = library.newStagingURL()
         try {
             val file = control.copyProviderFile(url, staged, kind.source, kind.fileExtension)
             control.pipelineTicket?.enter(FilePipeline.Stage.access)
-            val source = MaterialSource(grant ?: control.provider.grant(url, file.name))
+            val source = MaterialSource(grant ?: control.provider.grant(url, file.name).copy(requestID = requestID))
             control.pipelineTicket?.enter(FilePipeline.Stage.validating)
             control.check()
             val changed = library.state.record(kind)?.digest != file.digest

@@ -62,6 +62,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /** Selecting, checking and removing files, from the provider to the saved state. All documents are invented. */
@@ -267,7 +269,12 @@ class SelectedFilesTest {
     }
 
     @Test
-    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() {
+    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() = checkExamUpgrade(interrupt = false)
+
+    @Test
+    fun reopeningDuringACancelledExamUpgradeKeepsTheReservation() = checkExamUpgrade(interrupt = true)
+
+    private fun checkExamUpgrade(interrupt: Boolean) {
         val first = open()
         first.selectExam()
         val now = Instant.parse("2032-06-01T03:00:00Z")
@@ -299,8 +306,17 @@ class SelectedFilesTest {
             check(resume.await(10, TimeUnit.SECONDS))
         }
         try {
-            onMain { next.specials.loadIfNeeded() }
+            val background = if (interrupt) next.files.scope.launch { next.specials.refreshInBackground() } else null
+            if (background == null) onMain { next.specials.loadIfNeeded() }
             assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            if (background != null) {
+                onMain {
+                    background.cancelAndJoin()
+                    assertTrue(next.files.pipeline.isRecovering(Source.exam))
+                    next.specials.loadIfNeeded()
+                }
+                waitFor("the foreground load waits for the parser") { !next.specials.state.value.busy }
+            }
             state = next.specials.state.value
             onMain { countdown.update() }
             assertEquals(CountdownAvailability.loading, countdown.state.value.cards.single().availability)
@@ -308,6 +324,7 @@ class SelectedFilesTest {
         } finally {
             resume.countDown()
         }
+        waitFor("the local exam upgrade resumes") { next.specials.state.value.ready }
         next.settle()
         state = next.specials.state.value
         onMain { countdown.update() }
@@ -379,6 +396,30 @@ class SelectedFilesTest {
         val records = open().specials.state.value.records
         assertEquals(old.record, records[SpecialScheduleKind.exam])
         assertEquals(SpecialScheduleAnalysis.parserVersion, records[SpecialScheduleKind.examReturn]?.analysis?.version)
+    }
+
+    @Test
+    fun aDamagedReselectionWithTheSameDigestKeepsTheAcceptedExamCopy() {
+        val first = open()
+        first.selectExam()
+        analyzer.failure = PDFParseError(PDFParseError.Code.unreadable)
+        first.selectExam()
+        analyzer.failure = null
+        val old = saveOldSpecial()
+        val source = assertNotNull(old.source)
+        val record = assertNotNull(old.record)
+        assertEquals(record.digest, source.digest)
+        assertFalse(record.storedName == source.storedName)
+        first.specials.state.value.urls.getValue(SpecialScheduleKind.exam).writeBytes(pdf("B"))
+        provider.documents.clear()
+
+        val state = open().specials.state.value
+        val upgraded = state.records.getValue(SpecialScheduleKind.exam)
+        assertEquals(SpecialScheduleAnalysis.parserVersion, upgraded.analysis.version)
+        assertEquals(record.storedName, upgraded.storedName)
+        assertEquals(source, state.sources[SpecialScheduleKind.exam])
+        assertEquals(PDFParseError.Code.unreadable, source.failure?.code)
+        assertEquals(2, provider.reads.get())
     }
 
     @Test
@@ -603,13 +644,54 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun aNewerPickReplacesAQueuedRetryWithoutChangingWorkbookIdentity() {
+        val models = open()
+        val url = "content://example/changes"
+        val kind = MaterialKind.changes
+        val model = models.materials
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        val finished = ConcurrentLinkedQueue<String>()
+        fun pick(id: String) = model.selectFile(ScopedMaterialSelection(url, id), kind) { finished.add(id) }
+        onMain { pick("original") }
+        models.settle()
+        val original = assertNotNull(model.state.value.record(kind))
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.refresh(kind) }
+            waitFor("the original is being read") { provider.reads.get() == 2 }
+            onMain {
+                pick("superseded")
+                pick("latest")
+            }
+            assertEquals(listOf("original", "superseded"), finished.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("the latest pick finishes") { "latest" in finished }
+        models.settle()
+        assertEquals(listOf("original", "superseded", "latest"), finished.toList())
+        assertEquals(3, provider.reads.get())
+        val saved = assertNotNull(open().materials.state.value.record(kind))
+        assertEquals("latest", saved.source.grant?.requestID)
+        assertEquals(original.selectionIdentity, saved.selectionIdentity)
+    }
+
+    @Test
     fun temporaryProviderFailureIsRetriedTwice() {
         val models = open()
         onMain { models.specials.setFileMonitoring(true) }
         provider.failures[EXAM] = MaterialError(MaterialError.Code.providerReadFailed)
-        models.selectExam()
-        waitFor("result of the retries") { models.specials.state.value.failed }
+        val finished = ConcurrentLinkedQueue<Int>()
+        onMain {
+            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam) { finished.add(provider.reads.get()) }
+        }
+        waitFor("result of the retries") {
+            val state = models.specials.state.value
+            state.failed && SpecialScheduleKind.exam in state.acquisitionAttempts
+        }
         assertEquals(3, provider.reads.get())
+        assertEquals(listOf(3), finished.toList())
         val state = models.specials.state.value
         assertNull(state.sources[SpecialScheduleKind.exam])
         assertTrue(state.acquisitionAttempts.getValue(SpecialScheduleKind.exam).failedToAcquire)
@@ -659,8 +741,9 @@ class SelectedFilesTest {
         onMain {
             models.files.reservedGrants = { setOf(changes, legacy) }
             provider.permissions.addAll(models.files.reservedGrants())
-            models.files.reservedGrants = { setOf(legacy) }
-            models.materials.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes)
+            models.materials.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) {
+                models.files.reservedGrants = { setOf(legacy) }
+            }
         }
         assertTrue(models.materials.state.value.failed)
         assertNull(models.materials.state.value.record(MaterialKind.changes))
