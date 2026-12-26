@@ -284,6 +284,10 @@ class SelectedFilesTest {
     fun retryAfterRetentionWaitsForTheOldExamParser() = checkExamUpgrade(Interruption.Retention)
 
     @Test
+    fun theReturnTimetableOpensWhileTheExamUpgradeKeepsItsReservation() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true)
+
+    @Test
     fun cancellingAnExamUpgradeKeepsTheReservationUntilRetry() = checkExamUpgrade(Interruption.User)
 
     @Test
@@ -291,9 +295,10 @@ class SelectedFilesTest {
 
     private enum class Interruption { Background, Retention, User, Deferred }
 
-    private fun checkExamUpgrade(interrupt: Interruption? = null) {
+    private fun checkExamUpgrade(interrupt: Interruption? = null, withReturn: Boolean = false) {
         val first = open()
         first.selectExam()
+        if (withReturn) first.selectExam(kind = SpecialScheduleKind.examReturn)
         val now = Instant.parse("2032-06-01T03:00:00Z")
         val record = first.specials.state.value.records.getValue(SpecialScheduleKind.exam).copy(acquiredAt = now)
         saveOldSpecial(at = now)
@@ -340,7 +345,12 @@ class SelectedFilesTest {
                     if (interrupt == Interruption.User || interrupt == Interruption.Deferred) next.specials.cancelCurrentOperation()
                 }
                 waitFor("the interrupted operation ends") { !next.specials.state.value.busy }
-                assertFalse(next.specials.state.value.ready)
+                if (withReturn) {
+                    val opened = next.specials.state.value
+                    assertTrue(opened.ready && !opened.failed)
+                    val kind = SpecialScheduleKind.examReturn
+                    assertEquals(first.specials.state.value.records.getValue(kind), opened.records[kind])
+                } else assertFalse(next.specials.state.value.ready)
             }
             state = next.specials.state.value
             onMain { countdown.update() }
@@ -353,14 +363,15 @@ class SelectedFilesTest {
         } finally {
             resume.countDown()
         }
-        waitFor("the local exam upgrade resumes") { next.specials.state.value.ready }
+        waitFor("the local exam upgrade resumes") { next.specials.state.value.countdownAvailability.ready }
         next.settle()
         state = next.specials.state.value
         onMain { countdown.update() }
         assertEquals(expected, alarm)
         assertEquals(LocalDate.of(2032, 6, 7), countdown.state.value.automaticCandidates.single().dates?.start)
-        assertEquals(SpecialScheduleAnalysis.parserVersion, state.scheduleAnalyses.single().version)
-        assertEquals(1, provider.reads.get())
+        assertEquals(if (withReturn) 2 else 1, state.scheduleAnalyses.size)
+        assertEquals(SpecialScheduleAnalysis.parserVersion, state.scheduleAnalyses.single { it.kind == SpecialScheduleKind.exam }.version)
+        assertEquals(if (withReturn) 2 else 1, provider.reads.get())
         assertFalse(onMain { next.specials.refreshInBackground() })
         state = next.specials.state.value
         onMain { countdown.update() }
@@ -743,6 +754,30 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun cancellingAgainWaitsForTheFailedRemovalEvenWhenIdle() {
+        val models = open()
+        val model = models.materials
+        val retry = CompletableDeferred<Boolean>()
+        var attempts = 0
+        onMain {
+            model.selectFile(ScopedMaterialSelection(TIMETABLE, "pending"), MaterialKind.timetable) {
+                if (++attempts == 1) CompletableDeferred(false) else retry
+            }
+            model.cancelCurrentOperation()
+        }
+        models.settle()
+        assertTrue(model.state.value.failed && !model.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            model.cancelCurrentOperation()
+            assertEquals(2, attempts)
+            assertTrue(model.state.value.busy && !model.state.value.operation.lastOperationWasCancelled)
+        }
+        retry.complete(true)
+        models.settle()
+        assertTrue(model.state.value.operation.lastOperationWasCancelled && !model.state.value.failed)
+    }
+
+    @Test
     fun temporaryProviderFailureIsRetriedTwice() {
         val models = open()
         onMain { models.specials.setFileMonitoring(true) }
@@ -953,6 +988,66 @@ class SelectedFilesTest {
         val loaded = models.materials.state.value
         assertTrue(loaded.ready && !loaded.failed)
         assertEquals(PDFAnalysis.parserVersion, loaded.library.pdfAnalyses.values.single().version)
+    }
+
+    @Test
+    fun aBlockedWorkbookProviderDoesNotDelayReopeningCurrentFiles() = reopenWithBlockedWorkbook(upgrade = false)
+
+    @Test
+    fun aBlockedWorkbookUpgradeKeepsCountdownsLoadingWhileTheTimetableOpens() = reopenWithBlockedWorkbook(upgrade = true)
+
+    private fun reopenWithBlockedWorkbook(upgrade: Boolean) {
+        val models = open()
+        models.selectTimetable()
+        val model = models.materials
+        val url = "content://example/changes"
+        provider.documents[url] = workbook(exampleRows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(url), MaterialKind.changes) }
+        models.settle()
+        val before = model.state.value.library
+        val resume = CountDownLatch(1)
+        val timetable = CountDownLatch(1)
+        val unused = "content://example/unused"
+        provider.beforeRead = { (if (it == url) resume else timetable).await(10, TimeUnit.SECONDS) }
+        try {
+            onMain { model.refresh(MaterialKind.changes) }
+            waitFor("the workbook refresh starts") { provider.reads.get() == 3 }
+            if (upgrade) {
+                onMain { model.cancelCurrentOperation() }
+                waitFor("the owner stops waiting") { !model.state.value.busy }
+                onMain { model.refresh(MaterialKind.timetable) }
+                waitFor("the timetable refresh starts") { provider.reads.get() == 4 }
+            }
+            onMain { model.closeForRetention() }
+            if (upgrade) {
+                val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+                library.persist(before.copy(
+                    changeAnalysis = assertNotNull(before.changeAnalysis).copy(version = 17),
+                    changeParseAttempt = before.changeParseAttempt?.copy(parserVersion = 17),
+                ))
+            }
+            onMain {
+                model.resumeAfterRetention()
+                model.loadIfNeeded()
+            }
+            waitFor("the local files open") { !model.state.value.busy }
+            val opened = model.state.value
+            assertTrue(models.files.pipeline.isRecovering(Source.changes))
+            assertTrue(opened.ready && !opened.failed)
+            assertEquals(before.pdfAnalyses.getValue("timetable"), opened.library.pdfAnalyses["timetable"])
+            assertEquals(!upgrade, opened.operation.countdownReady)
+            provider.permissions.add(unused)
+            resume.countDown()
+            waitFor("the workbook is current") { model.state.value.library.changeAnalysis?.version == ChangeAnalysis.parserVersion }
+            if (upgrade) assertTrue(models.files.pipeline.isRecovering(Source.timetable))
+        } finally {
+            resume.countDown()
+            timetable.countDown()
+        }
+        models.settle()
+        waitFor("the last provider exits and releases unused permissions") { unused in provider.released }
+        assertTrue(model.state.value.operation.countdownReady)
+        assertEquals(if (upgrade) 4 else 3, provider.reads.get())
     }
 
     @Test

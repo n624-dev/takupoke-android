@@ -199,8 +199,10 @@ class ApplicationData(
             preferences.timetableIncludesChanges.flow,
         )
         val documents = merge(
-            materials.state.map { listOf(it.library, it.ready, it.operation.documentFailed) }.distinctUntilChanged(),
-            specialSchedules.state.map { listOf(it.records, it.sources, it.ready, it.operation.documentFailed) }.distinctUntilChanged(),
+            materials.state.map { listOf(it.library, it.ready, it.operation.countdownReady, it.operation.documentFailed) }.distinctUntilChanged(),
+            specialSchedules.state.map {
+                listOf(it.records, it.sources, it.ready, it.operation.countdownReady, it.operation.documentFailed)
+            }.distinctUntilChanged(),
         )
         val names = mappings.state.map { it.current }.distinctUntilChanged()
         val events = schoolEvents.state.map { listOf(it.saved, it.sourcePresentationRevision, it.ready, it.failed) }.distinctUntilChanged()

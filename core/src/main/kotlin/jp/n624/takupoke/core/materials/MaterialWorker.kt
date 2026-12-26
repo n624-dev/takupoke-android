@@ -188,15 +188,15 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
             saved.recovery == null && saved.version < PDFAnalysis.parserVersion &&
                 (saved.sourceDigest != record.digest || needsAnalysis(record, defaultYear))
         }.associateBy { it.source }
-        SelectedFileRefresher.refresh(outdated.keys.toList(), files.diagnostics, control::check) { source ->
+        control.upgradeStored(outdated.keys, files.diagnostics) { source ->
             val kind = outdated.getValue(source)
             val record = checkNotNull(state.record(kind))
             val previous = state.pdfAnalyses[kind.rawValue]?.takeIf { it.sourceDigest != record.digest }
             val file = if (previous != null) library.analysisPDFURL(kind) else library.localURL(kind)
-            if (file == null) return@refresh
+            if (file == null) return@upgradeStored
             val count = if (previous != null) file.length().toInt() else record.byteCount
             if (!MaterialFileReader.matchesStoredCopy(file, count, previous?.sourceDigest ?: record.digest, kind == MaterialKind.changes)) {
-                return@refresh
+                return@upgradeStored
             }
             pipeline(kind, FilePipeline.Reason.automatic, control) { worker, inner ->
                 if (previous == null) worker.analyze(kind, defaultYear, inner)

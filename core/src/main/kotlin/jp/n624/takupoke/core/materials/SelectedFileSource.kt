@@ -99,7 +99,7 @@ class FileContentChangeGate {
     }
 }
 
-/** For a persisted pick, returns whether its removal was saved. */
+/** For a persisted pick, returns whether its removal was saved. May be called again after a failed removal. */
 typealias SelectionCompletion = () -> Deferred<Boolean>?
 
 /** Files the user picked while another operation runs. They come before any automatic check. */
@@ -128,10 +128,10 @@ class PendingFileSelections<Kind, Selection> {
         for (kind in items.filter { (kind, pick) -> pick.started && !active(kind) }.keys) clear(kind)
     }
 
-    fun clearAll(notify: Boolean = true): List<Deferred<Boolean>> {
-        val picks = items.values.toList()
+    fun clearAll(): List<SelectionCompletion> {
+        val completions = items.values.map { it.finished }
         items.clear()
-        return if (notify) picks.mapNotNull { it.finished() } else emptyList()
+        return completions
     }
 
     fun clear(kind: Kind) {

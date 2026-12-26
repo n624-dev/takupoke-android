@@ -145,9 +145,12 @@ internal class PickedDocuments(private val context: Context, private val scope: 
     }
 
     @Synchronized private fun finish(source: Source, pick: Pick, files: FileServices): Deferred<Boolean>? {
-        if (pending[source] !== pick || !pick.submitted) return null
-        pending.remove(source)
-        files.releaseUnusedGrants()
+        if (!pick.submitted) return null
+        if (pending[source] === pick) {
+            pending.remove(source)
+            files.releaseUnusedGrants()
+        }
+        // On retry the pick is already out of memory. Save the latest pick, if any, under the same disk lock.
         return save(source, pick.period)
     }
 

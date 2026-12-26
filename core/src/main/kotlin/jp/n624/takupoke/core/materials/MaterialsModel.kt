@@ -135,7 +135,9 @@ class MaterialsModel(
 
     override fun load() {
         val year = automaticChangeSchoolYear
-        performChange(success = null) { worker, control -> worker.recoverStoredAnalyses(year, control) }
+        performChange(success = null, preserveChangePreview = operation.ready) { worker, control ->
+            worker.recoverStoredAnalyses(year, control)
+        }
     }
 
     // Selecting and checking

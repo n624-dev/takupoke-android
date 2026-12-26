@@ -132,7 +132,7 @@ class SpecialSchedulesModel(
             record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
                 (record.digest != store.sources[kind]?.digest || needsAnalysis(store, kind))
         }.keys.associateBy { it.source }
-        SelectedFileRefresher.refresh(outdated.keys.toList(), files.diagnostics, control::check) { source ->
+        control.upgradeStored(outdated.keys, files.diagnostics) { source ->
             val kind = outdated.getValue(source)
             val record = store.records.getValue(kind)
             fun matches(file: File?) = file != null &&
@@ -141,7 +141,7 @@ class SpecialSchedulesModel(
             val previous = !matches(selected)
             if (previous) {
                 val saved = store.savedURL(kind)
-                if (saved == selected || !matches(saved)) return@refresh
+                if (saved == selected || !matches(saved)) return@upgradeStored
             }
             pipeline(store, kind, FilePipeline.Reason.automatic, control, previous) { isolated, inner ->
                 analyze(isolated, kind, inner, previous)

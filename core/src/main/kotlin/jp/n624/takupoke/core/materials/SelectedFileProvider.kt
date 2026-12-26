@@ -29,6 +29,25 @@ class AcquisitionControl(
     val pipelineSources: Set<Source> get() = lock.withLock { cancellationTargets.map { it.source }.toSet() }
     val acquiredProviderSources: Set<Source> get() = lock.withLock { acquiredProviders.toSet() }
 
+    /** Set by the opening operation on the owner queue, read when it finishes. */
+    internal var deferredUpgrades: Set<Source>? = null
+        private set
+
+    internal fun upgradeStored(
+        outdated: Set<Source>, diagnostics: FileRefreshDiagnostics, upgrade: (Source) -> Unit,
+    ) {
+        val waiting = mutableSetOf<Source>()
+        deferredUpgrades = waiting
+        SelectedFileRefresher.refresh(outdated.toList(), diagnostics, ::check) { source ->
+            try {
+                upgrade(source)
+            } catch (error: FilePipeline.Failure) {
+                if (error !== FilePipeline.Failure.recovering) throw error
+                waiting += source
+            }
+        }
+    }
+
     fun registerCancellationTarget(target: FilePipeline.Ticket) {
         val stop = lock.withLock {
             cancellationTargets += target

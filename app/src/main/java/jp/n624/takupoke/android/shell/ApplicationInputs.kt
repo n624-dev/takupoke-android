@@ -40,7 +40,7 @@ private fun ApplicationData.examSources(): CountdownExamSources {
     val regular = materials.state.value
     val special = specialSchedules.state.value
     return CountdownExamSources(
-        materials = regular.library, materialsReady = regular.ready, materialsFailed = regular.operation.documentFailed,
+        materials = regular.library, materialsReady = regular.operation.countdownReady, materialsFailed = regular.operation.documentFailed,
         changeSchoolYear = materials.automaticChangeSchoolYear,
         specials = special.countdownAvailability, specialAnalyses = special.scheduleAnalyses,
         rejectedExamRecovery = SpecialScheduleKind.exam in special.rejectedRecoveryKinds,

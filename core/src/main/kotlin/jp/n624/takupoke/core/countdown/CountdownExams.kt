@@ -45,7 +45,7 @@ data class CountdownExamSources(
 )
 
 val SpecialSchedulesModelState.countdownAvailability: SpecialScheduleAvailability
-    get() = availability.copy(failed = operation.documentFailed)
+    get() = availability.copy(ready = operation.countdownReady, failed = operation.documentFailed)
 
 fun CountdownAvailability.Companion.classExamInputIssue(
     state: MaterialLibraryState,

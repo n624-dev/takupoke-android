@@ -143,7 +143,11 @@ class MaterialDocumentPickerTest {
         }
     }
 
-    @Test fun cancellingAWorkbookReplacementWaitsForRemovalBeforeAcknowledgingIt() {
+    @Test fun cancellingAWorkbookReplacementWaitsForRemovalBeforeAcknowledgingIt() = cancelWorkbookReplacement()
+
+    @Test fun cancellingAgainRetriesAFailedWorkbookRemovalBeforeAcknowledgingIt() = cancelWorkbookReplacement(retry = true)
+
+    private fun cancelWorkbookReplacement(retry: Boolean = false) {
         val first = TestData()
         val data = first.data
         val model = data.materials
@@ -172,6 +176,16 @@ class MaterialDocumentPickerTest {
                 pending.isFile && data.files.diagnostics.snapshot.entries.any {
                     it.source == Source.changes && it.step == Step.pipelineStage && it.stage == FilePipeline.Stage.access
                 }
+            }
+            if (retry) {
+                val saved = File(pending.parentFile, "saved")
+                check(pending.renameTo(saved) && pending.mkdir())
+                val obstacle = File(pending, "obstacle").apply { writeText("blocked") }
+                onMain { model.cancelCurrentOperation() }
+                waitUntil("the failed removal ends") { !model.state.value.busy }
+                val failed = model.state.value.operation
+                assertTrue(failed.failed && !failed.lastOperationWasCancelled)
+                check(obstacle.delete() && pending.delete() && saved.renameTo(pending))
             }
             synchronized(data.picked.disk) {
                 onMain { model.cancelCurrentOperation() }
