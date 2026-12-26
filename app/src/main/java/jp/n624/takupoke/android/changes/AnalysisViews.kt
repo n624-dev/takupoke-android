@@ -16,6 +16,7 @@ import jp.n624.takupoke.android.materials.fileStatus
 import jp.n624.takupoke.android.materials.rememberFailedFileMonitors
 import jp.n624.takupoke.android.materials.rememberMaterialDocumentPicker
 import jp.n624.takupoke.android.pdf.PDFLessonDetail
+import jp.n624.takupoke.android.pdf.SavedPDFView
 import jp.n624.takupoke.android.recovery.PDFRecoveryView
 import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.LocalApplicationData
@@ -30,11 +31,18 @@ import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.MaterialError
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialsModel
+import jp.n624.takupoke.core.materials.SavedPDFLease
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.materials.source
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
+import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private val SpecialScheduleKind.recoveryKind
     get() = if (this == SpecialScheduleKind.exam) RecoveryDocumentKind.exam else RecoveryDocumentKind.`return`
@@ -121,7 +129,7 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
     val selectedClass by preferences.pdfAnalysisSelectedClass.flow.collectAsState()
     val selectedWeekday by preferences.pdfAnalysisSelectedWeekday.flow.collectAsState()
     val choose = rememberMaterialDocumentPicker { _, selection -> model.selectFile(selection, kind) }
-    val showPDF = rememberPDFOpener(kind.title) { model.state.collectAsState().value.ready }
+    val showPDF = rememberPDFOpener(kind.title, application.scope, model.state.map { it.ready })
     PDFAnalysisContent(
         PDFAnalysisState(
             library = state.library,
@@ -144,8 +152,9 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
             selectClass = { preferences.pdfAnalysisSelectedClass.value = it },
             selectWeekday = { preferences.pdfAnalysisSelectedWeekday.value = it },
             recover = {
-                navigator.push("pdf-recovery") {
-                    PDFRecoveryView(RecoveryDocumentKind.timetable, application.recovery, preferences.usePDFRecovery, model.state)
+                val session = RecoverySession(RecoveryDocumentKind.timetable)
+                navigator.push("pdf-recovery", { application.recovery.cancel(session) }) {
+                    PDFRecoveryView(session, application.recovery, preferences.usePDFRecovery)
                 }
             },
         ),
@@ -162,7 +171,9 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
     val choose = rememberMaterialDocumentPicker { _, selection -> model.importPDF(selection, kind) }
-    val showPDF = rememberPDFOpener(kind.title) { model.state.collectAsState().value.ready }
+    val showPDF = rememberPDFOpener(
+        kind.title, application.scope, model.state.map { it.ready && (kind in it.sources || kind in it.records) },
+    )
     val source = state.sources[kind]
     val record = state.records[kind]
     val attempt = state.acquisitionAttempts[kind]
@@ -200,8 +211,9 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
                 }
             },
             recover = {
-                navigator.push("pdf-recovery") {
-                    PDFRecoveryView(kind.recoveryKind, application.recovery, preferences.usePDFRecovery, model.state)
+                val session = RecoverySession(kind.recoveryKind)
+                navigator.push("pdf-recovery", { application.recovery.cancel(session) }) {
+                    PDFRecoveryView(session, application.recovery, preferences.usePDFRecovery)
                 }
             },
         ),
@@ -210,20 +222,29 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     )
 }
 
-/** Opens a saved original, or explains that it cannot be opened. The viewer closes when the library is reloaded. */
+/** The entry keeps the original through replacement. Removal must also reach a viewer on a hidden tab. */
 @Composable
-private fun rememberPDFOpener(title: String, ready: @Composable () -> Boolean): (File?) -> Unit {
+internal fun rememberPDFOpener(title: String, scope: CoroutineScope, available: Flow<Boolean>): (File?) -> Unit {
     val navigator = LocalNavigator.current
     var failed by remember { mutableStateOf(false) }
     if (failed) PDFOpenFailure { failed = false }
     return { file ->
-        if (file == null || !canOpenPDF(file)) {
+        val lease = file?.let(SavedPDFLease::open)
+        if (lease == null) {
             failed = true
         } else {
-            navigator.push("saved-pdf") {
-                val available = ready()
-                LaunchedEffect(available) { if (!available) navigator.pop() }
-                LeasedPDFView(file, title, navigator::pop)
+            var removed by mutableStateOf(false)
+            val watch = scope.launch {
+                available.first { !it }
+                removed = true
+                lease.close()
+            }
+            navigator.push("saved-pdf", onRemove = {
+                watch.cancel()
+                lease.close()
+            }) {
+                if (removed) LaunchedEffect(Unit) { navigator.pop() }
+                else SavedPDFView(lease.url, title, navigator::pop)
             }
         }
     }

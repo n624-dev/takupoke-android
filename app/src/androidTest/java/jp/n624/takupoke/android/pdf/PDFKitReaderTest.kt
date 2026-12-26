@@ -6,6 +6,7 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.pdf.PDFRule
 import jp.n624.takupoke.core.pdf.text
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,14 +19,17 @@ class PDFKitReaderTest {
     private val grid = "10 10 180 80 re S\n"
     private val letters = "BT /F1 10 Tf 20 50 Td (AB) Tj ET\n"
 
-    private fun <T> withPDF(content: String, page: String = "", unicode: Boolean = true, action: (File) -> T): T {
+    private fun <T> withPDF(
+        content: String, page: String = "", unicode: Boolean = true, widths: String = "0 65535 500", action: (File) -> T,
+    ): T {
         val cmap = "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <41> <43> <0041> endbfrange"
         fun stream(value: String) = "<< /Length ${value.length} >>\nstream\n$value\nendstream"
         val objects = listOf(
             "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [8 0 R 9 0 R] /D << /OFF [9 0 R] >> >> >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] $page /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " +
-                "/ExtGState << /G0 << /ca 0 >> >> /Properties << /Shown 8 0 R /Hidden 9 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] $page /Contents 4 0 R /Resources << /Font << /F1 5 0 R " +
+                "/F2 10 0 R /F3 10 0 R /F4 10 0 R >> /ExtGState << /G0 << /ca 0 >> /G1 << /LW 4 >> >> " +
+                "/Properties << /Shown 8 0 R /Hidden 9 0 R >> >> >>",
             stream(content),
             "<< /Type /Font /Subtype /TrueType /BaseFont /Fictional /FirstChar 65 /LastChar 67 /Widths [500 600 700] " +
                 "/Encoding /WinAnsiEncoding /FontDescriptor 6 0 R ${if (unicode) "/ToUnicode 7 0 R" else ""} >>",
@@ -34,6 +38,9 @@ class PDFKitReaderTest {
             stream(cmap),
             "<< /Type /OCG /Name (Shown) >>",
             "<< /Type /OCG /Name (Hidden) >>",
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 11 0 R " +
+                "/DescendantFonts [<< /Subtype /CIDFontType2 /FontDescriptor 6 0 R /DW 700 /W [$widths] >>] >>",
+            stream("1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0041> <0041> endbfchar"),
         )
         val text = StringBuilder("%PDF-1.7\n")
         val offsets = objects.mapIndexed { index, value ->
@@ -104,6 +111,43 @@ class PDFKitReaderTest {
         rejects(Stage.characterMapping) { special("$grid 3 Tr $letters") }
         rejects(Stage.characterMapping) { special("$grid/G0 gs $letters") }
         rejects(Stage.vectorObjects) { special("$grid$letters/X0 Do") }
+    }
+
+    @Test
+    fun onlyVisiblePartsOfExamRulesSurviveNestedClips() {
+        val page = special(
+            "q 0 0 200 60 re W n q 2 0 0 2 10 0 cm 0 5 90 40 re W* n " +
+                "60 0 m 60 45 l S 70 0 1 45 re f 5 40 m 80 40 l S Q " +
+                "10 0 m 10 90 l S Q 20 0 m 20 90 l S $letters",
+        )
+        assertEquals(
+            listOf(
+                PDFRule(130.0, 40.0, 130.0, 90.0), PDFRule(151.0, 40.0, 151.0, 90.0),
+                PDFRule(10.0, 40.0, 10.0, 100.0), PDFRule(20.0, 10.0, 20.0, 100.0),
+            ),
+            page.lines,
+        )
+        val rotated = withPDF("q 0 0 200 60 re W n 130 0 m 130 90 l S Q $letters", "/Rotate 90") {
+            PDFKitReader.readSpecial(it) {}.single()
+        }
+        assertEquals(listOf(PDFRule(0.0, 130.0, 60.0, 130.0)), rotated.lines)
+        rejects(Stage.clippingBounds) { special("$grid q 0 0 m 200 0 l 200 100 l h W n 130 0 m 130 90 l S Q $letters") }
+        for (width in listOf("4 w", "/G1 gs")) {
+            rejects(Stage.clippingBounds) { special("$grid q 0 0 129 100 re W n $width 130 0 m 130 90 l S Q $letters") }
+        }
+    }
+
+    @Test
+    fun compositeWidthsAreLimitedAcrossSelectedFonts() {
+        val selected = "$grid BT /F2 10 Tf 20 50 Td <0041> Tj "
+        fun read(rest: String, widths: String = "0 65535 500") = withPDF("$selected$rest ET", widths = widths) {
+            PDFKitReader.read(it, MaterialKind.timetable) {}.single()
+        }
+        val error = assertThrows(PDFParseError::class.java) { read("/F3 10 Tf /F4 10 Tf") }
+        assertEquals(PDFParseError.Code.limit, error.code)
+        assertEquals(5.0, read("/F2 10 Tf /F2 10 Tf").glyphs.single().width, 0.001)
+        assertEquals(7.0, read("", "0 64 500").glyphs.single().width, 0.001)
+        rejects(Stage.characterMapping) { read("", "0 65 500 65 [600]") }
     }
 
     @Test

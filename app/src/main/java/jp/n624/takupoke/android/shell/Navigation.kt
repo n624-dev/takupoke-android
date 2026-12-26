@@ -33,7 +33,7 @@ import jp.n624.takupoke.core.l10n.tr
  * The content must not capture the activity: read `LocalContext` inside it.
  */
 class Navigator {
-    internal class Entry(val key: String, val id: String, val content: @Composable () -> Unit)
+    internal class Entry(val key: String, val id: String, val onRemove: () -> Unit, val content: @Composable () -> Unit)
 
     private val entries = mutableStateListOf<Entry>()
 
@@ -44,14 +44,19 @@ class Navigator {
     val canPop: Boolean get() = entries.isNotEmpty()
 
     /** Opens a screen. [key] names it (`countdown/edit`); pushing the key on top again (double tap) does nothing. */
-    fun push(key: String, content: @Composable () -> Unit) {
-        if (top?.key == key) return
+    fun push(key: String, content: @Composable () -> Unit) = push(key, {}, content)
+
+    /** Releases resources owned by this entry, including a duplicate that never reaches composition. */
+    internal fun push(key: String, onRemove: () -> Unit, content: @Composable () -> Unit) {
+        if (top?.key == key) return onRemove()
         // Unique across processes: restored state must never reach another screen.
-        entries += Entry(key, "$key#${UUID.randomUUID()}", content)
+        entries += Entry(key, "$key#${UUID.randomUUID()}", onRemove, content)
     }
 
     fun pop() {
-        entries.removeLastOrNull()?.let { closed += it.id }
+        val entry = entries.removeLastOrNull() ?: return
+        closed += entry.id
+        entry.onRemove()
     }
 
     internal fun popIfCurrent(id: String?, parentID: String? = null) {
@@ -61,8 +66,7 @@ class Navigator {
     }
 
     fun popToRoot() {
-        closed += entries.map { it.id }
-        entries.clear()
+        while (canPop) pop()
     }
 }
 

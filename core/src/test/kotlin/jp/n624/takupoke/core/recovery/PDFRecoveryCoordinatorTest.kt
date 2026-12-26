@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 
 class PDFRecoveryCoordinatorTest {
     private val kind = RecoveryDocumentKind.timetable
+    private val session = RecoverySession(kind)
     private val period = SchoolDataPeriod(2026, 1)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val file: File = Files.createTempFile("recovery", null).toFile().apply { writeText("架空") }
@@ -66,7 +67,7 @@ class PDFRecoveryCoordinatorTest {
 
     @Test
     fun nothingIsReadWhileTheSettingIsOff() {
-        coordinator.start(kind)
+        coordinator.start(session)
         assertEquals(0, reads)
         assertFalse(state.running)
         assertNull(state.preview)
@@ -75,19 +76,19 @@ class PDFRecoveryCoordinatorTest {
     @Test
     fun aResultIsSavedOnlyAfterTheUserAcceptsIt() {
         setting.value = true
-        coordinator.start(kind)
+        coordinator.start(session)
         assertNull(state.failure)
         val preview = assertNotNull(state.preview)
         assertEquals(false, state.comparison?.available)
         assertTrue(target.adopted.isEmpty())
 
         target.result = RecoveryAdoptionResult.retryableFailure
-        coordinator.adopt()
+        coordinator.adopt(session, preview.id)
         assertEquals(preview, state.preview)
         assertEquals(RecoveryFailure.AdoptionStorageFailure, state.failure)
 
         target.result = RecoveryAdoptionResult.saved
-        coordinator.adopt()
+        coordinator.adopt(session, preview.id)
         assertEquals(listOf(preview, preview), target.adopted)
         assertNull(state.preview)
         assertNull(state.failure)
@@ -95,11 +96,38 @@ class PDFRecoveryCoordinatorTest {
     }
 
     @Test
+    fun onlyTheOwningScreenCanShowOrAdoptTheExactPreview() {
+        setting.value = true
+        coordinator.start(session)
+        val original = state.forSession(session)
+        val preview = assertNotNull(original.preview)
+        assertTrue(coordinator.canShowOriginal(session, original))
+        for (other in listOf(RecoverySession(RecoveryDocumentKind.exam), RecoverySession(kind))) {
+            assertNull(state.forSession(other).preview)
+            assertFalse(coordinator.canShowOriginal(other, original))
+            coordinator.adopt(other, preview.id)
+            coordinator.cancel(other)
+            assertEquals(preview, state.preview)
+        }
+        coordinator.start(session)
+        val next = assertNotNull(state.preview)
+        assertFalse(coordinator.canShowOriginal(session, original))
+        coordinator.adopt(session, preview.id)
+        assertTrue(target.adopted.isEmpty())
+        assertEquals(next, state.preview)
+        coordinator.cancel(session)
+        assertNull(state.preview)
+        coordinator.adopt(session, next.id)
+        assertTrue(target.adopted.isEmpty())
+    }
+
+    @Test
     fun aChangedSelectionRemovesTheResult() {
         setting.value = true
-        coordinator.start(kind)
+        coordinator.start(session)
+        val preview = assertNotNull(state.preview)
         target.current = false
-        coordinator.adopt()
+        coordinator.adopt(session, preview.id)
         assertTrue(target.adopted.isEmpty())
         assertEquals(RecoveryFailure.AdoptionCancelled, state.failure)
         coordinator.invalidateIfSourceChanged()
@@ -110,11 +138,11 @@ class PDFRecoveryCoordinatorTest {
     @Test
     fun turningTheSettingOffRemovesTheResult() {
         setting.value = true
-        coordinator.start(kind)
-        assertNotNull(state.preview)
+        coordinator.start(session)
+        val preview = assertNotNull(state.preview)
         setting.value = false
         assertNull(state.preview)
-        coordinator.adopt()
+        coordinator.adopt(session, preview.id)
         assertTrue(target.adopted.isEmpty())
     }
 
@@ -123,13 +151,38 @@ class PDFRecoveryCoordinatorTest {
         setting.value = true
         val source = target.source
         target.source = null
-        coordinator.start(kind)
+        coordinator.start(session)
         assertEquals(RecoveryFailure.SourceNeedsAnalysis, state.failure)
         target.source = source?.copy(digest = "b".repeat(64))
-        coordinator.start(kind)
+        coordinator.start(session)
         assertEquals(RecoveryFailure.Storage, state.failure)
         assertEquals(0, reads)
         assertNull(state.preview)
+    }
+
+    @Test
+    fun aFailedOriginalIsRecheckedOnReplacementAndAtOpen() {
+        setting.value = true
+        target.source = target.source?.copy(digest = "b".repeat(64))
+        for (observed in listOf(true, false)) {
+            target.current = true
+            coordinator.start(session)
+            val failed = state
+            assertEquals(RecoveryFailure.Storage, failed.failure)
+            assertTrue(coordinator.canShowOriginal(session, failed))
+            target.current = false
+            if (observed) {
+                coordinator.invalidateIfSourceChanged()
+                assertNull(state.failedSource)
+            }
+            assertFalse(coordinator.canShowOriginal(session, failed))
+            assertNull(state.original)
+            assertEquals(RecoveryFailure.SelectionChanged, state.forSession(session).failure)
+        }
+        target.source = null
+        coordinator.start(session)
+        coordinator.invalidateIfSourceChanged()
+        assertEquals(RecoveryFailure.SourceNeedsAnalysis, state.failure)
     }
 
     @Test
@@ -137,19 +190,19 @@ class PDFRecoveryCoordinatorTest {
         setting.value = true
         val gate = CompletableDeferred<Unit>()
         target.gate = gate
-        coordinator.start(kind)
+        coordinator.start(session)
         assertTrue(state.running)
         coordinator.cancel()
         assertFalse(state.running)
         assertEquals(setOf(kind), state.endingRecovery)
-        coordinator.start(kind)
+        coordinator.start(session)
         assertFalse(state.running)
 
         gate.complete(Unit)
         assertEquals(emptySet(), state.endingRecovery)
         assertNull(state.preview)
         assertNull(state.failure)
-        coordinator.start(kind)
+        coordinator.start(session)
         assertNotNull(state.preview)
     }
 }

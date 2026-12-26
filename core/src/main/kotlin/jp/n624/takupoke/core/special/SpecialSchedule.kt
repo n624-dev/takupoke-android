@@ -234,7 +234,7 @@ data class SpecialScheduleAnalysis(
     }
 
     companion object {
-        const val parserVersion: Int = 39
+        const val parserVersion: Int = 40
 
         private val clockRangePattern = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]〜(?:[01][0-9]|2[0-3]):[0-5][0-9]")
         private val classPattern = Regex("(?:[1-5]_(?:[1-3]|[A-Z]{2})|AI_[12])")

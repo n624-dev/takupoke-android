@@ -197,6 +197,7 @@ class ApplicationData(
         }
         scope.launch {
             combine(materials.state, specialSchedules.state) { _, _ -> }.collect {
+                recovery.invalidateIfSourceChanged()
                 if (readyForCurrentPeriod) legacy.importDocuments(materials, specialSchedules, scope)
             }
         }
@@ -386,6 +387,7 @@ class ApplicationData(
     fun enterBackground() {
         foreground = false
         schoolEvents.setSourceChecksActive(false)
+        recovery.cancel()
         setFileMonitoring(false)
         scope.launch { backgroundRefresh.scheduleOnEnteringBackground() }
     }

@@ -1,4 +1,15 @@
 {
+ "拡大": "Zoom in",
+ "縮小": "Zoom out",
+ "%lld%%": "%lld%%",
+ "テキスト表示": "Show text",
+ "画像表示": "Show images",
+ "前のページ": "Previous page",
+ "次のページ": "Next page",
+ "この倍率ではページを表示できません。": "This page can’t be displayed at this zoom level.",
+ "%lldページ目は縦横比が極端なため、この倍率では表示できません。": "Page %lld is too tall or wide to display at this zoom level.",
+ "このページからテキストを読み取れませんでした。": "Couldn’t extract text from this page.",
+ "PDFから抽出したテキストです。文字の抜けや誤り、読み順の違い、画像にない文字が含まれる場合があります。": "Text extracted from the PDF may be missing, incorrect, out of order, or hidden in the image.",
  "ファイルの選択画面を開けませんでした。": "The file picker couldn’t be opened.",
  "ファイルの内容を取得できませんでした。OneDriveの通信状態を確認してください。続く場合は端末のファイルアプリで一度開いてから選び直してください。前回のファイルは保持しています。": "Unable to download the file contents. Check your OneDrive connection. If the problem continues, open the file in your file app and select it again.",
  "取得できませんでした。端末のファイルアプリで対象のファイルを開けるか確認し、必要なら選び直してください。前回のファイルは保持しています。": "Unable to download the file. Check that it opens in your file app, then select it again if needed."

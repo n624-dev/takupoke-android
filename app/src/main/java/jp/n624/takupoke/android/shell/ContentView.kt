@@ -66,8 +66,9 @@ fun ContentView(navigation: AppNavigation) {
     WatchPeriod(data)
     Surface {
         when {
-            ready && navigation.showingSetup -> SetupView(remember(data) { settingsDestinations(data) }) {
+            ready && navigation.showingSetup -> SetupView(remember(data) { settingsDestinations(data) }, navigation.setup) {
                 data.preferences.setupPresented.value = true
+                navigation.setup.popToRoot()
                 navigation.showingSetup = false
             }
             ready -> holder.SaveableStateProvider("tabs") { Tabs(navigation) }
@@ -237,7 +238,12 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
     val names by data.mappings.state.collectAsState()
     val presented by data.preferences.setupPresented.flow.collectAsState()
     val loaded = ready && materials.ready && specials.ready && links.ready && names.ready
-    LaunchedEffect(ready) { if (!ready) navigation.showingSetup = false }
+    LaunchedEffect(ready) {
+        if (!ready) {
+            navigation.setup.popToRoot()
+            navigation.showingSetup = false
+        }
+    }
     LaunchedEffect(loaded, retentionNotice, presented) {
         if (!loaded || retentionNotice || presented) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||

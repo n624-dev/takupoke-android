@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.recovery
 
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.CancellationException
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.SchoolDataPeriod
@@ -71,7 +72,11 @@ class SelectedFilesRecoveryTarget(
     override fun special(kind: SpecialScheduleKind): SpecialScheduleAnalysis? = specialSchedules.state.value.records[kind]?.analysis
 }
 
+/** A single opening of the recovery screen, retained with its navigation entry. */
+class RecoverySession(val kind: RecoveryDocumentKind)
+
 data class PDFRecoveryState(
+    val session: RecoverySession? = null,
     val running: Boolean = false,
     /** Cancelled work of these documents has not ended yet. */
     val endingRecovery: Set<RecoveryDocumentKind> = emptySet(),
@@ -82,7 +87,15 @@ data class PDFRecoveryState(
     val failure: RecoveryFailure? = null,
     /** The file that could not be recovered, while it is still selected. */
     val failedSource: RecoverySelectedSource? = null,
-)
+) {
+    val original: RecoverySelectedSource? get() = preview?.source ?: failedSource
+
+    fun forSession(request: RecoverySession): PDFRecoveryState {
+        val matches = session === request && (preview == null || preview.document.kind == request.kind) &&
+            (original == null || original?.kind == request.kind)
+        return if (matches) this else PDFRecoveryState(endingRecovery = endingRecovery)
+    }
+}
 
 /**
  * Runs one recovery at a time, only when the user starts it, and saves a result only when the user accepts it.
@@ -122,16 +135,17 @@ class PDFRecoveryCoordinator(
 
     fun continueWaiting() = waits.continueWaiting()
 
-    fun start(kind: RecoveryDocumentKind) {
+    fun start(session: RecoverySession) {
+        val kind = session.kind
         if (state.value.running || kind in workers) return
         cancel()
         if (!setting.value) return change { it.copy(status = tr("復旧はOFFです。")) }
-        change { it.copy(running = true, status = tr("保存済みのPDFを確認しています⋯")) }
+        change { it.copy(session = session, running = true, status = tr("保存済みのPDFを確認しています⋯")) }
         run(kind) { operation ->
             try {
                 val selected = target.recoverySource(kind)
                 currentCoroutineContext().ensureActive()
-                if (selected == null) throw RecoveryException(RecoveryFailure.SourceNeedsAnalysis)
+                if (selected == null || selected.kind != kind) throw RecoveryException(RecoveryFailure.SourceNeedsAnalysis)
                 source = selected
                 check(operation)
                 val found = recover(selected, operation)
@@ -145,6 +159,7 @@ class PDFRecoveryCoordinator(
             } catch (error: Exception) {
                 if (this.operation !== operation) return@run
                 val failed = source?.takeIf(target::isCurrent)
+                source = failed
                 change { it.copy(running = false, failure = RecoveryFailure.of(error), failedSource = failed) }
             }
         }
@@ -174,9 +189,9 @@ class PDFRecoveryCoordinator(
     }
 
     /** The user's explicit acceptance of the whole document that is shown. */
-    fun adopt() {
-        val preview = state.value.preview ?: return
-        val kind = preview.source.kind
+    fun adopt(session: RecoverySession, previewId: UUID) {
+        val preview = state.value.forSession(session).preview?.takeIf { it.id == previewId } ?: return
+        val kind = session.kind
         if (!setting.value || state.value.running || kind in workers) return
         change { it.copy(running = true, failure = null, status = tr("確認済みの結果を保存しています⋯")) }
         run(kind) { operation ->
@@ -188,12 +203,12 @@ class PDFRecoveryCoordinator(
                 change {
                     when (result) {
                         RecoveryAdoptionResult.saved ->
-                            PDFRecoveryState(endingRecovery = it.endingRecovery, status = tr("復旧結果を採用しました。"))
+                            PDFRecoveryState(session, endingRecovery = it.endingRecovery, status = tr("復旧結果を採用しました。"))
                         RecoveryAdoptionResult.retryableFailure -> it.copy(
                             running = false, status = tr("確認済みの復旧結果を保存できます。"), failure = RecoveryFailure.AdoptionStorageFailure,
                         )
                         RecoveryAdoptionResult.invalidated ->
-                            PDFRecoveryState(endingRecovery = it.endingRecovery, failure = RecoveryFailure.AdoptionTargetChanged)
+                            PDFRecoveryState(session, endingRecovery = it.endingRecovery, failure = RecoveryFailure.AdoptionTargetChanged)
                     }
                 }
             } catch (_: CancellationException) {
@@ -201,6 +216,10 @@ class PDFRecoveryCoordinator(
                 change { it.copy(running = false, failure = RecoveryFailure.AdoptionCancelled) }
             }
         }
+    }
+
+    fun cancel(session: RecoverySession) {
+        if (state.value.session === session) cancel()
     }
 
     /** Also called when the screen closes or the app leaves the foreground: nothing unaccepted is kept. */
@@ -216,9 +235,17 @@ class PDFRecoveryCoordinator(
     /** A result for a file that is no longer selected must not stay on the screen. */
     fun invalidateIfSourceChanged() {
         val source = source ?: return
-        if (state.value.failure != null && state.value.preview == null || target.isCurrent(source)) return
+        if (target.isCurrent(source)) return
+        val session = state.value.session
         cancel()
-        change { it.copy(failure = RecoveryFailure.SelectionChanged) }
+        change { it.copy(session = session, failure = RecoveryFailure.SelectionChanged) }
+    }
+
+    /** A replacement can arrive between displaying the action and tapping it. */
+    fun canShowOriginal(session: RecoverySession, shown: PDFRecoveryState): Boolean {
+        invalidateIfSourceChanged()
+        val current = state.value.forSession(session)
+        return current.original != null && current.original == shown.original && current.preview?.id == shown.preview?.id
     }
 
     private suspend fun check(operation: Operation) {
