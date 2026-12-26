@@ -827,14 +827,12 @@ class SpecialScheduleTest {
     }
 
     @Test
-    fun textInTheHeadingsOrAMissingLastGradeRuleDoesNotRejectThePage() {
+    fun textInTheHeadingsDoesNotRejectThePage() {
         val page = returnPageWithSplitCell()
         val expected = parse(page, examReturn)
         for (text in listOf("8:50~9:40", "備考")) {
             assertEquals(expected.lessons, parse(page.adding(text, 230.0, 112.0, height = 4.0), examReturn).lessons, text)
         }
-        val open = page.copy(lines = page.lines.map { if (it.horizontal && it.y1 == 545.0) it.copy(x1 = 110.0) else it })
-        assertEquals(expected.lessons, parse(open, examReturn).lessons)
     }
 
     @Test

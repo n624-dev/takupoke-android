@@ -70,12 +70,12 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
-    val editor = remember(model) { UUID.randomUUID() }
+    val yearEditor = remember(model) { UUID.randomUUID() }
     val input = rememberSchoolYearInput(
         preferences.changeDefaultSchoolYear,
         parse = { ChangeNormalizer.effectiveSchoolYear(it, SchoolDate.today()) },
         onYearChanged = model::dismissPreview,
-        onEditing = { model.setSchoolYearEditing(editor, it) },
+        onEditing = { model.setSchoolYearEditing(yearEditor, it) },
     )
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
