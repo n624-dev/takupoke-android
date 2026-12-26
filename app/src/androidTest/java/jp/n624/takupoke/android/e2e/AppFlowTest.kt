@@ -328,7 +328,7 @@ class AppFlowTest {
 
     private fun probe(stage: String) {
         val nodes = compose.onAllNodes(hasTestTag("change-editor-field-0"), useUnmergedTree = true).fetchSemanticsNodes()
-        android.util.Log.i("DraftProbe", "$stage: ${nodes.map { it.config.toString() }}")
+        android.util.Log.i("DraftProbe", "$stage: ${nodes.map { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { "none" }.toString() + " focused=" + it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } + " " + it.boundsInRoot }}")
     }
 
     private fun interruptedWorkbookDraft(): TestData {
@@ -357,6 +357,7 @@ class AppFlowTest {
         // The finished check can add rows above the field and push it out of the lazy list.
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
         probe("after scrolling")
+        repeat(8) { Thread.sleep(250); compose.waitForIdle(); probe("later $it") }
         compose.await(hasTestTag("change-editor-field-0") and shows("3"))
         return test
     }

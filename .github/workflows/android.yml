@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [36]
-        n: [1, 2, 3, 4]
+        n: [1, 2, 3]
     steps:
       - name: Use disposable Gradle home
         run: echo "GRADLE_USER_HOME=$RUNNER_TEMP/takupoke-gradle" >> "$GITHUB_ENV"
@@ -46,9 +46,10 @@ jobs:
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
           script: |
             bash scripts/set-test-clock.sh
+            adb logcat -G 16M
             adb logcat -c
-            ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=jp.n624.takupoke.android.e2e.AppFlowTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g || true
-            adb logcat -d -v time DraftProbe:I InputMethodManager:D ImeTracker:I TestRunner:I ActivityManager:W *:S | tail -1500
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g || true
+            adb logcat -d -v time DraftProbe:I ImeTracker:I TestRunner:I ActivityManager:W ApplicationData:V *:S | grep -vE 'at (android|java|com.android|kotlin|dalvik)' | tail -4000
             adb shell date -u +%F | grep -q 2026-10-14
       - name: Test summary
         if: always()
