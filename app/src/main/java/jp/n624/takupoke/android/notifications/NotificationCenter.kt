@@ -65,7 +65,13 @@ class NotificationCenter(context: Context) : NotificationDelivery {
         if (missing && launch != null) {
             val request = permissionRequest ?: CompletableDeferred<Boolean>().also {
                 permissionRequest = it
-                launch()
+                try {
+                    launch()
+                } catch (error: Exception) {
+                    // The next request must be able to ask again.
+                    permissionRequest = null
+                    throw error
+                }
             }
             request.await()
         }

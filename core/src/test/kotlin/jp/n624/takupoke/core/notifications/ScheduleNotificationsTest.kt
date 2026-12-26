@@ -30,6 +30,7 @@ import kotlinx.coroutines.yield
 
 private class FakeDelivery : NotificationDelivery {
     var permitted = true
+    var requestFails = false
     val blocked = mutableSetOf<NotificationCategory>()
     val failing = mutableSetOf<String>()
     val shown = mutableMapOf<String, NotificationContent>()
@@ -37,7 +38,10 @@ private class FakeDelivery : NotificationDelivery {
 
     override fun allowed() = permitted
     override fun allowed(category: NotificationCategory) = permitted && category !in blocked
-    override suspend fun requestAuthorization() = permitted
+    override suspend fun requestAuthorization(): Boolean {
+        check(!requestFails) { "no request" }
+        return permitted
+    }
     override fun shownRevisions(identifier: String) = setOfNotNull(shown[identifier]?.revision)
     override fun send(content: NotificationContent) {
         check(content.identifier !in failing) { "refused" }
@@ -223,6 +227,20 @@ class ScheduleNotificationsTest {
         model.setEnabled(changes = true, value = false)
         model.enableFromSetup()
         assertFalse(model.changesEnabled.value)
+    }
+
+    @Test fun aFailedPermissionRequestIsReportedAndCanBeRepeated() = runTest {
+        enable(changes = false, specials = false)
+        val model = model()
+        delivery.requestFails = true
+        model.setEnabled(changes = true, value = true)
+        assertFalse(model.changesEnabled.value)
+        assertFalse(model.state.value.requestingPermission)
+        assertEquals(ScheduleNotifications.PermissionProblem.Unknown, model.state.value.permissionProblem)
+        delivery.requestFails = false
+        model.setEnabled(changes = true, value = true)
+        assertTrue(model.changesEnabled.value)
+        assertNull(model.state.value.permissionProblem)
     }
 
     @Test fun removedExamStartsAsAFirstImportAgain() = runTest {

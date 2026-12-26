@@ -125,7 +125,11 @@ private fun TimetableAnalysisRows(analysis: PDFAnalysis, currentDigest: String?)
     DateRow(tr("最終解析成功"), analysis.parsedAt)
     LabeledContent(tr("件数"), tr("%lld件", analysis.lessons.size + analysis.events.size))
     val outdated = analysis.sourceDigest != currentDigest || analysis.version != PDFAnalysis.currentVersion(MaterialKind.timetable)
-    if (outdated) WarningRow(tr("前回の解析結果です。現在のファイルを解析してください。"))
+    if (analysis.version < 3) {
+        WarningRow(tr("旧版の解析結果には文字順の誤りが含まれる場合があります。保存済みPDFを再解析してください。"))
+    } else if (outdated) {
+        WarningRow(tr("前回の解析結果です。現在のファイルを解析してください。"))
+    }
 }
 
 @Composable

@@ -79,7 +79,7 @@ class LocalizedScreensTest {
                     }
                 }
                 val size = window.value
-                if (size == null) content() else DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size)) {
+                if (size == null) content() else ScreenSize(size) {
                     content()
                 }
             }
