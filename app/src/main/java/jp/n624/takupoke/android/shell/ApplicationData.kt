@@ -444,8 +444,8 @@ class ApplicationData(
         mutableState.update { it.copy(foregroundPeriodVerified = true) }
         resumeAccountData()
         // These read on their own queues, alongside the saved names and times.
-        materials.loadIfNeeded()
-        specialSchedules.loadIfNeeded()
+        materials.loadAutomatically()
+        specialSchedules.loadAutomatically()
         if (!mappings.state.value.ready || !schoolEvents.ready || !times.state.value.ready || !syllabus.state.value.ready) {
             // Keep the loading row until the timetable can use the saved names and times.
             if (opening) mutableState.update { it.copy(ready = false) }

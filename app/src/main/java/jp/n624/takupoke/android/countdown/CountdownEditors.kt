@@ -57,6 +57,7 @@ import jp.n624.takupoke.core.countdown.CountdownRange
 import jp.n624.takupoke.core.countdown.CountdownRegistration
 import jp.n624.takupoke.core.countdown.CountdownReminder
 import jp.n624.takupoke.core.countdown.CountdownReminderDayEdits
+import jp.n624.takupoke.core.events.selectedEventsYear
 import jp.n624.takupoke.core.l10n.tr
 import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
@@ -94,7 +95,7 @@ internal fun CountdownEventPicker(replacing: CountdownRegistration? = null) {
                     yearText,
                     { text ->
                         yearText = text
-                        if (text.length == 4) text.toIntOrNull()?.takeIf { it in 1900..9998 }?.let { year = it }
+                        selectedEventsYear(text, year)?.let { year = it }
                     },
                     Modifier.fillMaxWidth(), label = { Text(tr("別の学校年度を入力")) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

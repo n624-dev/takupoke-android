@@ -99,4 +99,18 @@ class MappingModelTest {
         model.resumeAfterRetention()
         assertTrue(model.loaded().state.value.ready)
     }
+
+    @Test fun invalidReplacementsKeepTheInstalledRulesAndBytes() = runTest {
+        val model = model().loaded()
+        model.download("synthetic-token", fictionalRevision, network)
+        val saved = assertNotNull(model.current)
+        val bytes = assertNotNull(documents.read("mapping/saved"))
+        for (invalid in listOf(mappingPackage(corruptDigest = true), mappingPackage(extraEntry = true))) {
+            body = invalid
+            assertFails { model.download("synthetic-token", fictionalRevision, network) }
+            assertEquals(saved, model.current)
+            assertContentEquals(bytes, documents.read("mapping/saved"))
+            assertEquals(saved, model().loaded().current)
+        }
+    }
 }

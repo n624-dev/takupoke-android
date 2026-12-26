@@ -114,4 +114,62 @@ class JapaneseDateDisplayTest {
             assertEquals(english, display.duration(seconds, us))
         }
     }
+
+    @Test fun clocksAndFullWeekdaysAreIndependentOfDeviceTime() {
+        for (locale in listOf(ja, us, gb)) {
+            assertEquals("00:05", display.clock(0, 5, locale))
+            assertEquals("12:05", display.clock(12, 5, locale))
+            assertEquals("20:05", display.clock(20, 5, locale))
+        }
+        val friday = date("2032-04-02")
+        assertEquals("2032年4月2日（金）", display.fullWithWeekday(friday, ja))
+        assertEquals("Fri, Apr 2, 2032", display.fullWithWeekday(friday, us))
+    }
+
+    @Test fun parsedSchoolDatesUseTheAppRegionAcrossApril() {
+        val fallback = display.locale("fr", "US")
+        val day = date("2027-04-01")
+        assertEquals("4月1日", display.monthDay(day, fallback))
+        assertEquals("2027年4月1日", display.full(day, fallback))
+        assertEquals("木", display.weekday(day, fallback))
+        assertEquals("Apr 1", display.monthDay(day, us))
+        assertEquals("Apr 1, 2027", display.full(day, us))
+        assertEquals("Thu", display.weekday(day, us))
+        assertEquals("Thu, Apr 1", display.monthDayWithWeekday(day, us))
+        assertEquals("Thursday", display.fullWeekday(day, us))
+        assertEquals("1 Apr", display.monthDay(day, gb))
+        assertEquals("Thu 1 Apr", display.monthDayWithWeekday(day, gb).replace("Thu,", "Thu"))
+        assertEquals("2027年3月31日", display.full("2027-03-31", ja))
+        assertEquals("2027年4月1日", display.full(day.iso8601, ja))
+        assertEquals("Mar 31, 2027", display.full("2027-03-31", us))
+        assertEquals("Apr 1, 2027", display.full(day.iso8601, us))
+        val end = date("2027-04-04")
+        assertEquals(2026, end.monday.schoolYear)
+        assertEquals(2027, end.schoolYear)
+        assertEquals("3/29〜4/4", display.weekRange(end.monday, end, true, fallback))
+    }
+
+    @Test fun comingEventsIncludeTheYearOnlyWhenNeeded() {
+        val today = date("2026-12-22")
+        assertEquals("12月25日", display.nearPeriod("2026-12-25", "2026-12-25", today, ja))
+        assertEquals("12月26日〜1月4日", display.nearPeriod("2026-12-26", "2027-01-04", today, ja))
+        assertEquals("2月1日〜4日", display.nearPeriod("2027-02-01", "2027-02-04", today, ja))
+        assertEquals("Dec 26 – Jan 4", display.nearPeriod("2026-12-26", "2027-01-04", today, us))
+        assertEquals("2027年12月25日", display.nearPeriod("2027-12-25", "2027-12-25", today, ja))
+        assertEquals("12/22（火）", display.numericWithWeekday(today, ja))
+        assertEquals("Tue 12/22", display.numericWithWeekday(today, us))
+    }
+
+    @Test fun foreignZoneAtTheSchoolYearBoundaryAndJapaneseMorningAndEvening() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Pacific/Honolulu"))
+        val instant = Instant.parse("2027-03-31T15:05:00Z")
+        assertEquals("2027年4月1日 00:05", display.dateTime(instant, locale = ja))
+        assertEquals("2027年4月1日 00:05:00", display.dateTime(instant, seconds = true, locale = ja))
+        val day = date("2026-12-01")
+        val evening = requireNotNull(day.dateInJapan(21, 34)).plusSeconds(5)
+        assertEquals("2026年12月1日 21:34", display.dateTime(evening, locale = ja))
+        assertEquals("2026年12月1日 21:34:05", display.dateTime(evening, seconds = true, locale = ja))
+        assertEquals("08:50", display.time(requireNotNull(day.dateInJapan(8, 50)), locale = ja))
+        assertEquals("Dec 1, 2026 – Dec 4, 2026", display.period("2026-12-01", "2026-12-04", us))
+    }
 }

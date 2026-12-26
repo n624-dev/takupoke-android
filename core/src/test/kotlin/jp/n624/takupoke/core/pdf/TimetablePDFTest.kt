@@ -285,6 +285,23 @@ class TimetablePDFTest {
         assertEquals(blanks, assertNotNull(result.strictComparisonSnapshot()).entries.filterValues { it.isEmpty() }.keys)
     }
 
+    @Test
+    fun aCompleteClassBoundaryStopsLessonsBeforeRuledSummaries() {
+        val base = boundaryTable()
+        val slots = assertNotNull(parse(base).strictTimetableSlots)
+        for (width in listOf(160.0, 20.0)) for (continuous in listOf(true, false)) {
+            val edges = (0..(800 / width).toInt()).map { 100 + it * width }
+            val lines = base.lines.map {
+                if (continuous && it.vertical && it.x1 in edges && it.y2 == 280.0) it.copy(y2 = 320.0) else it
+            } + edges.filter { x -> !continuous || base.lines.none { it.vertical && it.x1 == x && it.y2 == 280.0 } }
+                .map { v(it, 280.0, 320.0) } + edges.zipWithNext { left, right -> horizontal(left, 320.0, right) }
+            val summary = edges.dropLast(1).flatMap { text("計6時間", it + width / 2 + 4, 300.0, 1.0) }
+            val result = parse(base.copy(lines = lines, glyphs = base.glyphs + summary))
+            assertEquals(boundaryLessons(), result.lessons)
+            assertEquals(slots, result.strictTimetableSlots)
+        }
+    }
+
     @TestFactory
     fun shiftedPeriodLinesKeepLessonsInTheirOwnClass(): List<DynamicTest> = buildList {
         for (y in listOf(160.0, 220.0)) {
@@ -407,6 +424,24 @@ class TimetablePDFTest {
             val middle = (mondayPair("2_YY", "J") + mondayPair("2_YY", "P")).sortedBy { it.period }
             assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("1_ZZ", "J") + middle)
         }
+    }
+
+    @Test
+    fun neighbouringJointLessonsInEqualPartsStayInBothClasses() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+            PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(260.0, 160.0, 1100.0, 160.0),
+            PDFRule(180.0, 180.0, 260.0, 180.0), PDFRule(180.0, 200.0, 260.0, 200.0),
+        )
+        val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("K", 224.0, 140.0)
+        val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons
+        val joint = lessons.filter { it.sourceText in listOf("J", "K") }
+            .map { Triple(it.className, it.period, it.sourceText) }.toSet()
+        val expected = listOf("1_ZZ", "2_YY").flatMap { name ->
+            listOf(5, 6, 7, 8).map { Triple(name, it, if (it < 7) "J" else "K") }
+        }.toSet()
+        assertEquals(expected, joint)
+        assertEquals(boundaryLessons().size + 8, lessons.size)
     }
 
     @Test
@@ -857,6 +892,89 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun adjoiningPeriodsShowWhichLineDividesTheClass() {
+        val upper = mondayPair("1_ZZ", "J")
+        val middle = mondayPair("2_YY", "J")
+        for (divider in listOf(144.0, 176.0)) {
+            val page = jointPage(60.0, listOf(horizontal(180.0, divider, 220.0)))
+            val glyphs = page.glyphs.map {
+                if (it.text == "J" && divider < 160) it.copy(y = 179.0) else it
+            }
+            val isolated = page.copy(glyphs = glyphs)
+            val single = if (divider < 160) middle else upper
+            assertTable(isolated, single)
+            assertTable(isolated.copy(lines = page.lines + horizontal(260.0, divider, 300.0)), single)
+            for (side in listOf(horizontal(140.0, divider, 180.0), horizontal(220.0, divider, 260.0))) {
+                assertTable(isolated.copy(lines = page.lines + side), upper + middle)
+            }
+        }
+        val step = jointPage(60.0, listOf(horizontal(140.0, 175.5, 200.0), horizontal(200.0, 176.5, 260.0)))
+        assertTable(step, upper + middle)
+    }
+
+    @Test
+    fun aDisplacedLineUnderSeparateCellsDiffersFromOneUnderAMergedLesson() {
+        val page = jointPage(32.0, emptyList())
+        val lines = page.lines - horizontal(220.0, 160.0, 1100.0) + listOf(
+            horizontal(260.0, 160.0, 1100.0), horizontal(180.0, 171.0, 260.0),
+        )
+        fun pair(name: String, subject: String) = (7..8).map {
+            PDFLesson(name, 1, it, TimetableLessonNames(subject), subject, 1)
+        }
+        val separate = page.copy(lines = lines, glyphs = page.glyphs + text("K", 224.0, 140.0))
+        assertTable(separate, mondayPair("1_ZZ", "J") + pair("1_ZZ", "K"))
+        val merged = page.copy(lines = lines - v(220.0, 100.0, 280.0))
+        assertTable(merged, listOf("1_ZZ", "2_YY").flatMap { mondayPair(it, "J") + pair(it, "J") })
+    }
+
+    @Test
+    fun unevenPeriodEndsDetermineTheShareEvenWithATrailingBlankBand() {
+        val page = boundaryTable().shiftBoundary(220.0, 12, 180.0, 220.0)
+        val glyphs = page.glyphs + text("J", 184.0, 190.0) + text("P", 184.0, 245.0)
+        for (bottom in listOf(258.0, 268.0)) for (band in listOf(false, true)) {
+            val lines = page.lines - h(280.0) + listOf(
+                horizontal(10.0, 280.0, 100.0), horizontal(100.0, 272.0, 180.0),
+                horizontal(180.0, bottom, 220.0), horizontal(220.0, 272.0, 900.0),
+            )
+            val closing = if (band) lines + horizontal(100.0, 290.0, 900.0) +
+                (0..20).map { v(100 + it * 40.0, 280.0, 290.0) } + v(160.0, 280.0, 290.0) else lines
+            val joint = if (bottom == 258.0) mondayPair("AI_3", "J") else emptyList()
+            assertTable(page.copy(lines = closing, glyphs = glyphs),
+                mondayPair("2_YY", "J") + joint + mondayPair("AI_3", "P"))
+        }
+    }
+
+    @Test
+    fun anIsolatedLastSubdivisionNeedsContinuousSidesBeyondTheLabel() {
+        val page = boundaryTable()
+        val lines = page.lines - h(280.0) + listOf(
+            horizontal(10.0, 260.0, 100.0), horizontal(100.0, 274.0, 180.0),
+            horizontal(220.0, 274.0, 900.0), horizontal(180.0, 242.0, 220.0),
+            horizontal(180.0, 262.0, 220.0), horizontal(180.0, 278.0, 220.0),
+        )
+        val glyphs = page.glyphs + text("P", 184.0, 252.0) + text("Q", 184.0, 270.0)
+        val first = mondayPair("AI_3", "P")
+        assertTable(page.copy(lines = lines, glyphs = glyphs), first + mondayPair("AI_3", "Q"))
+        val detached = lines - v(180.0, 100.0, 280.0) + v(180.0, 100.0, 262.0) + v(180.0, 262.0, 278.0)
+        assertTable(page.copy(lines = detached, glyphs = glyphs), first)
+    }
+
+    @Test
+    fun theNextTablesTopCannotCloseANoteBelowAShortPeriod() {
+        val page = boundaryTable()
+        val lines = page.lines - h(280.0) + listOf(
+            horizontal(10.0, 280.0, 100.0), horizontal(100.0, 278.0, 180.0),
+            horizontal(180.0, 275.0, 220.0), horizontal(220.0, 278.0, 900.0),
+            h(310.0), h(330.0), v(180.0, 310.0, 330.0), v(220.0, 310.0, 330.0),
+        )
+        val glyphs = page.glyphs + text("P", 184.0, 250.0) + text("Q", 184.0, 294.0)
+        val first = mondayPair("AI_3", "P")
+        assertTable(page.copy(lines = lines, glyphs = glyphs), first)
+        val connected = lines + v(180.0, 275.0, 310.0) + v(220.0, 275.0, 310.0)
+        assertTable(page.copy(lines = connected, glyphs = glyphs), first + mondayPair("AI_3", "Q"))
+    }
+
+    @Test
     fun jointMembershipFollowsTheEntireDividerUpToAnIndependentBorder() {
         val upper = mondayPair("1_ZZ", "J")
         val middle = mondayPair("2_YY", "J")
@@ -929,7 +1047,7 @@ class TimetablePDFTest {
             add(1, PDFLesson("1_ZZ", 1, 2, TimetableLessonNames("T"), "T", 1))
             add(0, PDFLesson("1_ZZ", 1, 1, TimetableLessonNames("T"), "T", 1))
         }
-        for (offset in listOf(-1.25, 1.25)) for (gap in listOf(110.0, 270.0, 420.0)) {
+        for (offset in listOf(-2.5, -1.25, 1.25, 2.5)) for (gap in listOf(110.0, 270.0, 420.0)) {
             val left = horizontal(100.0, 100.0, gap - 2)
             val right = horizontal(gap + 2, 100 + offset, 900.0)
             val variants = if (gap == 420.0) listOf(listOf(left), listOf(right), listOf(left, right)) else listOf(listOf(left, right))

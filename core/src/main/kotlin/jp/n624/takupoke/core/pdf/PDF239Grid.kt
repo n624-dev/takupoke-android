@@ -5,7 +5,7 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import kotlin.math.abs
 
-/** Table cells of a page, with the conditions of the live parser. Recovery has its own grid. */
+/** Indexed rules and glyphs for the printed table. */
 class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
     private var work = 0
 
@@ -81,6 +81,51 @@ class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
         val start = horizontal.lowerBound(top, PDFRule::y1)
         val end = horizontal.lowerBound(Math.nextUp(bottom), PDFRule::y1)
         return horizontal.subList(start, end)
+    }
+
+    internal fun hasRule(x: Double, y: Double) = rules(y, y).any {
+        inspect()
+        x in it.x1..it.x2
+    }
+
+    /** Join touching pieces of a horizontal line, stopping at a gap between cells. */
+    internal fun dividerRun(y: Double, x: Double): ClosedFloatingPointRange<Double>? {
+        val parts = rules(y, y).sortedWith { a, b ->
+            inspect()
+            a.x1.compareTo(b.x1)
+        }
+        var left = Double.POSITIVE_INFINITY
+        var right = Double.NEGATIVE_INFINITY
+        for (part in parts) {
+            inspect()
+            if (part.x1 > right + 0.8) {
+                if (x in left..right) break
+                left = part.x1
+            }
+            right = maxOf(right, part.x2)
+        }
+        return (left..right).takeIf { x in it }
+    }
+
+    /** Follow the two rules on either side of a hole through a spanning
+     * lesson's closing border and the top of the next box. */
+    internal fun brokenClosingRule(box: PDFBox, x: Double, header: List<PDFGlyph>): Double? {
+        if (box.bottom - box.top < 2) return null
+        val before = header.lastOrNull { it.cx < x }?.cx ?: box.left
+        val after = header.firstOrNull { it.cx > x }?.cx ?: box.right
+        val broken = rules(box.top + 1, box.bottom - 0.3).asSequence().map {
+            inspect()
+            it.y1
+        }.distinct().filter { y ->
+            val left = dividerRun(y, before)
+            val right = dividerRun(y, after)
+            left != null && right != null && left.start <= box.left + 0.8 && right.endInclusive >= box.right - 0.8 &&
+                left.endInclusive < x && right.start > x
+        }.take(2).toList()
+        if (broken.size != 2) return null
+        val (end, restart) = broken
+        val closed = listOf(box.left, box.right).all { border(it, restart + 0.8, box.bottom - 0.8) }
+        return end.takeIf { closed && glyphs(box.copy(top = end, bottom = restart)).isEmpty() }
     }
 
     private fun reach(x: Double, top: Double): Double {

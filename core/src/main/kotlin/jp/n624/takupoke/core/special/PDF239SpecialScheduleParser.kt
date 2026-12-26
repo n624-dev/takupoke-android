@@ -175,7 +175,7 @@ object PDF239SpecialScheduleParser {
 
     /** Zero or one lesson, for one [period] of one ruled [box]. */
     fun lessons(
-        page: PDFPageLayout,
+        grid: PDF239Grid,
         box: PDFBox,
         date: LocalDate,
         className: String,
@@ -190,7 +190,7 @@ object PDF239SpecialScheduleParser {
         val content = PDFBox(
             left = box.left, top = maxOf(box.top, contentTop ?: box.top), right = box.right, bottom = box.bottom,
         )
-        val adoptedRows = PDF239Grid(page).timetableRows(content).filter { it.text().isNotBlank() }
+        val adoptedRows = grid.timetableRows(content).filter { it.text().isNotBlank() }
         geometry?.record(box, content, adoptedRows, day = dayIndex, period = period)
         val lines = adoptedRows.map { it.text().trim() }
         if (lines.size > 8 || lines.sumOf { it.toByteArray().size } > 4096) {

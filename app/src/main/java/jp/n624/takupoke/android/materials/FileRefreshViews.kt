@@ -85,7 +85,8 @@ fun FileRefreshControls(materials: MaterialsModel, specials: SpecialSchedulesMod
             pipelineActive = observation.activeSources.isNotEmpty(),
             recovering = Source.entries.filter(data.files.pipeline::isRecovering)
                 .mapNotNull { source -> observation.statuses[source]?.let { source to it.presentation } },
-            hasSelection = regular.operation.ready && hasRegular || special.operation.ready && special.sources.isNotEmpty(),
+            hasSelection = regular.operation.savedFilesAvailable && hasRegular ||
+                special.operation.savedFilesAvailable && special.sources.isNotEmpty(),
             run = checks.selectedFiles,
         ),
         check = { center.checkSelectedFiles() },

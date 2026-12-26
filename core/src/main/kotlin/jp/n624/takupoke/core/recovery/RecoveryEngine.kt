@@ -183,8 +183,8 @@ object RecoveryRules {
                 subject = field(RecoveryRole.subject) ?: return null,
                 teacher = field(RecoveryRole.teacher) ?: return null,
                 room = field(RecoveryRole.room) ?: return null,
-                dateEvidence = cell.dayHeaderIds,
-                periodEvidence = cell.periodHeaderIds,
+                dateEvidence = cell.allDayIds,
+                periodEvidence = cell.allPeriodIds,
             )
         }
         return RecoveredCell(cell.id, RecoveryValueState.present, lessons)

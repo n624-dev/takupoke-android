@@ -30,6 +30,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithColum
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithMergedClassHeader
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithSplitCell
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithUnevenGradeBands
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -237,9 +238,7 @@ class SpecialScheduleTest {
             val withNote = missing.adding("備考", 740.0, 70.0).adding("4/6", 790.0, 70.0)
             if (expected.recovery == null) {
                 assertSameSchedule(expected, read(higherDate))
-                val dates = listOf(1, 2, 4, 5, 6).map { "2026-04-0$it" }
-                val scopes = expected.scopes!!.map { it.copy(dates = dates) }
-                assertSameSchedule(expected.copy(coveredDates = dates, scopes = scopes), read(withNote))
+                assertEquals(Branch.b400, assertFailsWith<PDFParseError> { read(withNote) }.branch)
             } else {
                 assertFailsWith<PDFParseError> { read(higherDate) }
                 // Recovery checks the printed end of the normal-time range against the latest date.
@@ -258,6 +257,110 @@ class SpecialScheduleTest {
         }
         checkPage(returnPageWithSplitCell(), 7) { parse(it, examReturn) }
         checkPage(RecoveryFixtures.pages("return-merged").single(), 5) { recover(it, examReturn) }
+    }
+
+    @Test
+    fun returnDatesFitAgainstEitherRuledEdgeButCannotStraddleIt() {
+        fun checkPage(base: PDFPageLayout, count: Int, read: (PDFPageLayout) -> SpecialScheduleAnalysis) {
+            val expected = read(base)
+            assertEquals((1..8).toSet(), expected.periodTimes.keys)
+            assertEquals(count, expected.lessons.size)
+            for (day in 0..4) {
+                val left = 140.0 + day * 320
+                val right = left + 320
+                fun moved(x: Double) = base.copy(glyphs = base.glyphs.map {
+                    if (it.y == 70.0 && it.x in left..right) it.copy(x = x + (it.x - left - 10)) else it
+                })
+                for (x in listOf(left, right - 16, right - 12)) assertSameSchedule(expected, read(moved(x)))
+                for (x in listOf(left - 4, right - 8)) assertFailsWith<PDFParseError> { read(moved(x)) }
+            }
+        }
+        checkPage(returnPageWithSplitCell(), 7) { parse(it, examReturn) }
+        checkPage(RecoveryFixtures.pages("return-merged").single(), 5) { recover(it, examReturn) }
+    }
+
+    @Test
+    fun onlyMissingDayBordersUsePeriodCentres() {
+        val base = returnPageWithSplitCell().withoutLines { it.vertical && it.x1 == 780.0 }
+        val periods = PDF239SpecialScheduleParser.periodHeader(base, "12345678", 5)
+        val expected = listOf(140.0, 460.0, 772.0, 1100.0, 1420.0, 1740.0)
+        assertEquals(expected, returnDayEdges(PDF239Grid(base), periods, 72.0))
+        val ruled = base.copy(lines = base.lines + PDFRule(784.0, 60.0, 784.0, 80.0))
+        assertEquals(expected.map { if (it == 772.0) 784.0 else it }, returnDayEdges(PDF239Grid(ruled), periods, 72.0))
+    }
+
+    @Test
+    fun everyOrdinaryDateUsesThePrintedIntervalRegardlessOfColumnOrder() {
+        val base = returnPageWithSplitCell()
+        val expected = parse(base, examReturn)
+        assertEquals(7, expected.lessons.size)
+        assertEquals((1..8).toSet(), expected.periodTimes.keys)
+        val reordered = returnPageWithSplitCell(listOf(1, 4, 5, 2, 3))
+        val input = reordered.copy(glyphs = reordered.glyphs.filterNot { it.y == 670.0 } + base.glyphs.filter { it.y == 670.0 })
+        val lessons = expected.lessons.map { if (it.date == "2026-04-02") it.copy(date = "2026-04-04") else it }
+        assertSameSchedule(expected.copy(lessons = lessons), parse(input, examReturn))
+        for (days in listOf(listOf(1, 3, 2, 5, 6), listOf(1, 2, 3, 6, 5))) {
+            assertEquals(Branch.b400, failure(returnPageWithSplitCell(days), examReturn).branch)
+        }
+    }
+
+    @Test
+    fun shuffledCellsShareOneHeightIndexPerPage() {
+        val base = returnPageWithSplitCell()
+        val drawing = SpecialDrawing(ordered = false)
+        for (row in 0 until 17) for (column in 0 until 40) {
+            for ((line, text) in listOf("科目$column", "担当$row", "教室甲").withIndex()) {
+                drawing.write(text, 145.0 + column * 40, 123.0 + row * 25 + line * 7, 3.0, 4.0)
+            }
+        }
+        val full = base.copy(
+            glyphs = base.glyphs.filterNot { it.x >= 140 && it.y in 120.0..545.0 } +
+                drawing.page(base.width, base.height).glyphs,
+            lines = base.lines.filterNot { it.horizontal && it.y1 == 332.5 }.map {
+                if (it.vertical && it.y1 == 145.0) it.copy(y1 = 110.0) else it
+            },
+        )
+        for ((page, kind, count) in listOf(Triple(full, examReturn, 680), Triple(examPage(1), exam, 15))) {
+            val expected = parse(page, kind)
+            assertEquals(count, expected.lessons.size)
+            assertEquals((1..kind.periodCount).toSet(), expected.periodTimes.keys)
+            val shuffled = page.glyphs.shuffled(Random(17))
+            val counted = object : AbstractList<PDFGlyph>() {
+                override val size = shuffled.size
+                var reads = 0
+                override fun get(index: Int): PDFGlyph {
+                    // Eight passes for page validation, headings and structure, one for the height index.
+                    check(++reads <= size * 9)
+                    return shuffled[index]
+                }
+            }
+            assertSameSchedule(expected, parse(page.copy(glyphs = counted), kind))
+        }
+        var checks = 0
+        val error = assertFailsWith<PDFParseError> {
+            SpecialScheduleParser.parse(listOf(full), examReturn, "fictional", "fictional.pdf") {
+                if (++checks == 30) throw PDFParseError(Code.cancelled)
+            }
+        }
+        assertEquals(Code.cancelled, error.code)
+    }
+
+    @Test
+    fun aFullWidthDividerCannotHideLessonsBesideAnExamDate() {
+        val base = flexibleExamPage(listOf("2-CN"), listOf(1, 2, 3))
+        val expected = parse(base)
+        assertEquals((1..6).toSet(), expected.periodTimes.keys)
+        assertEquals((1..3).map { "2026-04-0$it" to 1 }, expected.lessons.map { it.date to it.period })
+        for (row in 0..2) {
+            val top = 170.0 + row * 45
+            for (divider in listOf(top + 10, top + 35)) {
+                val y = if (divider == top + 10) top + 2 else top + 37
+                val page = base.copy(lines = base.lines + PDFRule(0.0, divider, 330.0, divider))
+                    .adding("架空追加", 292.0, y)
+                val error = failure(page)
+                assertEquals(Code.ambiguous to Stage.calendarDates, error.code to error.stage)
+            }
+        }
     }
 
     @Test
@@ -793,6 +896,35 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aBrokenHeadingSeparatorCannotMoveDownToTheNextCompleteLessonDivider() {
+        val base = RecoveryFixtures.pages("return-header-band").single()
+        val lines = base.lines.filterNot { it.horizontal && it.y1 == 140.0 } +
+            PDFRule(140.0, 140.0, 220.0, 140.0) + PDFRule(260.0, 140.0, 1740.0, 140.0) +
+            PDFRule(140.0, 151.0, 1740.0, 151.0)
+        val page = base.copy(lines = lines, glyphs = base.glyphs.map {
+            if (it.x > 140 && it.y in 143.0..155.0) it.copy(y = 152.0 + (it.y - 143.0) * 2 / 3, height = 3.0) else it
+        }).adding("架空科目F", 222.0, 141.0, height = 2.0)
+            .adding("架空教員F", 222.0, 144.0, height = 2.0)
+            .adding("架空室F", 222.0, 147.0, height = 2.0)
+        val expected = listOf(
+            "2026-04-01 1_1 3 F", "2026-04-01 1_1 5 D", "2026-04-01 1_1 6 D",
+            "2026-04-01 2_ES 1 A", "2026-04-02 1_1 5 E", "2026-04-02 1_1 6 E",
+        )
+        val acrossLabel = page.copy(lines = lines.map { if (it.horizontal && it.y1 == 151.0) it.copy(x1 = 110.0) else it })
+        for (input in listOf(page, acrossLabel)) {
+            for (result in listOf(parse(input, examReturn), recover(input, examReturn))) {
+                assertEquals(17, result.coveredClasses.size)
+                assertEquals((1..8).toSet(), result.periodTimes.keys)
+                assertEquals(expected, result.lessons.map {
+                    val code = it.lines.first().last()
+                    assertEquals(listOf("架空科目$code", "架空教員$code", "架空室$code"), it.lines)
+                    "${it.date} ${it.className} ${it.period} $code"
+                }.sorted())
+            }
+        }
+    }
+
+    @Test
     fun aSeparatorDrawnInTouchingPartsStillEndsTheHeadings() {
         val original = parse(returnPageWithMergedClassHeader(includeHeadings = false), examReturn)
         val page = returnPageWithMergedClassHeader()
@@ -911,31 +1043,31 @@ class SpecialScheduleTest {
         assertFalse(needed(analysisVersion = current, attemptVersion = null))
     }
 
-    /** Divides the class cell of 5_ES (row 13) and its first period; the label stays in the upper or the lower part. */
+    /** Stretch one row into two parts, moving only its class label when requested. */
     private fun returnPageWithDividedClassCell(
-        labelBelow: Boolean, complete: Boolean = true, row: Int = 13,
-        interruption: Double = 0.5, fullMiddle: Boolean = false,
+        labelBelow: Boolean, complete: Boolean = true, fullWidth: Boolean = false, row: Int = 13,
+        interruption: Double = 0.5,
     ): PDFPageLayout {
         val base = returnPageWithSplitCell()
         val top = 120.0 + row * 25
-        val middle = top + 25
-        val border = if (labelBelow) top else middle + 25
-        fun stretch(y: Double) = if (y >= middle) y + 25 else y
+        val divider = top + 25
+        fun stretch(y: Double) = if (y >= divider) y + 25 else y
         val moved = base.copy(
             glyphs = base.glyphs.map {
-                val belowLabel = labelBelow && it.x >= 110 && it.y == top + 12
+                val belowLabel = labelBelow && it.x in 110.0..139.0 && it.y == top + 12
                 it.copy(y = if (belowLabel) it.y + 25 else stretch(it.y))
             },
             lines = base.lines.map { it.copy(y1 = stretch(it.y1), y2 = stretch(it.y2)) }
                 .flatMap { rule ->
-                    if (!rule.horizontal || rule.y1 != border) return@flatMap listOf(rule)
+                    if (!rule.horizontal || rule.y1 != (if (labelBelow) top else top + 50)) return@flatMap listOf(rule)
+                    // The border is interrupted between the days, as in real exports.
                     listOf(rule.copy(x2 = 460 - interruption), rule.copy(x1 = if (complete) 460 + interruption else 500.0))
                 },
         )
-        val divider = PDFRule(110.0, middle, if (fullMiddle) 1740.0 else 180.0, middle)
-        return moved.copy(lines = moved.lines + divider)
+        val rule = PDFRule(110.0, divider, if (fullWidth) 1740.0 else 180.0, divider)
+        return moved.copy(lines = moved.lines + rule)
             .adding("架空上段科目", 142.0, top + 5, step = 3.0, height = 4.0)
-            .adding("架空下段科目", 142.0, middle + 5, step = 3.0, height = 4.0)
+            .adding("架空下段科目", 142.0, divider + 5, step = 3.0, height = 4.0)
     }
 
     @Test
@@ -963,18 +1095,68 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aFullWidthDividerKeepsBothLessonsInsideTheGradeCell() {
+        val original = parse(returnPageWithSplitCell(), examReturn)
+        assertEquals(7, original.lessons.size)
+        for ((row, name) in listOf(0 to "1_1", 13 to "5_ES", 16 to "AI_2")) {
+            for (below in listOf(false, true)) {
+                val page = returnPageWithDividedClassCell(below, fullWidth = true, row = row)
+                val result = parse(page, examReturn)
+                assertEquals((1..8).toSet(), result.periodTimes.keys)
+                assertEquals(original.coveredClasses, result.coveredClasses)
+                assertEquals(original.coveredDates, result.coveredDates)
+                val (added, unchanged) = result.lessons.partition {
+                    it.className == name && it.date == "2026-04-01" && it.period == 1
+                }
+                assertEquals(original.lessons, unchanged)
+                assertEquals(listOf(listOf("架空上段科目"), listOf("架空下段科目")), added.map { it.lines })
+                assertTrue(added.all { it.spanStart == 1 && it.spanEnd == 1 && it.timeRange == result.periodTimes[1] })
+
+                val broken = returnPageWithDividedClassCell(below, complete = false, fullWidth = true, row = row)
+                val error = failure(broken, examReturn)
+                assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
+            }
+        }
+    }
+
+    @Test
     fun unassignedReturnLessonsCannotDisappearFromTheMiddleOrEnd() {
         for ((row, below) in listOf(13 to false, 13 to true, 16 to false)) {
-            for (both in listOf(false, true)) {
-                val page = returnPageWithDividedClassCell(below, complete = both, row = row, interruption = 2.0, fullMiddle = both)
-                val error = failure(page, examReturn, "row=$row below=$below both=$both")
-                assertEquals(Code.ambiguous, error.code)
-                assertEquals(Stage.classLabel, error.stage)
-                assertEquals(1, error.page)
-                assertEquals(Branch.b399, error.branch)
-                assertFailsWith<PDFParseError> {
-                    RecoveryDocumentBuilder.build(listOf(page), examReturn.recoveryKind, RecoveryFixtures.digest)
-                }
+            val page = returnPageWithDividedClassCell(below, complete = false, row = row, interruption = 2.0)
+            val error = failure(page, examReturn, "row=$row below=$below")
+            assertEquals(Code.ambiguous, error.code)
+            assertEquals(Stage.classLabel, error.stage)
+            assertEquals(1, error.page)
+            assertEquals(Branch.b399, error.branch)
+            assertFailsWith<PDFParseError> {
+                RecoveryDocumentBuilder.build(listOf(page), examReturn.recoveryKind, RecoveryFixtures.digest)
+            }
+        }
+    }
+
+    @Test
+    fun textInTheHeadingsDoesNotRejectThePage() {
+        val page = returnPageWithSplitCell()
+        val expected = parse(page, examReturn)
+        for (text in listOf("8:50~9:40", "備考")) {
+            assertEquals(expected.lessons, parse(page.adding(text, 230.0, 112.0, height = 4.0), examReturn).lessons, text)
+        }
+    }
+
+    @Test
+    fun anUnnamedLessonRowWithItsOwnGradeBordersIsAmbiguous() {
+        for (row in listOf(0, 13, 16)) {
+            for (below in listOf(false, true)) {
+                val page = returnPageWithDividedClassCell(below, fullWidth = true, row = row)
+                val divider = 145.0 + row * 25
+                val separate = page.copy(
+                    lines = page.lines + PDFRule(0.0, divider, 110.0, divider),
+                    glyphs = page.glyphs.map {
+                        if (below && it.x < 110 && it.y == divider - 13) it.copy(y = it.y + 25) else it
+                    },
+                )
+                val error = failure(separate, examReturn)
+                assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
             }
         }
     }
@@ -1027,6 +1209,21 @@ class SpecialScheduleTest {
             assertEquals(usual.coveredClasses, result.coveredClasses)
             assertEquals(usual.periodTimes, result.periodTimes)
         }
+    }
+
+    @Test
+    fun aGradeSpanningBothLabelsCannotResolveAnOccupiedGap() {
+        val page = returnPageWithDividedClassCell(labelBelow = false, fullWidth = true)
+        // Merge the grade across all three classes, leaving the unnamed part empty.
+        val empty = page.withoutGlyphs { it.y == 475.0 }.copy(lines = page.lines.map {
+            if (it.horizontal && it.x1 == 0.0 && it.y1 in listOf(445.0, 495.0)) it.copy(x1 = 110.0) else it
+        })
+        val result = parse(empty, examReturn)
+        assertEquals((1..8).toSet(), result.periodTimes.keys)
+        assertEquals(8, result.lessons.size)
+        assertEquals(listOf("架空上段科目"), result.lesson("5_ES", "2026-04-01", 1).lines)
+        val error = failure(empty.adding("架空末尾", 1720.0, 475.0), examReturn)
+        assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
     }
 
     @Test

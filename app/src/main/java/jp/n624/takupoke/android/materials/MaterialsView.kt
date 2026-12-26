@@ -38,8 +38,8 @@ fun MaterialsView(setupMode: Boolean = false) {
     val validYear = ChangeNormalizer.effectiveSchoolYear(year, SchoolDate.today()) != null
     val observation by data.files.pipeline.observations.collectAsState()
     LaunchedEffect(data) {
-        materials.loadIfNeeded()
-        specials.loadIfNeeded()
+        materials.loadAutomatically()
+        specials.loadAutomatically()
         data.schoolEvents.loadIfNeeded()
     }
     val choose = LocalMaterialDocumentPicker.current
@@ -47,7 +47,7 @@ fun MaterialsView(setupMode: Boolean = false) {
         val record = regular.record(kind)
         MaterialFile(
             kind.source, materials.fileStatus(kind, observation), isSelected = record != null, name = record?.originalName,
-            canSelect = regular.ready && !regular.busy && (kind != MaterialKind.changes || validYear),
+            canSelect = regular.operation.savedFilesAvailable && !regular.busy && (kind != MaterialKind.changes || validYear),
         )
     } + SpecialScheduleKind.entries.map { kind ->
         val source = special.sources[kind]
@@ -56,7 +56,7 @@ fun MaterialsView(setupMode: Boolean = false) {
             // A saved result stays reachable after its file was removed.
             isSelected = source != null || kind in special.records,
             name = source?.originalName ?: special.records[kind]?.originalName,
-            canSelect = special.ready && !special.busy,
+            canSelect = special.operation.savedFilesAvailable && !special.busy,
         )
     }
     MaterialsContent(

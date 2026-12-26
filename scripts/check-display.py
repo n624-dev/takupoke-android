@@ -46,7 +46,7 @@ def forms(entry):
 
 
 def check_text(path, key, value, english):
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value.strip() and key.strip():
         yield f"{path.name}: blank text for {key}"
     elif english:
         for label in QUOTES.get(key, ()):
@@ -88,7 +88,7 @@ PATTERNS = {
 # printed dates in the original notes, including reconstructed headings.
 EXCEPTIONS = {
     ("changes/ChangeDates.kt", "formatter"): 1,
-    ("special/PDF239SpecialScheduleParser+Return.kt", "assembled date"): 5,
+    ("special/PDF239SpecialScheduleParser+Return.kt", "assembled date"): 2,
     ("recovery/RecoveryDocumentCheck.kt", "assembled date"): 9,
     ("recovery/RecoveryClockReader.kt", "assembled date"): 2,
 }

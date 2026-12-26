@@ -75,6 +75,13 @@ class FileContentChangeGate {
         }
     }
 
+    fun discardPendingRead() {
+        if (!awaitingRead) return
+        awaitingRead = false
+        observed = null
+        retryAfter = null
+    }
+
     fun readFailed(now: Double = uptimeSeconds()) {
         if (!awaitingRead) return
         awaitingRead = false

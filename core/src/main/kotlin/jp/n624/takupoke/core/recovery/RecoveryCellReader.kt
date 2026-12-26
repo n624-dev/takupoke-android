@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.recovery
 
+import jp.n624.takupoke.core.pdf.PDF239WeeklyGeometry
 import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFParseError
@@ -23,8 +24,44 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
 
     private val ruled get() = builder.genericRuled
 
-    fun read(sheet: RecoverySheet) {
-        val references = sheet.grid.lessonBoxes(sheet.vertical.map { it.row!! }, sheet.periods.map { it.cx })
+    /** Claim a printed box once. Stack subdivisions only when all their slots agree. */
+    fun readWeekly(sheet: RecoverySheet, claims: List<PDF239WeeklyGeometry.Claim<Unit>>, references: List<PDFBox>) {
+        // Shared cells may cross class lines, but never the period's table
+        // boundaries. The last row already includes connected subdivisions with
+        // print. An empty one below its label adds nothing to the class height.
+        val lastClass = claims.maxOfOrNull { it.classIndex }
+        for ((column, period) in claims.groupBy { it.column }) {
+            val top = period.minOf { it.row.top }
+            val bottom = period.maxOf { it.row.bottom }
+            val x = sheet.periods[column].cx
+            val contained = period.all {
+                val ends = it.box.bottom <= bottom + 0.8 || it.classIndex == lastClass && it.content.text.isEmpty()
+                it.box.top >= top - 0.8 && ends && x in it.box.left..it.box.right &&
+                    it.box.bottom > it.row.top && it.box.top < it.row.bottom
+            }
+            if (!contained) throw ambiguous(Stage.gridCell)
+        }
+        val physical = claims.groupBy { it.physicalKey }
+        val cells = physical.values.groupBy { group -> group.map { it.classIndex to it.column }.distinct() }
+        for ((members, groups) in cells) {
+            builder.work.stopIfNeeded()
+            val spans = members.groupBy { (row, column) -> row to column / 8 }.map { (axes, columns) ->
+                val (row, day) = axes
+                span(sheet, sheet.vertical[row], sheet.horizontal[day], columns.map { it.second })
+            }
+            val parts = groups.map { group ->
+                val part = group.first().box
+                if (group.any { it.box != part && sheet.grid.glyphs(it.box) != sheet.grid.glyphs(part) }) throw ambiguous(Stage.gridCell)
+                part
+            }.sortedBy { it.top }
+            val box = parts.first().copy(bottom = parts.last().bottom)
+            if (parts.any { it.left != box.left || it.right != box.right }) throw ambiguous(Stage.gridCell)
+            readParts(sheet, box, parts, spans, references)
+        }
+    }
+
+    fun read(sheet: RecoverySheet, contentTop: Double?) {
+        val references = sheet.grid.lessonBoxes(sheet.vertical.map { it.row!! }, sheet.periods.map { it.cx }, contentTop)
         for (vertical in sheet.vertical) {
             for (group in sheet.horizontal.indices) {
                 val centers = builder.columns(sheet, group)
@@ -32,7 +69,7 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
                 for (x in centers) {
                     builder.work.stopIfNeeded()
                     val main = sheet.grid.lessonBox(x, vertical.position)
-                    if (seen.add(main)) readCell(sheet, vertical, group, main, x, centers, references)
+                    if (seen.add(main)) readCell(sheet, vertical, group, main, x, centers, references, contentTop)
                 }
             }
         }
@@ -40,7 +77,7 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
 
     private fun readCell(
         sheet: RecoverySheet, vertical: RecoverySheet.Axis, group: Int, main: PDFBox, x: Double,
-        centers: List<Double>, references: List<PDFBox>,
+        centers: List<Double>, references: List<PDFBox>, contentTop: Double?,
     ) {
         val row = vertical.row!!
         val horizontal = sheet.horizontal[group]
@@ -49,27 +86,45 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
         val cuts = sheet.page.lines.filter {
             it.horizontal && it.x1 <= x && x <= it.x2 && row.top + 1 < it.y1 && it.y1 < row.bottom - 1
         }.map { it.y1 }.distinct().sorted()
-        val parts = (listOf(row.top) + cuts + row.bottom).zipWithNext { top, bottom -> sheet.grid.lessonBox(x, (top + bottom) / 2) }
-            .distinct().sortedBy { it.top }
+        val parts = (listOf(row.top) + cuts + row.bottom).zipWithNext { top, bottom ->
+            sheet.grid.contentBox(x, (top + bottom) / 2, contentTop)
+        }.distinct().sortedBy { it.top }
         val exam = builder.kind == RecoveryDocumentKind.exam
         val classAxis = if (exam) horizontal else vertical
         val dayAxis = if (exam) vertical else horizontal
-        val draft = Draft("cell-${sheet.number}-${builder.cells.size}")
-        for (part in parts) {
-            readPart(sheet, draft, part, references, whole = covered.size == 1 && parts.size == 1, single = parts.size == 1)
-        }
         val heads = covered.map { group * builder.periodCount + it - 1 }
-        val lessonCount = if (draft.mode == RecoveryBindingMode.fixed) draft.bindings.size else draft.scopes.size / 3
-        builder.cells += RecoveryCell(
-            id = draft.id, page = sheet.number, box = recoveryBox(PDFBox(main.left, row.top, main.right, row.bottom)),
-            inputState = RecoveryInputState.complete, slots = covered.map { RecoverySlot(classAxis.value, dayAxis.value, it) },
-            sourceIds = draft.sourceIds, blankFields = draft.blankFields, confirmedEmpty = draft.sourceIds.isEmpty(),
-            parallelCount = maxOf(1, lessonCount), classHeaderIds = classAxis.ids, dayHeaderIds = dayAxis.ids,
-            periodHeaderIds = heads.map { sheet.periodIds[it] }, lessonBindings = draft.bindings,
-            classRegion = classAxis.region, dayRegion = dayAxis.region,
-            periodRegions = covered.zip(heads).associate { (period, head) ->
+        val box = PDFBox(main.left, row.top, main.right, row.bottom)
+        readParts(sheet, box, parts, listOf(span(sheet, classAxis, dayAxis, heads)), references)
+    }
+
+    private fun span(sheet: RecoverySheet, classAxis: RecoverySheet.Axis, dayAxis: RecoverySheet.Axis, heads: List<Int>): RecoverySpan {
+        val covered = heads.map { it % builder.periodCount + 1 }
+        return RecoverySpan(
+            covered.map { RecoverySlot(classAxis.value, dayAxis.value, it) }, classAxis.ids, dayAxis.ids,
+            heads.map { sheet.periodIds[it] }, classAxis.region, dayAxis.region,
+            covered.zip(heads).associate { (period, head) ->
                 "$period" to sheet.above(RecoveryStructure.bounds(listOf(sheet.periods[head])))
             },
+        )
+    }
+
+    private fun readParts(
+        sheet: RecoverySheet, box: PDFBox, parts: List<PDFBox>, spans: List<RecoverySpan>, references: List<PDFBox>,
+    ) {
+        val draft = Draft("cell-${sheet.number}-${builder.cells.size}")
+        val slots = spans.flatMap { it.slots }
+        for (part in parts) {
+            readPart(sheet, draft, part, references, whole = slots.size == 1 && parts.size == 1, single = parts.size == 1)
+        }
+        val primary = spans.first()
+        val lessonCount = if (draft.mode == RecoveryBindingMode.fixed) draft.bindings.size else draft.scopes.size / 3
+        builder.cells += RecoveryCell(
+            id = draft.id, page = sheet.number, box = recoveryBox(box),
+            inputState = RecoveryInputState.complete, slots = slots,
+            sourceIds = draft.sourceIds, blankFields = draft.blankFields, confirmedEmpty = draft.sourceIds.isEmpty(),
+            parallelCount = maxOf(1, lessonCount), classHeaderIds = primary.classHeaderIds, dayHeaderIds = primary.dayHeaderIds,
+            periodHeaderIds = primary.periodHeaderIds, lessonBindings = draft.bindings, sharedSpans = spans.drop(1),
+            classRegion = primary.classRegion, dayRegion = primary.dayRegion, periodRegions = primary.periodRegions,
             bindingMode = draft.mode, roleScopes = draft.scopes, parallelSeparators = draft.separators, orderedRowProof = draft.proof,
         )
     }

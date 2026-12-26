@@ -133,6 +133,37 @@ class PDFGeometryTest {
     }
 
     @Test
+    fun recoveryUsesThePrintedStrokeWidthInEitherPaintOrder() {
+        val area = PDFBox(0.0, 0.0, 200.0, 100.0)
+        val letter = PDFGlyph("A", 20.0, 20.0, 10.0, 6.0)
+        fun PDFPaintVisibility.rule(y: Double, width: Double) {
+            operation("w", listOf(width))
+            paths(listOf(listOf(PDFPoint(0.0, y), PDFPoint(100.0, y))), false, true, 1.0, false, area)
+        }
+        for (textFirst in listOf(false, true)) {
+            fun page(paint: PDFPaintVisibility.() -> Unit) = PDFPaintVisibility().apply {
+                if (textFirst) glyph(letter)
+                paint()
+                if (!textFirst) glyph(letter)
+            }.validate()
+
+            page { rule(25.8, 0.4) }
+            fun obscured(paint: PDFPaintVisibility.() -> Unit) {
+                val error = assertFailsWith<PDFParseError> { page(paint) }
+                assertEquals(PDFParseError.Stage.paintVisibility, error.stage)
+                assertEquals(PDFParseError.Branch.b212, error.branch)
+            }
+            obscured { rule(23.0, 0.4) }
+            obscured { rule(25.8, 1.0) }
+            obscured { rule(25.8, 0.0) }
+            obscured {
+                val cover = listOf(PDFPoint(10.0, 15.0), PDFPoint(40.0, 15.0), PDFPoint(40.0, 30.0), PDFPoint(10.0, 30.0))
+                paths(listOf(cover), true, false, 1.0, false, area)
+            }
+        }
+    }
+
+    @Test
     fun recoveryRejectsTextThatIsNotSeen() {
         val area = PDFBox(0.0, 0.0, 200.0, 100.0)
         val glyph = PDFGlyph("A", 20.0, 20.0, 10.0, 10.0)
