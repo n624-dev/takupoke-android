@@ -29,9 +29,8 @@ data class ExamStructure(val periods: List<PDFGlyph>, val names: List<String>, v
  * Spreadsheet exporters often draw one top edge per cell, not one path
  * across the entire table. Sweep aligned rule segments over period centres.
  */
-internal fun examBodyTop(page: PDFPageLayout, periods: List<PDFGlyph>): Double? {
-    val first = periods.firstOrNull() ?: return null
-    val rules = page.lines.filter { it.horizontal && it.y1 > first.cy }.sortedBy { it.y1 }
+private fun examBodyTop(page: PDFPageLayout, periods: List<PDFGlyph>, below: Double = periods.first().cy): Double? {
+    val rules = page.lines.filter { it.horizontal && it.y1 > below }.sortedBy { it.y1 }
     var start = 0
     while (start < rules.size) {
         val y = rules[start].y1
@@ -62,8 +61,18 @@ private fun adjoin(rows: List<PDFBox>): Boolean = rows.zipWithNext().all { (a, b
 internal fun examRowsReachBoundaries(page: PDFPageLayout, periods: List<PDFGlyph>, rows: List<PDFBox>): Boolean {
     if (periods.size < 6 || rows.isEmpty()) return false
     val top = examBodyTop(page, periods) ?: return false
-    return abs(rows.first().top - top) <= 1 &&
-        abs(rows.last().bottom - dateColumnBottom(page, rows.first())) <= 1 && adjoin(rows)
+    val first = rows.first()
+    if (!adjoin(rows) || abs(rows.last().bottom - dateColumnBottom(page, first)) > 1) return false
+    val gap = first.top - top
+    if (abs(gap) <= 1) return true
+
+    // Only a narrow, empty subdivision ending at the next complete rule can be formatting.
+    // A gap comparable to even the shortest date row could be a missing day.
+    if (gap < 0 || gap * 2 >= rows.minOf { it.bottom - it.top }) return false
+    val next = examBodyTop(page, periods, top + 0.8) ?: return false
+    if (abs(next - first.top) > 1) return false
+    val right = PDF239SchoolParser.rightTableEdge(page, first, periods.last().cx) ?: return false
+    return page.glyphs.none { first.left < it.cx && it.cx < right && top < it.cy && it.cy < first.top }
 }
 
 fun PDF239SpecialScheduleParser.examStructure(page: PDFPageLayout, schoolYear: Int, pageNumber: Int): ExamStructure {

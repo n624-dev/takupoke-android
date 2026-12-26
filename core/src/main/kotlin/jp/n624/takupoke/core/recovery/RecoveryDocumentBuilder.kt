@@ -7,6 +7,8 @@ import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.examRowsReachBoundaries
+import jp.n624.takupoke.core.special.returnDateHeadings
 import jp.n624.takupoke.core.special.withSpecialScheduleRules
 import kotlin.math.abs
 
@@ -274,48 +276,19 @@ internal class RecoveryDocumentBuilder private constructor(
         if (!examRowsReachBoundaries(page, sheet.periods, rows)) throw ambiguous(Stage.calendarDates)
     }
 
-    /** The date rows must fill the whole table, or a row without a readable date would be lost. */
-    private fun examRowsReachBoundaries(page: PDFPageLayout, periods: List<PDFGlyph>, rows: List<PDFBox>): Boolean {
-        if (periods.size < 6) return false
-        val top = examBodyTop(page, periods) ?: return false
-        var bottom = rows[0].top
-        for (rule in page.lines.filter { it.vertical && abs(it.x1 - rows[0].right) < 0.8 }.sortedBy { it.y1 }) {
-            if (rule.y1 <= bottom + 0.8 && rule.y2 > bottom) bottom = rule.y2
-        }
-        return abs(rows.first().top - top) <= 1 && abs(rows.last().bottom - bottom) <= 1 &&
-            rows.zipWithNext().all { (a, b) -> abs(a.bottom - b.top) <= 1 }
-    }
-
-    /** The first horizontal line below the period heading that reaches over every period column. */
-    private fun examBodyTop(page: PDFPageLayout, periods: List<PDFGlyph>): Double? {
-        val rules = page.lines.filter { it.horizontal && it.y1 > periods[0].cy }.sortedBy { it.y1 }
-        var start = 0
-        while (start < rules.size) {
-            val y = rules[start].y1
-            var end = start + 1
-            while (end < rules.size && rules[end].y1 - y <= 0.8) end++
-            var column = 0
-            for (rule in rules.subList(start, end).sortedBy { it.x1 }) {
-                if (column == periods.size || rule.x1 - 0.8 > periods[column].cx) break
-                while (column < periods.size && rule.x1 - 0.8 <= periods[column].cx && periods[column].cx <= rule.x2 + 0.8) column++
-            }
-            if (column == periods.size) return y
-            start = end
-        }
-        return null
-    }
-
     private fun readWeekAxes(sheet: RecoverySheet) {
         val page = sheet.page
         val grid = sheet.grid
         val headerY = sheet.headerY
         val isReturn = kind == RecoveryDocumentKind.`return`
-        val labels = headings(page.glyphs.filter { it.cy < headerY - 2 && it.cy > headerY - page.height / 8 })
+        val bandTop = headerY - page.height / 8
+        val candidates = headings(page.glyphs.filter { it.cy < headerY - 2 && (isReturn || it.cy > bandTop) })
             .mapNotNull { heading ->
                 val day = if (isReturn) RecoveryText.returnDate(heading.key, year!!)?.iso8601 else weekday(heading.key)
                 day?.let { heading to it }
             }.sortedBy { it.first.box.x }
-        if (labels.size != 5) throw unsupported(Stage.calendarDates)
+        val labels = if (isReturn) returnDateHeadings(candidates, bandTop) { it.first.cy } else candidates
+        if (labels.size != 5 || (isReturn && labels.distinctBy { it.second }.size != 5)) throw unsupported(Stage.calendarDates)
         for ((heading, day) in labels) {
             val id = add(sheet, heading.glyphs)
             sheet.horizontal += RecoverySheet.Axis(day, listOf(id), sheet.above(headingBand(sheet, heading)), heading.cx)
