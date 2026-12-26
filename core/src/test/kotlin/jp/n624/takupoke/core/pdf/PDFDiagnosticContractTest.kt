@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.recovery.RecoveryFixtures
 import jp.n624.takupoke.core.recovery.RecoveryPolicy
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
+import jp.n624.takupoke.core.special.TimetableLessonNames
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,18 +37,48 @@ class PDFDiagnosticContractTest {
     }
 
     @Test
-    fun twoPairedRolesAndOneSingleRoleAreAlwaysAmbiguous() {
+    fun pairedSubjectsAndTeachersNeedPairedRoomsButOneSubjectMayHaveTwoTeachersAndRooms() {
         val single = listOf("架空科目A", "架空教員A", "架空室A")
         val paired = listOf("架空科目A・架空科目B", "架空教員A・架空教員B", "架空室A・架空室B")
         for (role in single.indices) {
             val lines = paired.toMutableList().apply { set(role, single[role]) }
-            val error = failure(lines.flatMapIndexed { index, line ->
+            val glyphs = lines.flatMapIndexed { index, line ->
                 line.mapIndexed { i, c -> PDFGlyph(c.toString(), 102.0 + i * 3, 132.0 + index * 12, 3.0, 5.0, 800 + index, 9000 + index * 20 + i) }
-            })
+            }
+            if (role != 2) {
+                // The usual reader keeps the printed fields; only the recovery refuses every mismatch.
+                val base = RecoveryFixtures.pages("week-plain").single()
+                val pages = listOf(base.copy(glyphs = base.glyphs + glyphs))
+                val lesson = PDFSchoolParser.parse(pages, MaterialKind.timetable, "x", "架空.pdf").lessons.single { it.className == "1_2" }
+                assertEquals(TimetableLessonNames(lines[0], lines[1], lines[2]), lesson.names)
+                assertEquals(1 to 1, lesson.weekday to lesson.period)
+                continue
+            }
+            val error = failure(glyphs)
             assertEquals(Code.ambiguous, error.code)
             assertEquals(Stage.parallelLessons, error.stage)
             assertEquals(PDFParseError.Cell(2, 1, 1, 3), error.cell)
         }
+    }
+
+    @Test
+    fun halfwidthSeparatorsRequireMatchingTuplesEvenWithABlankFirstRoom() {
+        val base = RecoveryFixtures.pages("week-plain").single()
+        fun read(teacher: String, room: String = "・室"): PDFAnalysis {
+            val fields = listOf("甲･乙", teacher, room)
+            val added = fields.mapIndexed { i, value -> PDFGlyph(value, 104.0, 132.0 + 12 * i, 14.0, 5.0, 800 + i, 9000 + i) }
+            return PDFSchoolParser.parse(listOf(base.copy(glyphs = base.glyphs + added)), MaterialKind.timetable, "x", "架空.pdf")
+        }
+        val result = read("師･長")
+        assertEquals(120, result.strictTimetableSlots?.distinct()?.size)
+        val pair = "甲･乙\n師･長\n・室"
+        assertEquals(listOf(
+            PDFLesson("1_1", 2, 1, TimetableLessonNames("架空科目甲", "架空教員乙", "架空室丙"), "架空科目甲\n架空教員乙\n架空室丙", 1),
+            PDFLesson("1_2", 1, 1, TimetableLessonNames("甲", "師"), pair, 1),
+            PDFLesson("1_2", 1, 1, TimetableLessonNames("乙", "長", "室"), pair, 1),
+        ), result.lessons)
+        val error = assertFailsWith<PDFParseError> { read("師･長", "室") }
+        assertEquals(PDFParseError(Code.ambiguous, 1, Stage.parallelLessons, PDFParseError.Cell(2, 1, 1, 3), branch = Branch.b373), error)
     }
 
     @Test

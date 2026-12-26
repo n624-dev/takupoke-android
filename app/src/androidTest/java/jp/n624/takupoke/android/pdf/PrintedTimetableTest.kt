@@ -218,7 +218,7 @@ class PrintedTimetableTest {
         grid(classes, 100, 54, merged = true)
         for (row in classes.indices) {
             lesson(108, 100 + row * 54, listOf("架空甲$row", "架空乙$row", "仮室$row"))
-            lesson(308, 100 + row * 54, listOf("甲・乙", if (damaged && row == 16) "師" else "師・長", "・室"))
+            lesson(308, 100 + row * 54, listOf("甲・乙", "師・長", if (damaged && row == 16) "室" else "・室"))
             lesson(4008, 100 + row * 54, listOf("架空末$row"))
         }
         text("架空注記", 120, 1060)
@@ -542,7 +542,7 @@ class PrintedTimetableTest {
                 lesson(595, 288)
                 lesson(2095, 792)
                 text("4月1日の時間割は以下のとおりです。", 1300, 950)
-                text("4月2日~4月5日は通常の授業日どおりの授業時間です。", 1300, 970)
+                text("4月2日~5日は通常の授業日どおりの授業時間です。", 1300, 970)
                 clocks(8, 1100)
             }
         }
@@ -632,7 +632,11 @@ class PrintedVisibilityTest {
         printSheets(pages) { file, _ ->
             val read = PDFKitReader.readForRecovery(file, true) {}
             assertEquals(3, read.size)
-            assertEquals(List(3) { read.first() }, read)
+            // Q starts a new source line even when no glyphs preceded it.
+            val plain = read.first()
+            assertEquals(listOf(2, 2, 2), plain.glyphs.map { it.sourceLine })
+            val restored = plain.copy(glyphs = plain.glyphs.map { it.copy(sourceLine = 3) })
+            assertEquals(listOf(plain, plain, restored), read)
         }
     }
 

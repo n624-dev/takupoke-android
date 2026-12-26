@@ -31,7 +31,10 @@ internal class RecoverySheet(page: PDFPageLayout, val number: Int, kind: Recover
         this.page, check, number.takeIf { kind != RecoveryDocumentKind.timetable }, isReturn = kind == RecoveryDocumentKind.`return`,
     )
     val used = mutableSetOf<Int>()
-    val index = page.glyphs.indices.groupBy { identity(page.glyphs[it]) }
+    val index = page.glyphs.indices.groupBy {
+        if (it % 128 == 0) check()
+        identity(page.glyphs[it])
+    }
     var periods = emptyList<PDFGlyph>()
     val periodIds = mutableListOf<String>()
     val horizontal = mutableListOf<Axis>()
@@ -144,7 +147,8 @@ internal class RecoveryDocumentBuilder private constructor(
 
     private fun read(pages: List<PDFPageLayout>): RecoveryDocument {
         val withinLimits = pages.size in 1..12 && pages.all {
-            it.width.isFinite() && it.height.isFinite() && it.width > 0 && it.height > 0 && it.glyphs.size <= 100_000
+            it.width.isFinite() && it.height.isFinite() && it.width > 0 && it.height > 0 &&
+                it.glyphs.size <= 100_000 && it.lines.size <= 100_000
         }
         if (!withinLimits) throw overLimit()
         pages.forEachIndexed { index, page ->

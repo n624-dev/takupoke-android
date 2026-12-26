@@ -67,6 +67,20 @@ class RecoveryCalibrationTest {
     }
 
     @Test
+    fun repeatedReferencesCountOnceEvenAtTheLimit() {
+        val glyphs = line("架空A", 14.0, 22.0) + line("架空B", 64.0, 22.0) +
+            line("担当B", 64.0, 40.0) + line("室B", 64.0, 58.0)
+        val grid = RecoveryGrid(PDFPageLayout(120.0, 120.0, glyphs, emptyList()), {})
+        val reference = PDFBox(60.0, 10.0, 100.0, 70.0)
+        val boxes = List(9999) { PDFBox(it.toDouble(), 0.0, it + 1.0, 1.0) } + listOf(reference, reference)
+        fun read(input: List<PDFBox>) = grid.lessonFields(target, listOf("架空A"), input)
+        assertEquals(listOf("架空A", "", ""), read(boxes))
+        val error = assertFailsWith<PDFParseError> { read(boxes + target) }
+        assertEquals(PDFParseError.Code.limit, error.code)
+        assertEquals(PDFParseError.Stage.gridCell, error.stage)
+    }
+
+    @Test
     fun cancellationInterruptsBothReferenceInventoryAndDocumentConstruction() {
         var checks = 0
         assertSame(cancelled, assertFailsWith<PDFParseError> { mismatched { if (++checks == 3) throw cancelled } })

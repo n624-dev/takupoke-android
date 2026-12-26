@@ -13,7 +13,11 @@ object RecoveryPolicy {
     )
 
     fun eligible(failure: PDFParseError): Boolean =
-        (failure.code == PDFParseError.Code.unsupported || failure.code == PDFParseError.Code.ambiguous) && failure.stage !in excluded
+        when (failure.code) {
+            PDFParseError.Code.unreadable -> failure.branch == PDFParseError.Branch.b420 || failure.branch == PDFParseError.Branch.b408
+            PDFParseError.Code.unsupported, PDFParseError.Code.ambiguous -> failure.stage !in excluded
+            else -> false
+        }
 
     /** Only the latest failure of the file that is selected now, read by the present parser. */
     fun mayRecover(

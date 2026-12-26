@@ -6,6 +6,7 @@ import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.pdf.intersection
 
 /** Reads the lesson cells of a page whose headings are known. */
 internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) {
@@ -40,6 +41,17 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
                     it.box.bottom > it.row.top && it.box.top < it.row.bottom
             }
             if (!contained) throw ambiguous(Stage.gridCell)
+            // Grouping by physical box would otherwise separate incompatible
+            // subdivisions into independent cells for the same class and period.
+            for (parts in period.groupBy { it.classIndex }.values) {
+                val occupied = parts.filter { it.content.text.isNotEmpty() }
+                if (occupied.size < 2) continue
+                val coverage = occupied.map { claim ->
+                    builder.work.charge(sheet.periods.size)
+                    sheet.periods.indices.filter { sheet.periods[it].cx in claim.box.left..claim.box.right }
+                }
+                if (coverage.distinct().size > 1) throw ambiguous(Stage.gridCell)
+            }
         }
         val physical = claims.groupBy { it.physicalKey }
         val cells = physical.values.groupBy { group -> group.map { it.classIndex to it.column }.distinct() }
@@ -136,7 +148,16 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
         sheet: RecoverySheet, draft: Draft, part: PDFBox, references: List<PDFBox>, whole: Boolean, single: Boolean,
     ) {
         val glyphs = sheet.grid.glyphs(part)
-        if (glyphs.isEmpty()) return
+        if (glyphs.isEmpty()) {
+            // A uniform background may cover the cell. A separate patch of
+            // ink inside it cannot be certified as a free period.
+            for (ink in sheet.page.inkAreas) {
+                builder.work.charge()
+                val area = ink.intersection(part) ?: continue
+                if (area != part) throw unsupported(Stage.paintVisibility)
+            }
+            return
+        }
         val rows = RecoveryGrid.contentRows(glyphs)
         val lines = sheet.grid.timetableText(glyphs)
         val texts = rows.map(RecoveryText::joined)

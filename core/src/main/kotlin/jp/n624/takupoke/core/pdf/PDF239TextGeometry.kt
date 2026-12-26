@@ -110,10 +110,15 @@ class PDF239TextGeometry(
     private val drawn = mutableListOf<PDFGlyph>()
     val glyphs: List<PDFGlyph> get() = drawn
 
-    fun operation(name: String, numbers: List<Double> = emptyList()) {
+    /** Paint changes affecting text share its budget, independently of the path reader. */
+    fun countOperation() {
         operations += 1
         if (operations > 1_000_000) throw PDFParseError(Code.limit, branch = Branch.b323)
         if (operations % 128 == 0) check()
+    }
+
+    fun operation(name: String, numbers: List<Double> = emptyList()) {
+        countOperation()
         if (operandCounts[name] != numbers.size || !numbers.all { it.isFinite() }) throw unsupportedText(Branch.b306)
         when (name) {
             "q" -> {
@@ -181,6 +186,7 @@ class PDF239TextGeometry(
     }
 
     fun show(bytes: ByteArray) {
+        check()
         val font = state.font ?: throw unsupportedText(Branch.b316)
         val sized = if (lenient) state.size != 0.0 && state.scale != 0.0 else state.size > 0 && state.scale > 0
         val codes = if (inText && sized) font.decode(bytes) else null

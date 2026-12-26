@@ -19,8 +19,10 @@ internal class RecoveryGrid(
     private val dividers = specialPage?.let { SpecialDividers(page, it, isReturn) }
     private var visits = 0
     private val byHeight: List<Int> by lazy {
-        visit(page.glyphs.size)
-        page.glyphs.indices.sortedBy { page.glyphs[it].cy }
+        page.glyphs.indices.sortedWith { a, b ->
+            visit()
+            page.glyphs[a].cy.compareTo(page.glyphs[b].cy)
+        }
     }
     private val baselines = HashMap<PDFBox, List<Double>?>()
 
@@ -155,8 +157,11 @@ internal class RecoveryGrid(
         if (lines.size == 3) return lines
         if (lines.isEmpty() || lines.size > 3) throw ambiguous(Stage.lessonLines)
         val height = box.bottom - box.top
+        val seen = HashSet<PDFBox>()
         val references = referenceBoxes.mapNotNull { other ->
             visit()
+            if (!seen.add(other)) return@mapNotNull null
+            if (seen.size > 10_000) throw PDFParseError(Code.limit, stage = Stage.gridCell)
             if (abs(other.bottom - other.top - height) < 0.5) baselines(other) else null
         }
         val rows = rows(glyphs(box))

@@ -384,10 +384,16 @@ class RecoveryEvidenceTest {
         library.savePDFAnalysis(previous)
         val refusing = MaterialLibrary(root) { _, _ -> throw java.io.IOException() }
         val before = refusing.state
-        assertFailsWith<java.io.IOException> { refusing.recertifyAcceptedTimetable(hash) }
+        // On Android a parser upgrade requires another read and explicit adoption.
+        assertFalse(refusing.recertifyAcceptedTimetable(hash))
+        assertEquals(previous, MaterialRecovery.displayable(previous, hash))
+        assertFailsWith<java.io.IOException> { refusing.savePDFAnalysis(current) }
         assertEquals(before, refusing.state)
         assertEquals(previous, MaterialLibrary(root).state.pdfAnalyses[key])
         assertFalse(library.recertifyAcceptedTimetable("other"))
+        assertFalse(library.recertifyAcceptedTimetable(hash))
+        assertEquals(previous, library.state.pdfAnalyses[key])
+        library.savePDFAnalysis(current)
         assertTrue(library.recertifyAcceptedTimetable(hash))
         val saved = MaterialLibrary(root).state
         assertEquals(current, saved.pdfAnalyses[key])
@@ -451,7 +457,10 @@ class RecoveryEvidenceTest {
             assertEquals("1_$department", lesson.className)
             assertEquals("1_1", lesson.sourceClassName)
             assertEquals("架空科目甲（$department）", lesson.names.subject)
-            assertEquals(analysis, RecoveryValidator.recertifiedTimetable(analysis.copy(version = analysis.version - 1), hash))
+            val previous = analysis.copy(version = analysis.version - 1)
+            assertEquals(previous, MaterialRecovery.displayable(previous, hash))
+            assertNull(RecoveryValidator.recertifiedTimetable(previous, hash))
+            assertEquals(analysis, RecoveryValidator.recertifiedTimetable(analysis, hash))
             assertNull(RecoveryValidator.recertifiedTimetable(analysis.copy(lessons = listOf(lesson.copy(className = "1_2"))), hash))
             val strict = assertNotNull(analysis.copy(recovery = null).strictComparisonSnapshot())
             val slot = strict.entries.filterValues { it.isNotEmpty() }.keys.single()

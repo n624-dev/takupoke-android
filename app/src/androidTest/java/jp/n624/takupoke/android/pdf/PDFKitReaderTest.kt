@@ -85,6 +85,23 @@ class PDFKitReaderTest {
     }
 
     @Test
+    fun recoveryChecksResourceDashesOnlyWhenStrokingAndRejectsReplacementText() {
+        fun read(content: String, weekly: Boolean) = withPDF(content, editObject = {
+            it.replace("/LW 4", "/D [[0 500] 0]").replace("/Shown 8 0 R", "/Replacement << /ActualText (C) >>")
+        }) { PDFKitReader.readForRecovery(it, weekly) {}.single() }
+        for (weekly in listOf(true, false)) {
+            val plain = read(grid + letters, weekly)
+            assertEquals("AB", plain.glyphs.text())
+            assertEquals(4, plain.lines.size)
+            assertEquals(plain, read("/G1 gs [] 0 d " + grid + letters, weekly))
+            assertEquals(plain, read(grid + "/G1 gs " + letters, weekly))
+            rejects(Stage.paintVisibility) { read("/G1 gs " + grid + letters, weekly) }
+            rejects(Stage.paintVisibility) { read(grid + "/G1 gs BT 1 Tr ET " + letters, weekly) }
+        }
+        rejects(Stage.contentTags) { read(grid + "/Span /Replacement BDC " + letters + "EMC", false) }
+    }
+
+    @Test
     fun mixedTypeSizesKeepTheThreeSourceLines() {
         val page = timetable(grid + "BT /F1 12 Tf 20 75 Td (AB) Tj /F1 8 Tf (C) Tj " +
             "/F1 12 Tf 0 -25 Td (BA) Tj 0 -25 Td (AC) Tj ET")

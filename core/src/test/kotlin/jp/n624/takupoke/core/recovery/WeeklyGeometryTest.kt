@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.recovery
 
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.pdf.PDFPageLayout
@@ -88,6 +89,40 @@ class WeeklyGeometryTest {
             )
             checkBoth(input, listOf("2_CN 1 1 数学", "2_CN 1 1 英語", "2_CN 1 2 美術"))
         }
+    }
+
+    @Test
+    fun backgroundAndMarginPaintLeaveEveryPeriodIntactButUnexplainedInkCannotProveABlank() {
+        val base = page()
+        val clean = base.copy(
+            glyphs = base.glyphs + lesson("数学", 110.0, 110.0),
+            inkAreas = listOf(PDFBox(0.0, 0.0, base.width, base.height), PDFBox(100.0, 225.0, 130.0, 235.0)),
+        )
+        val doc = checkBoth(clean, listOf("2_CN 1 1 数学"))
+        assertEquals(79, doc.cells.count { it.confirmedEmpty })
+        for (ink in listOf(PDFBox(145.0, 90.0, 161.0, 108.0), PDFBox(1680.0, 185.0, 1695.0, 215.0))) {
+            val marked = clean.copy(inkAreas = clean.inkAreas + ink)
+            val error = assertFailsWith<PDFParseError> { RecoveryEngine.recover(listOf(marked), kind, hash) }
+            assertEquals(PDFParseError.Code.unsupported, error.code)
+            assertEquals(PDFParseError.Stage.paintVisibility, error.stage)
+        }
+    }
+
+    @Test
+    fun aSinglePeriodCaptionNeedsASharedRuleAndCannotHideALesson() {
+        val base = page()
+        val upper = lesson("英語", 110.0, 103.0)
+        val lower = lesson("美術", 110.0, 133.0)
+        val caption = PDFGlyph("授業時限", 110.0, 85.0, 18.0, 4.0)
+        val input = base.copy(
+            lines = base.lines + PDFRule(140.0, 98.0, 1700.0, 98.0) + PDFRule(100.0, 123.0, 140.0, 123.0),
+            glyphs = base.glyphs + caption + upper + lower,
+        )
+        val expected = listOf("2_CN 1 1 英語", "2_CN 1 1 美術")
+        checkBoth(input, expected)
+        val full = input.lines + PDFRule(100.0, 98.0, 140.0, 98.0)
+        val extra = lesson("数学", 150.0, 82.0)
+        checkBoth(input.copy(lines = full, glyphs = base.glyphs + extra + upper + lower), expected + "2_CN 1 2 数学")
     }
 
     @Test
