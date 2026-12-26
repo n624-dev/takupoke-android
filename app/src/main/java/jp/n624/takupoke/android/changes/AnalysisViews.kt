@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import jp.n624.takupoke.android.materials.FileMonitorWarning
@@ -65,7 +66,8 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
-    val year by preferences.changeDefaultSchoolYear.flow.collectAsState()
+    val preference = preferences.changeDefaultSchoolYear
+    var year by rememberSaveable { mutableStateOf(preference.value) }
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
     val today = SchoolDate.today()
@@ -86,9 +88,15 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
             refresh = { model.refresh(MaterialKind.changes) },
             chooseFile = { choose(FileSelectionRequest(Source.changes)) },
             cancel = { model.cancelCurrentOperation() },
-            setYear = {
-                preferences.changeDefaultSchoolYear.value = it
-                model.dismissPreview()
+            setYear = { text ->
+                year = text
+                val date = SchoolDate.today()
+                val next = ChangeNormalizer.effectiveSchoolYear(text, date)
+                if (next != null) {
+                    val previous = ChangeNormalizer.effectiveSchoolYear(preference.value, date)
+                    preference.value = text
+                    if (next != previous) model.dismissPreview()
+                }
             },
             selectClass = { preferences.changeAnalysisSelectedClass.value = it },
         ),

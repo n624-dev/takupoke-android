@@ -65,7 +65,8 @@ fun SchoolEventsSettingsSection(model: SchoolEventsModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val preference = application.preferences.eventsSelectedSchoolYear
     var yearText by rememberSaveable { mutableStateOf(preference.value) }
-    val year = selectedEventsYear(yearText, SchoolDate.today().schoolYear)
+    val currentYear = SchoolDate.today().schoolYear
+    val year = selectedEventsYear(yearText, currentYear)
     LaunchedEffect(year, state.ready) {
         model.loadIfNeeded()
         if (year != null) model.checkSource(year)
@@ -76,7 +77,7 @@ fun SchoolEventsSettingsSection(model: SchoolEventsModel) {
                 yearText,
                 onValueChange = {
                     yearText = it
-                    preference.value = it
+                    if (selectedEventsYear(it, currentYear) != null) preference.value = it
                 },
                 Modifier.fillMaxWidth().testTag("events-year"),
                 enabled = !state.busy,
