@@ -251,7 +251,10 @@ class AppFlowTest {
     @Test fun anEventsWidgetTapDuringTheHalfYearSwitchOpensAfterTheNotice() {
         val test = testData()
         SampleData.fill(test, documents = false)
-        val app = launch(test)
+        // The scenario follows the activity by its intent, so the later tap must have the same one.
+        val app = launch(test, WidgetKind.schoolEvents)
+        compose.await("events-year")
+        compose.tap("tab-home")
         compose.await("home")
         waitUntil("the activity verifies the first period") { test.data.state.value.foregroundPeriodVerified }
         File(test.context.noBackupFilesDir, "school-data-period.json").writeText(

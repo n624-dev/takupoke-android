@@ -430,13 +430,13 @@ class SelectedFilesTest {
         val library = MaterialLibrary(File(root, FileServices.MATERIALS))
         val year = 2032
         val rows = exampleRows.replacing(1, 3, "3") + exampleRows
-        val first = library.acquire(workbook(rows), "first")
+        val first = library.acquire(workbook(rows))
         val view = library.changeEditor(year, headerRow = 3)
         val edits = mapOf(4 to ChangeRowEdit(values = mapOf(3 to "4")))
         library.saveChangeEditor(view.copy(requiresLayoutConfirmation = false), year, first.selectionIdentity, first.digest, edits, true)
         val accepted = assertNotNull(library.state.changeAnalysis).copy(version = 17)
 
-        library.acquire(workbook(rows.replacing(1, 3, "5")), "next")
+        library.acquire(workbook(rows.replacing(1, 3, "5")))
         library.reconcileChangeEdits(library.changeEditor(year), year)
         val record = library.record
         val legacy = assertNotNull(record.source.personalChanges).copy(reviewedDigest = record.digest)

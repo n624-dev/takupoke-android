@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.changes
 
 import java.io.File
 import jp.n624.takupoke.core.changes.ChangeParseError.Code
+import jp.n624.takupoke.core.materials.MaterialFileReader
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibrary
 import jp.n624.takupoke.core.materials.MaterialRecord
@@ -14,10 +15,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-internal fun MaterialLibrary.acquire(parts: WorkbookParts, digest: String, reuse: Boolean = true): MaterialRecord {
+/** Without [digest], the real one: only then does the stored copy count as intact after a restart. */
+internal fun MaterialLibrary.acquire(parts: WorkbookParts, digest: String? = null, reuse: Boolean = true): MaterialRecord {
     val staged = parts.write(newStagingURL())
+    val saved = digest ?: staged.inputStream().use { MaterialFileReader.copy(it, null, isWorkbook = true, check = {}).digest }
     commit(
-        staged, MaterialKind.changes, MaterialSource(), "架空資料.xlsx", staged.length().toInt(), digest,
+        staged, MaterialKind.changes, MaterialSource(), "架空資料.xlsx", staged.length().toInt(), saved,
         modifiedAt = null, reuseUnchanged = reuse,
     )
     return record
