@@ -209,7 +209,8 @@ class TimetableComparisonTest {
         val parsers = linkedMapOf<String, (List<PDFPageLayout>) -> PDFAnalysis>(
             "present" to { pages: List<PDFPageLayout> -> PDF239SchoolParser.parse(pages, MaterialKind.timetable, "test", "test.pdf") },
             "v0.2.1" to { pages: List<PDFPageLayout> -> TimetableParser021.parse(pages, MaterialKind.timetable, "test", "test.pdf") },
-            "v0.2.0" to { pages: List<PDFPageLayout> -> TimetableParser020.parse(pages, MaterialKind.timetable, "test", "test.pdf") },
+            "v0.2.2" to { pages: List<PDFPageLayout> -> TimetableParser022.parse(pages, MaterialKind.timetable, "test", "test.pdf") },
+            "narrow" to { pages: List<PDFPageLayout> -> TimetableParser023Narrow.parse(pages, MaterialKind.timetable, "test", "test.pdf") },
         )
         val totals = parsers.mapValues { linkedMapOf<String, Counts>() }
         val misses = mutableListOf<String>()
