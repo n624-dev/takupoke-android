@@ -300,6 +300,32 @@ class SelectedFilesTest {
         return old
     }
 
+    @Test
+    fun missingExamClocksAreReadAgainAfterAFailedSaveButNotAfterAnUnreadablePdf() {
+        val kind = SpecialScheduleKind.exam
+        open().selectExam()
+        val file = root.resolve("${FileServices.SPECIALS}/${kind.name}.json")
+        val saved = storageJson.decodeFromString(StoredSpecialSchedule.serializer(), file.readText())
+        val source = assertNotNull(saved.source)
+        val record = assertNotNull(saved.record)
+        val reads = AtomicInteger()
+        analyzer.beforeSpecial = { reads.incrementAndGet() }
+        for ((code, expected) in listOf(
+            null to 1, PDFParseError.Code.storage to 1, PDFParseError.Code.cancelled to 1, PDFParseError.Code.unsupported to 0,
+        )) {
+            val old = saved.copy(
+                source = source.copy(failure = code?.let { PDFParseError(it) }),
+                record = record.copy(analysis = record.analysis.copy(consecutiveTimes = null)),
+            )
+            file.writeText(storageJson.encodeToString(StoredSpecialSchedule.serializer(), old))
+            reads.set(0)
+            val state = open().specials.state.value
+            assertEquals(expected, reads.get(), "$code")
+            val times = state.records.getValue(kind).analysis.consecutiveTimes
+            assertEquals(if (expected == 1) emptyMap() else null, times, "$code")
+        }
+    }
+
     private fun recoveryPreview(id: String, digest: String, name: String): RecoveryPreview {
         val (document, result) = RecoveryFixtures.read(id)
         val fresh = document.copy(pdfHash = digest)

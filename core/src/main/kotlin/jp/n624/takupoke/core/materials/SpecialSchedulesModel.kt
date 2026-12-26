@@ -404,7 +404,7 @@ class SpecialSchedulesModel(
     private fun needsAnalysis(store: SpecialScheduleStore, kind: SpecialScheduleKind): Boolean {
         val source = store.sources[kind] ?: return false
         val saved = store.records[kind]?.takeIf { MaterialRecovery.trustsAcquisitionCache(it.analysis, source.digest) }
-        val lacksClocks = kind == SpecialScheduleKind.exam && source.failure == null && saved?.digest == source.digest &&
+        val lacksClocks = kind == SpecialScheduleKind.exam && source.failure?.isTerminal != true && saved?.digest == source.digest &&
             saved.analysis.consecutiveTimes == null && saved.analysis.recoveredExamClockEvidence == null
         return lacksClocks || PDFParseAttempt.needsAnalysis(
             digest = source.digest, parserVersion = SpecialScheduleAnalysis.parserVersion, analysisDigest = saved?.digest,
