@@ -239,10 +239,14 @@ fun PDF239SpecialScheduleParser.returnContentBand(
     } catch (_: PDFParseError) {
         return unchanged
     }
+    // One rule can be drawn as several touching strokes.
     val separators = page.lines.filter {
-        it.horizontal && it.x1 - 0.8 <= firstColumn.left && lastColumn.right <= it.x2 + 0.8 &&
-            classCell.top + 0.3 < it.y1 && it.y1 < firstClass.box.top
-    }.map { it.y1 }.distinct().sorted()
+        it.horizontal && classCell.top + 0.3 < it.y1 && it.y1 < firstClass.box.top
+    }.groupBy { it.y1 }.filterValues { rules ->
+        var reached = firstColumn.left
+        for (rule in rules.sortedBy { it.x1 }) if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
+        reached + 0.8 >= lastColumn.right
+    }.keys.sorted()
     for (bottom in separators) {
         check()
         val glyphs = grid.glyphs(PDFBox(firstColumn.left, classCell.top, lastColumn.right, bottom))
