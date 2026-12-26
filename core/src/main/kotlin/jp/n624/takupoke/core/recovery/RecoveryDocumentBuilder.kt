@@ -15,6 +15,7 @@ import jp.n624.takupoke.core.special.examRowsReachBoundaries
 import jp.n624.takupoke.core.special.returnClassRows
 import jp.n624.takupoke.core.special.returnContentBand
 import jp.n624.takupoke.core.special.returnDateHeadings
+import jp.n624.takupoke.core.special.returnDayEdges
 import jp.n624.takupoke.core.special.withSpecialScheduleRules
 import kotlin.math.abs
 
@@ -25,6 +26,7 @@ internal class RecoverySheet(page: PDFPageLayout, val number: Int, kind: Recover
     class Axis(val value: String, val ids: List<String>, val region: RecoveryHeaderRegion, val position: Double, val row: PDFBox? = null)
 
     val page = if (kind == RecoveryDocumentKind.timetable) page else page.withSpecialScheduleRules()
+    val tableGrid = PDF239Grid(this.page, check)
     val grid = RecoveryGrid(
         this.page, check, number.takeIf { kind != RecoveryDocumentKind.timetable }, isReturn = kind == RecoveryDocumentKind.`return`,
     )
@@ -251,10 +253,17 @@ internal class RecoveryDocumentBuilder private constructor(
         sheet.periods.subList(group * periodCount, (group + 1) * periodCount).map { it.cx }
 
     /** The width a day or class heading may use: the period columns below it. */
-    private fun headingBand(sheet: RecoverySheet, heading: Heading): RecoveryBox {
+    private fun headingBand(sheet: RecoverySheet, heading: Heading, edges: List<Double>? = null): RecoveryBox {
         val xs = columns(sheet, sheet.horizontal.size)
         val step = xs[1] - xs[0]
         val band = RecoveryBox(xs[0] - step / 2, heading.box.y, xs.last() - xs[0] + step, heading.box.height)
+        if (edges != null) {
+            val index = sheet.horizontal.size
+            val ruled = RecoveryBox(edges[index], heading.box.y, edges[index + 1] - edges[index], heading.box.height)
+            if (!ruled.contains(heading.box)) throw ambiguous()
+            // Keep existing evidence regions stable when they already contain the validated date.
+            if (!band.contains(heading.box)) return ruled
+        }
         if (!band.contains(heading.box)) throw ambiguous()
         return band
     }
@@ -301,16 +310,17 @@ internal class RecoveryDocumentBuilder private constructor(
             }.sortedBy { it.first.box.x }
         val labels = if (isReturn) returnDateHeadings(candidates, bandTop) { it.first.cy } else candidates
         if (labels.size != 5 || (isReturn && labels.distinctBy { it.second }.size != 5)) throw unsupported(Stage.calendarDates)
+        val edges = if (isReturn) returnDayEdges(sheet.tableGrid, sheet.periods, labels.first().first.cy) else null
         for ((heading, day) in labels) {
             val id = add(sheet, heading.glyphs)
-            sheet.horizontal += RecoverySheet.Axis(day, listOf(id), sheet.above(headingBand(sheet, heading)), heading.cx)
+            sheet.horizontal += RecoverySheet.Axis(day, listOf(id), sheet.above(headingBand(sheet, heading, edges)), heading.cx)
             dayEvidence.getOrPut(day) { mutableListOf() } += id
         }
     }
 
     private fun readWeeklyTable(sheet: RecoverySheet) {
         val gradeIds = mutableMapOf<RecoveryBox, String>()
-        val grid = PDF239Grid(sheet.page, check)
+        val grid = sheet.tableGrid
         val texts = linkedMapOf<PDFBox, String>()
         val (claims, _) = PDF239WeeklyGeometry.read(grid, sheet.periods, check, label = { classBox, row, y ->
             val gradeBox = sheet.grid.box(classBox.left - 2, y)
@@ -350,8 +360,8 @@ internal class RecoveryDocumentBuilder private constructor(
             return PDF239SpecialScheduleParser.Run(RecoveryText.joined(glyphs), glyphs.bounds())
         }
         val labels = rows.map(::run)
-        val classRows = returnClassRows(page, PDF239Grid(page, check), labels, periods, owners.map { run(it.second) })
-        val band = PDF239SpecialScheduleParser.returnContentBand(page, labels.first(), classRows.first(), periods, check)
+        val classRows = returnClassRows(page, sheet.tableGrid, labels, periods, owners.map { run(it.second) })
+        val band = PDF239SpecialScheduleParser.returnContentBand(sheet.tableGrid, labels.first(), classRows.first(), periods, check)
         for ((index, row) in rows.withIndex()) {
             val (gradeBox, gradeGlyphs) = owners[index]
             val own = classRows[index]

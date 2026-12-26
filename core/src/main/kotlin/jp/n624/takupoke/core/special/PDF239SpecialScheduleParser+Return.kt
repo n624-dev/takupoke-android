@@ -19,6 +19,7 @@ import kotlin.math.abs
 
 private val returnGradePattern = Regex("[1-5]|AI")
 private val returnClassPattern = Regex("[1-3]|CN|ES|IT")
+private val ordinaryRange = Regex("([0-9]{1,2})月([0-9]{1,2})日~([0-9]{1,2})日は通常の授業日どおりの授業時間")
 private val headingClockPattern = Regex("[0-9]{1,2}[:：][0-9]{2}")
 internal val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
 
@@ -68,6 +69,30 @@ internal fun <T> returnDateHeadings(candidates: List<T>, bandTop: Double, cy: (T
     return line
 }
 
+/** The period numbers may be off centre. Look for each separator between the
+ * adjoining periods, including tables whose verticals start below the numbers. */
+internal fun returnDayEdges(grid: PDF239Grid, periods: List<PDFGlyph>, dateY: Double): List<Double> {
+    val header = periods.first().cy
+    val top = grid.rules(header, grid.page.height).firstOrNull {
+        grid.inspect()
+        periods.first().cx in it.x1..it.x2
+    }?.y1 ?: header
+    val borders = grid.page.lines.filter {
+        grid.inspect()
+        it.vertical && (it.y1 <= top + 0.8 && it.y2 >= header - 0.8 || dateY in it.y1..it.y2)
+    }
+    return (0..5).map { day ->
+        val index = day * 8
+        val before = periods.getOrNull(index - 1)?.cx ?: (2 * periods[0].cx - periods[1].cx)
+        val after = periods.getOrNull(index)?.cx ?: (2 * periods.last().cx - periods[periods.lastIndex - 1].cx)
+        val middle = (before + after) / 2
+        borders.asSequence().filter {
+            grid.inspect()
+            before < it.x1 && it.x1 < after
+        }.minByOrNull { abs(it.x1 - middle) }?.x1 ?: middle
+    }
+}
+
 fun PDF239SpecialScheduleParser.parseReturnPage(
     page: PDFPageLayout,
     schoolYear: Int,
@@ -88,10 +113,12 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
         .mapNotNull { run -> date(run.text, schoolYear, slash = true)?.let { SpecialDateLabel(run, it) } }
     val dates = returnDateHeadings(candidates, headerY - page.height / 20) { it.run.cy }.sortedBy { it.run.cx }
     if (dates.size != 5 || dates.distinctBy { it.day }.size != 5) throw unsupported(Stage.calendarDates, Branch.b401)
-    for ((label, group) in dates.zip(periods.chunked(8))) {
-        val left = group.first().cx - (group[1].cx - group.first().cx) / 2
-        val right = group.last().cx + (group.last().cx - group[6].cx) / 2
-        if (label.run.box.left < left || label.run.box.right > right) throw unsupported(Stage.calendarDates, Branch.b401)
+    val grid = PDF239Grid(page, check)
+    val edges = returnDayEdges(grid, periods, dates.first().run.cy)
+    for ((index, label) in dates.withIndex()) {
+        if (label.run.box.left < edges[index] || label.run.box.right > edges[index + 1]) {
+            throw unsupported(Stage.calendarDates, Branch.b401)
+        }
     }
     if (!namesDedicatedDay(page, dates.map { it.day })) throw unsupported(Stage.periodHeading, Branch.b400)
     val ordinaryTimes = Times(
@@ -108,7 +135,6 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
     val classRuns = leftColumns.filter { it.cx >= gradeMax && returnClassPattern.matches(it.text) }.sortedBy { it.cy }
     if (grades.size != 6 || classRuns.size != 17) throw unsupported(Stage.classLabel, Branch.b399)
 
-    val grid = PDF239Grid(page)
     val dividers = SpecialDividers(page, 1, isReturn = true)
     val firstClass = classRuns[0]
     val firstClassCell = grid.box(firstClass.cx, firstClass.cy)
@@ -118,7 +144,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
         throw ambiguous(Stage.gradeLabel, if (farFromGrade) Branch.b398 else Branch.b436)
     }
     val classRows = returnClassRows(page, grid, classRuns, periods, gradeOwners)
-    val (contentTop, lowerHeadings) = returnContentBand(page, firstClass, classRows.first(), periods, check)
+    val (contentTop, lowerHeadings) = returnContentBand(grid, firstClass, classRows.first(), periods, check)
     val seenClasses = mutableSetOf<String>()
     val result = mutableListOf<SpecialScheduleLesson>()
     var fullScopeProven = true
@@ -146,7 +172,7 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
                         contentTop = contentTop, headings = periods + lowerHeadings, periodXs = periodXs,
                     )
                     result += lessons(
-                        page, box, label.day, name, period, periodXs, dayTimes, pageNumber = 1,
+                        grid, box, label.day, name, period, periodXs, dayTimes, pageNumber = 1,
                         contentTop = contentTop, geometry = target, dayIndex = dayIndex,
                     )
                 }
@@ -279,11 +305,16 @@ internal fun returnClassRows(
 private fun namesDedicatedDay(page: PDFPageLayout, days: List<LocalDate>): Boolean {
     val note = PDF239SchoolParser.key(PDF239Grid.rows(page.glyphs).flatten().text())
         .replace("～", "~").replace("〜", "~")
-    val (special, start) = days
-    val end = days.last()
-    return start.month == end.month &&
-        "${special.monthValue}月${special.dayOfMonth}日の時間割は以下のとおり" in note &&
-        "${start.monthValue}月${start.dayOfMonth}日~${end.dayOfMonth}日は通常の授業日どおりの授業時間" in note
+    val special = days.first()
+    if ("${special.monthValue}月${special.dayOfMonth}日の時間割は以下のとおり" !in note) return false
+    val ordinary = days.drop(1)
+    val ranges = ordinaryRange.findAll(note).toList()
+    return ranges.isNotEmpty() && ranges.all { range ->
+        val (month, start, end) = range.destructured
+        val interval = start.toInt()..end.toInt()
+        interval.first >= 1 && interval.last <= ordinary.first().lengthOfMonth() &&
+            ordinary.all { it.monthValue == month.toInt() && it.dayOfMonth in interval }
+    }
 }
 
 /**
@@ -293,17 +324,18 @@ private fun namesDedicatedDay(page: PDFPageLayout, days: List<LocalDate>): Boole
  * This does not filter lesson strings or alter original cell/span geometry.
  */
 fun PDF239SpecialScheduleParser.returnContentBand(
-    page: PDFPageLayout,
+    grid: PDF239Grid,
     firstClass: Run,
     classCell: PDFBox,
     periods: List<PDFGlyph>,
     check: () -> Unit,
 ): ReturnContentBand {
-    val grid = PDF239Grid(page)
+    val page = grid.page
     val unchanged = ReturnContentBand(classCell.top, emptyList())
     val (firstColumn, lastColumn) = try {
         listOf(periods.first(), periods.last()).map { grid.column(it.cx, firstClass.cy) }
-    } catch (_: PDFParseError) {
+    } catch (error: PDFParseError) {
+        if (error.code != Code.unsupported) throw error
         return unchanged
     }
     // Use the first strokes below the headings. A later lesson divider cannot

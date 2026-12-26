@@ -29,6 +29,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithColum
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithMergedClassHeader
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithSplitCell
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithUnevenGradeBands
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -236,9 +237,7 @@ class SpecialScheduleTest {
             val withNote = missing.adding("備考", 740.0, 70.0).adding("4/6", 790.0, 70.0)
             if (expected.recovery == null) {
                 assertSameSchedule(expected, read(higherDate))
-                val dates = listOf(1, 2, 4, 5, 6).map { "2026-04-0$it" }
-                val scopes = expected.scopes!!.map { it.copy(dates = dates) }
-                assertSameSchedule(expected.copy(coveredDates = dates, scopes = scopes), read(withNote))
+                assertEquals(Branch.b400, assertFailsWith<PDFParseError> { read(withNote) }.branch)
             } else {
                 assertFailsWith<PDFParseError> { read(higherDate) }
                 // Recovery checks the printed end of the normal-time range against the latest date.
@@ -257,6 +256,92 @@ class SpecialScheduleTest {
         }
         checkPage(returnPageWithSplitCell(), 7) { parse(it, examReturn) }
         checkPage(RecoveryFixtures.pages("return-merged").single(), 5) { recover(it, examReturn) }
+    }
+
+    @Test
+    fun returnDatesFitAgainstEitherRuledEdgeButCannotStraddleIt() {
+        fun checkPage(base: PDFPageLayout, count: Int, read: (PDFPageLayout) -> SpecialScheduleAnalysis) {
+            val expected = read(base)
+            assertEquals((1..8).toSet(), expected.periodTimes.keys)
+            assertEquals(count, expected.lessons.size)
+            for (day in 0..4) {
+                val left = 140.0 + day * 320
+                val right = left + 320
+                fun moved(x: Double) = base.copy(glyphs = base.glyphs.map {
+                    if (it.y == 70.0 && it.x in left..right) it.copy(x = x + (it.x - left - 10)) else it
+                })
+                for (x in listOf(left, right - 16, right - 12)) assertSameSchedule(expected, read(moved(x)))
+                for (x in listOf(left - 4, right - 8)) assertFailsWith<PDFParseError> { read(moved(x)) }
+            }
+        }
+        checkPage(returnPageWithSplitCell(), 7) { parse(it, examReturn) }
+        checkPage(RecoveryFixtures.pages("return-merged").single(), 5) { recover(it, examReturn) }
+    }
+
+    @Test
+    fun onlyMissingDayBordersUsePeriodCentres() {
+        val base = returnPageWithSplitCell().withoutLines { it.vertical && it.x1 == 780.0 }
+        val periods = PDF239SpecialScheduleParser.periodHeader(base, "12345678", 5)
+        val expected = listOf(140.0, 460.0, 772.0, 1100.0, 1420.0, 1740.0)
+        assertEquals(expected, returnDayEdges(PDF239Grid(base), periods, 72.0))
+        val ruled = base.copy(lines = base.lines + PDFRule(784.0, 60.0, 784.0, 80.0))
+        assertEquals(expected.map { if (it == 772.0) 784.0 else it }, returnDayEdges(PDF239Grid(ruled), periods, 72.0))
+    }
+
+    @Test
+    fun everyOrdinaryDateUsesThePrintedIntervalRegardlessOfColumnOrder() {
+        val base = returnPageWithSplitCell()
+        val expected = parse(base, examReturn)
+        assertEquals(7, expected.lessons.size)
+        assertEquals((1..8).toSet(), expected.periodTimes.keys)
+        val reordered = returnPageWithSplitCell(listOf(1, 4, 5, 2, 3))
+        val input = reordered.copy(glyphs = reordered.glyphs.filterNot { it.y == 670.0 } + base.glyphs.filter { it.y == 670.0 })
+        val lessons = expected.lessons.map { if (it.date == "2026-04-02") it.copy(date = "2026-04-04") else it }
+        assertSameSchedule(expected.copy(lessons = lessons), parse(input, examReturn))
+        for (days in listOf(listOf(1, 3, 2, 5, 6), listOf(1, 2, 3, 6, 5))) {
+            assertEquals(Branch.b400, failure(returnPageWithSplitCell(days), examReturn).branch)
+        }
+    }
+
+    @Test
+    fun shuffledCellsShareOneHeightIndexPerPage() {
+        val base = returnPageWithSplitCell()
+        val drawing = SpecialDrawing(ordered = false)
+        for (row in 0 until 17) for (column in 0 until 40) {
+            for ((line, text) in listOf("科目$column", "担当$row", "教室甲").withIndex()) {
+                drawing.write(text, 145.0 + column * 40, 123.0 + row * 25 + line * 7, 3.0, 4.0)
+            }
+        }
+        val full = base.copy(
+            glyphs = base.glyphs.filterNot { it.x >= 140 && it.y in 120.0..545.0 } +
+                drawing.page(base.width, base.height).glyphs,
+            lines = base.lines.filterNot { it.horizontal && it.y1 == 332.5 }.map {
+                if (it.vertical && it.y1 == 145.0) it.copy(y1 = 110.0) else it
+            },
+        )
+        for ((page, kind, count) in listOf(Triple(full, examReturn, 680), Triple(examPage(1), exam, 15))) {
+            val expected = parse(page, kind)
+            assertEquals(count, expected.lessons.size)
+            assertEquals((1..kind.periodCount).toSet(), expected.periodTimes.keys)
+            val shuffled = page.glyphs.shuffled(Random(17))
+            val counted = object : AbstractList<PDFGlyph>() {
+                override val size = shuffled.size
+                var reads = 0
+                override fun get(index: Int): PDFGlyph {
+                    // Eight passes for page validation, headings and structure, one for the height index.
+                    check(++reads <= size * 9)
+                    return shuffled[index]
+                }
+            }
+            assertSameSchedule(expected, parse(page.copy(glyphs = counted), kind))
+        }
+        var checks = 0
+        val error = assertFailsWith<PDFParseError> {
+            SpecialScheduleParser.parse(listOf(full), examReturn, "fictional", "fictional.pdf") {
+                if (++checks == 30) throw PDFParseError(Code.cancelled)
+            }
+        }
+        assertEquals(Code.cancelled, error.code)
     }
 
     @Test
