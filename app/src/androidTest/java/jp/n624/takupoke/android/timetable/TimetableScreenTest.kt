@@ -1,22 +1,34 @@
 package jp.n624.takupoke.android.timetable
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -28,11 +40,20 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowInfoTrackerDecorator
+import androidx.window.layout.WindowLayoutInfo
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.android.home.HomeDocumentActions
+import jp.n624.takupoke.android.home.HomeView
 import jp.n624.takupoke.android.shell.AppNavigation
 import jp.n624.takupoke.android.shell.ContentView
 import jp.n624.takupoke.android.shell.LocalNavigator
@@ -47,13 +68,19 @@ import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
 import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeTimestamp
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.schoolYear
+import jp.n624.takupoke.core.common.write
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
+import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.mapping.MappingRule
 import jp.n624.takupoke.core.mapping.MappingRules
+import jp.n624.takupoke.core.mapping.SavedMapping
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.materials.MaterialRecord
@@ -70,6 +97,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableSchedule
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -592,6 +620,287 @@ class TimetableScreenTest {
         compose.waitForIdle()
         assertTrue(state.noticesExpanded)
         compose.onNodeWithTag("timetable-warning-timetable").assertExists()
+    }
+
+    @Test fun calendarAndConsecutivePullsMoveExactlyOneWeekEach() {
+        val start = monday.plusWeeks(4)
+        state.week = start
+        show()
+        val calendar = compose.onNodeWithTag("timetable-week-calendar")
+        scrollTo("timetable-week-calendar")
+        calendar.assertContentDescriptionEquals("5月10日から5月16日").performClick()
+        compose.onNodeWithTag("timetable-week-picker-confirm").assertIsEnabled()
+        compose.onNodeWithText("キャンセル").performClick()
+        assertEquals(start, state.week)
+        compose.onNodeWithTag("timetable-week-next").performClick()
+        calendar.assertContentDescriptionEquals("5月17日から5月23日")
+        compose.onNodeWithTag("timetable-week-previous").performClick()
+        scrollTo("timetable-week-grid")
+        val grid = compose.onNodeWithTag("timetable-week-grid")
+        grid.performTouchInput { swipe(centerLeft, centerLeft + Offset(width * 0.05f, 0f), 200) }
+        assertEquals(start, state.week)
+        // Start at the left edge so that no horizontal scrolling is needed before the pull.
+        compose.mainClock.autoAdvance = false
+        try {
+            for (step in 1..3) {
+                grid.performTouchInput { swipe(Offset(width * .1f, 40f), Offset(width * .9f, 40f), 110) }
+                compose.mainClock.advanceTimeBy(96)
+                assertEquals(start.minusWeeks(step.toLong()), state.week)
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
+        val scroll = grid.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        grid.performSemanticsAction(SemanticsActions.ScrollBy) { it(scroll.maxValue(), 0f) }
+        grid.performTouchInput { swipe(Offset(width * .9f, 40f), Offset(width * .1f, 40f), 200) }
+        compose.waitForIdle()
+        assertEquals(start.minusWeeks(2), state.week)
+        scrollTo("timetable-week-calendar")
+        calendar.assertContentDescriptionEquals("4月26日から5月2日")
+    }
+
+    @Test fun coverageRequiresBothSchoolYearsEvenWhenSundayAloneIsMissing() {
+        val day = LocalDate.of(2029, 3, 30)
+        val screen = TimetableScreenState(day)
+        val years = mutableStateOf(setOf(2028))
+        compose.setContent {
+            AppContent(app.data) {
+                CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                    val events = EventsSource(load = SourceLoad(ready = true), savedYears = years.value)
+                    TimetableScreen(sources.copy(events = events), settings, PersonalEventsState(), destinations, { day }, screen)
+                }
+            }
+        }
+        scrollTo("timetable-week-calendar")
+        compose.onNodeWithTag("timetable-week-calendar").assertContentDescriptionEquals("3月26日から4月1日")
+        scrollTo("timetable-week-notice-disclosure")
+        compose.onNodeWithTag("timetable-week-notice-disclosure").performClick()
+        val warning = compose.onNodeWithTag("timetable-warning-events-coverage")
+        for (saved in listOf(setOf(2028), setOf(2029), setOf(2028, 2029))) {
+            compose.runOnIdle { years.value = saved }
+            val missing = (0L..6L).map { day.minusDays(4).plusDays(it) }.filter { it.schoolYear !in saved }
+            if (missing.isEmpty()) {
+                warning.assertDoesNotExist()
+            } else {
+                warning.assertExists()
+                compose.onNode(hasText(JapaneseDateDisplay.dateList(missing)) and hasAnyAncestor(hasTestTag("timetable-warning-events-coverage")))
+                    .performScrollTo().assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test fun smallAndNearLimitMappingsResolveInTheDisplayedWeek() {
+        val current = mutableStateOf(sources)
+        show { current.value }
+        for (size in listOf(25, 9991)) {
+            val fixture = MappingRules(List(size) { index ->
+                MappingRule(if (index == size - 1) "架空科目A" else "略号$index", "架空正式科目$index")
+            }, emptyList(), emptyList())
+            val saved = SavedMapping(
+                SampleData.revision("rules$size"), "v1", 2, "tag", "a".repeat(64), "2032-04-01T00:00:00Z", Instant.EPOCH, fixture,
+            )
+            val store = app.data.database.school
+            store.write("mapping/saved", SavedMapping.serializer(), saved)
+            val model = MappingModel(store, app.data.scope, app.network)
+            onMain { model.loadIfNeeded() }
+            waitUntil("saved rules loaded") { model.state.value.ready }
+            val loaded = checkNotNull(model.current)
+            assertEquals(saved, loaded)
+            val rules = loaded.rules
+            fun checkMemory() {
+                val heap = Runtime.getRuntime()
+                val used = heap.totalMemory() - heap.freeMemory()
+                assertTrue("Heap after $size rules: $used", used in 1L until heap.maxMemory())
+                assertTrue(android.os.Debug.getPss() > 0)
+            }
+            checkMemory()
+            repeat(5) { batch ->
+                repeat(40) { offset ->
+                    val index = size - 1 - (batch * 40 + offset) % size
+                    assertEquals("架空正式科目$index", rules.applying(TimetableLessonNames(
+                        rules.subjects[index].alias, "", "",
+                    ), className).subjectFullName)
+                }
+            }
+            compose.runOnIdle { current.value = sources.copy(mapping = loaded) }
+            scrollTo("timetable-week-grid")
+            compose.onNodeWithTag("timetable-card-$monday-1").performClick()
+            compose.onNode(hasText("科目") and hasText("架空正式科目${size - 1}")).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("timetable-detail-close").performClick()
+            checkMemory()
+        }
+    }
+
+    private fun homeAndWeek(input: () -> TimetableSources): () -> Unit {
+        val home = mutableStateOf(true)
+        onMain { app.data.preferences.timetableSelectedClasses.value = className }
+        compose.setContent {
+            AppContent(app.data) {
+                CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                    if (home.value) {
+                        HomeView(input(), HomeDocumentActions({}, {}, {}), null, { home.value = false }, {})
+                    } else {
+                        TimetableScreen(input(), settings, PersonalEventsState(), destinations, { SampleData.today })
+                    }
+                }
+            }
+        }
+        return { compose.runOnIdle { home.value = false } }
+    }
+
+    private fun currentSources(): TimetableSources {
+        val day = SampleData.today
+        val pdf = checkNotNull(sources.timetable).copy(
+            schoolYear = day.schoolYear, term = if (SchoolDataPeriod.current().half == 1) "前期" else "後期",
+            lessons = listOf(lesson(1, "架空科目A").copy(weekday = day.dayOfWeek.value)),
+        )
+        return sources.copy(
+            materials = MaterialLibraryState(pdfAnalyses = mapOf(MaterialKind.timetable.rawValue to pdf)),
+            specials = sources.specials.copy(ready = true),
+            events = EventsSource(SourceLoad(ready = true), savedYears = setOf(day.schoolYear)),
+        )
+    }
+
+    @Test fun homeAndWeekKeepDetailsDuringChecksAndCloseOnlyOnSavedReplacement() {
+        val input = mutableStateOf(currentSources())
+        val week = homeAndWeek { input.value }
+        val detail = compose.onNodeWithTag("timetable-detail")
+        fun replace(subject: String, nextName: String) {
+            detail.assertIsDisplayed()
+            compose.onNode(hasText("科目") and hasText(subject)).performScrollTo().assertIsDisplayed()
+            val saved = input.value
+            compose.runOnIdle { input.value = saved.copy(materialsLoad = SourceLoad(ready = true, busy = true)) }
+            detail.assertIsDisplayed()
+            compose.runOnIdle { input.value = saved }
+            detail.assertIsDisplayed()
+            val pdf = checkNotNull(saved.timetable)
+            val changed = pdf.copy(
+                sourceDigest = nextName,
+                lessons = listOf(pdf.lessons.single().copy(names = TimetableLessonNames(nextName, "架空教員A", "架空教室A"))),
+            )
+            compose.runOnIdle {
+                input.value = saved.copy(materials = saved.materials.copy(pdfAnalyses = mapOf(MaterialKind.timetable.rawValue to changed)))
+            }
+            detail.assertDoesNotExist()
+            compose.await(shows(nextName))
+        }
+        compose.onNodeWithText("学校行事は未取得です。").assertDoesNotExist()
+        compose.tap("home-lesson-row")
+        replace("架空科目A", "架空科目B")
+        compose.runOnIdle { input.value = input.value.copy(events = input.value.events.copy(savedYears = emptySet())) }
+        compose.onNodeWithText("学校行事は未取得です。").performScrollTo().assertIsDisplayed()
+        week()
+        scrollTo("timetable-week-grid")
+        compose.onNodeWithTag("timetable-card-${SampleData.today}-1").performClick()
+        replace("架空科目B", "架空科目C")
+    }
+
+    @Test fun roomChangeHasBothRoomsReasonAndTimestampFromAllThreeRoutes() {
+        val before = currentSources()
+        val change = ScheduleChange(
+            SampleData.today.toString(), className, "1", "", "架空科目A", "架空教員A", "架空移動先B",
+            "", "", "", reason = "架空点検", updated = ChangeTimestamp("2032/04/02 08:05", true),
+        )
+        val input = before.copy(materials = before.materials.copy(changeAnalysis = sources.changes!!.copy(
+            defaultYear = SampleData.today.schoolYear, records = listOf(change),
+        )))
+        val week = homeAndWeek { input }
+        val rooms = mutableListOf<Pair<List<String>?, String?>>()
+        fun inspect(tag: String) {
+            compose.onNodeWithTag(tag).assert(shows("架空移動先B")).performClick()
+            compose.onNode(hasText("変更理由") and hasText("架空点検")).performScrollTo().assertIsDisplayed()
+            compose.onNode(hasText("この変更の更新日時") and hasText("2032年4月2日 08:05")).performScrollTo().assertIsDisplayed()
+            val room = compose.onNodeWithTag("change-detail-room").performScrollTo().assertIsDisplayed().fetchSemanticsNode().config
+            rooms += room.getOrNull(SemanticsProperties.ContentDescription) to room.getOrNull(SemanticsProperties.StateDescription)
+            compose.onNodeWithTag("timetable-detail-close").performClick()
+        }
+        inspect("home-lesson-row")
+        week()
+        scrollTo("timetable-week-grid")
+        inspect("timetable-card-${SampleData.today}-1")
+        scrollTo("change-list-row")
+        inspect("change-list-row")
+        assertEquals(List(3) { listOf("教室、変更前、架空教室A、変更後、架空移動先B") to "変更前は通常時間割から補完" }, rooms)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Suppress("RestrictedApi", "INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+    @Test fun activeHingesMoveThePaneAndItsControlsAndFlattenAgain() {
+        val size = mutableStateOf(DpSize(1180.dp, 820.dp))
+        val info = MutableStateFlow(WindowLayoutInfo(emptyList()))
+        val origin = android.graphics.Rect()
+        fun fold(vertical: Boolean) {
+            val rect = android.graphics.Rect(origin)
+            if (vertical) {
+                rect.left = origin.centerX() - 4
+                rect.right = origin.centerX() + 4
+            } else {
+                rect.top = origin.centerY() - 4
+                rect.bottom = origin.centerY() + 4
+            }
+            val hinge = object : FoldingFeature {
+                override val bounds = rect
+                override val isSeparating = true
+                override val state = FoldingFeature.State.HALF_OPENED
+                override val occlusionType = FoldingFeature.OcclusionType.FULL
+                override val orientation = if (vertical) FoldingFeature.Orientation.VERTICAL else FoldingFeature.Orientation.HORIZONTAL
+            }
+            info.value = WindowLayoutInfo(listOf(hinge))
+        }
+        WindowInfoTracker.overrideDecorator(object : WindowInfoTrackerDecorator {
+            override fun decorate(tracker: WindowInfoTracker): WindowInfoTracker = object : WindowInfoTracker by tracker {
+                override fun windowLayoutInfo(activity: android.app.Activity) = info
+            }
+        })
+        try {
+            compose.setContent {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+                    AppContent(app.data) {
+                        CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                            Box(Modifier.fillMaxSize().testTag("fold-host").onGloballyPositioned {
+                                val p = it.positionInWindow()
+                                origin.set(p.x.toInt(), p.y.toInt(), p.x.toInt() + it.size.width, p.y.toInt() + it.size.height)
+                            }) {
+                                TimetableScreen(sources, settings, PersonalEventsState(), destinations, { monday }, state)
+                            }
+                        }
+                    }
+                }
+            }
+            fun frame(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            val pane = "timetable-side-pane"
+            val flat = frame(pane)
+            val left = frame("fold-host").left
+            compose.runOnIdle { fold(true) }
+            val book = frame(pane)
+            assertEquals(left + origin.width() / 2f + 4f, book.left, 2f)
+            assertEquals(left + origin.width() / 2f - 4f, frame("timetable-list").right, 2f)
+            scrollTo("timetable-week-grid")
+            compose.onNodeWithTag("timetable-card-$monday-1").performClick()
+            assertTrue(frame("timetable-detail").left >= book.left)
+            compose.onNodeWithTag("timetable-detail-close").performClick()
+            compose.runOnIdle { info.value = WindowLayoutInfo(emptyList()) }
+            assertEquals(flat.left, frame(pane).left, 1f)
+            compose.runOnIdle { size.value = DpSize(820.dp, 1180.dp) }
+            val top = frame("fold-host").top
+            compose.runOnIdle { fold(false) }
+            val lower = frame(pane)
+            assertEquals(top + origin.height() / 2f + 4f, lower.top, 2f)
+            scrollTo("timetable-week-grid")
+            assertTrue(frame("timetable-week-grid").bottom <= lower.top - 7f)
+            for (tag in listOf("timetable-class-selection", "timetable-week-calendar")) {
+                assertTrue(frame(tag).top >= lower.top)
+            }
+            compose.onNodeWithTag("timetable-week-next").performClick()
+            assertEquals(monday.plusWeeks(1), state.week)
+            compose.onNodeWithTag("timetable-week-calendar").assertContentDescriptionEquals("4月19日から4月25日")
+            compose.runOnIdle { info.value = WindowLayoutInfo(emptyList()) }
+            assertTrue(frame("timetable-week-calendar").right <= frame(pane).left)
+            assertEquals(monday.plusWeeks(1), state.week)
+        } finally {
+            WindowInfoTracker.reset()
+        }
     }
 
     @Test

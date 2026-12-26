@@ -303,4 +303,118 @@ class ChangeWorkbookEditorTest {
         apply()
         assertTrue(saved.single().second.isEmpty())
     }
+
+    @Test fun invalidWeekdayAndMissingDateHeaderExplainBothFailures() {
+        show(review(valid, withoutYear.toMutableList().apply { set(0, "2"); set(3, "月") }))
+        await("change-pending-row-count")
+        click("change-group-weekdayMismatch-3-3")
+        click("change-editor-row-3")
+        await("change-editor-form-3")
+        compose.onNode(hasText(tr("%@　%@", "曜日", tr("曜日と月日が一致しないか、曜日の表記を確認できません。内容を確認して修正できます。"))))
+            .assertIsDisplayed()
+        repeat(2) { Espresso.pressBack() }
+        expandLayout()
+        reveal("change-editor-header-2")
+        compose.onNodeWithTag("change-editor-header-2").performTextReplacement("INVALID")
+        Espresso.closeSoftKeyboard()
+        compose.waitUntil(10_000) { draft.isVerified }
+        assertEquals("INVALID", draft.view.table.headers[2])
+        compose.onNodeWithTag("change-apply").assertIsNotEnabled()
+        expandLayout()
+        val preview = hasText(tr("時間割のプレビュー"))
+        compose.onNodeWithTag("detail-list").performScrollToNode(preview)
+        compose.onNode(preview).performClick()
+        await("change-preview-error")
+        compose.onNodeWithTag("change-preview-error")
+            .assertTextEquals(tr("必要な見出し（学 年・学科・クラス・月日）がないか、見出しが重複しています。"))
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun aRemovedColumnCannotSupplyAPreviousEdit() {
+        show(review(valid, conflicts = setOf(2)) { table ->
+            listOf(ChangeEdits.Entry(7, table.original(2), 1, ChangeRowEdit(mapOf(6 to "架空旧科目")), mapOf(6 to "旧科目欄")))
+        })
+        await("change-pending-row-count")
+        compose.onNodeWithTag("change-pending-row-count").assertTextEquals(tr("あと%lld行の確認が必要です。", 1))
+        compose.onNodeWithTag("change-apply").assertIsNotEnabled()
+        click("change-editor-row-2")
+        await("change-editor-form-2")
+        val warning = hasText(tr("以前の修正を適用する列を確認できません。現在の項目に修正値を入力してください。"))
+        compose.onNode(warning).assertIsDisplayed()
+        compose.onNode(hasText(tr("以前の%lld行目の修正を使う", 7))).assertIsNotEnabled()
+        compose.onNode(hasText(tr("この行の入力を使う"))).performClick()
+        compose.onNode(warning).assertDoesNotExist()
+        Espresso.pressBack()
+        apply()
+        assertEquals(emptySet<Int>(), saved.single().first.conflicts)
+        assertTrue(saved.single().second.isEmpty())
+    }
+
+    @Test fun largeReviewAcceptsNewInputAndClosesDuringVerification() {
+        val original = review(withoutYear)
+        val waiting = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>()
+        val release = java.util.concurrent.Semaphore(0)
+        val rows = object : AbstractList<List<String>>() {
+            override val size = 4001
+            override fun get(index: Int): List<String> {
+                if (index == 2000 && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                    waiting.getAndSet(null)?.let {
+                        it.countDown()
+                        check(release.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                }
+                return when (index) {
+                    0 -> headers
+                    1 -> withoutYear
+                    else -> valid.dropLast(1) + "架空科目$index"
+                }
+            }
+        }
+        val view = original.copy(table = original.table.copy(rows = rows))
+        val preview = ChangePreview("架空.xlsx", 2032, emptyList(), emptyList(), editor = view)
+        draft = ChangeEditorDraft(preview, view)
+        compose.setContent {
+            TakupokeTheme {
+                if (visible.value) ChangeWorkbookEditorView(
+                    draft, ChangeEditorStatus(), ChangeEditorActions(dismiss = { visible.value = false }), ChangePresentation::source,
+                )
+            }
+        }
+        fun duringScan(start: () -> Unit, interact: () -> Unit) {
+            val reached = java.util.concurrent.CountDownLatch(1)
+            waiting.set(reached)
+            try {
+                start()
+                compose.mainClock.advanceTimeBy(320)
+                assertTrue(reached.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                assertFalse(draft.isVerified)
+                interact()
+            } finally {
+                release.release()
+            }
+        }
+        await("change-pending-row-count")
+        assertEquals(setOf(2), draft.pending)
+        click("change-group-year-0-2")
+        click("change-editor-row-2")
+        reveal("change-editor-field-0", "change-editor-form-2")
+        val grade = compose.onNodeWithTag("change-editor-field-0")
+        duringScan({ grade.performTextReplacement("3") }) {
+            grade.performTextReplacement("1")
+            assertEquals("1", draft.edit(2).values[0])
+        }
+        Espresso.closeSoftKeyboard()
+        repeat(2) { Espresso.pressBack() }
+        awaitApply()
+        assertEquals(4000, draft.result?.recordCount)
+        assertTrue(draft.pending.isEmpty())
+        expandLayout()
+        reveal("change-editor-header-6")
+        duringScan({ compose.onNodeWithTag("change-editor-header-6").performTextReplacement("変更後9") }) {
+            compose.onNodeWithTag("change-apply").assertIsNotEnabled()
+            compose.onNode(hasText(tr("閉じる"))).performClick()
+            compose.onNodeWithTag("change-apply").assertDoesNotExist()
+        }
+        compose.runOnIdle { assertFalse(draft.isVerified) }
+    }
 }
