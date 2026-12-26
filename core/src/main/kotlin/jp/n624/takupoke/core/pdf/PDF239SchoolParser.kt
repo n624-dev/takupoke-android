@@ -158,9 +158,10 @@ object PDF239SchoolParser {
 
         /**
          * Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson.
-         * The limit stays below a third, which a joint lesson can fill in a row with one other lesson.
+         * The limit stays below a third, which a joint lesson can fill in a row with one other lesson,
+         * and allows a point for lines that are drawn slightly apart.
          */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 10 < height * 3 && claims.any {
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && (overlap + 1) * 10 < height * 3 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }
@@ -173,7 +174,8 @@ object PDF239SchoolParser {
         }.minOfOrNull { it.y1 } ?: return row
         var reached = row.right
         for (rule in rules.filter { abs(it.y1 - bottom) <= 0.5 }.sortedBy { it.x1 }) {
-            if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
+            // Clipped strokes can leave small gaps in the rule.
+            if (rule.x1 <= reached + 3) reached = maxOf(reached, rule.x2)
         }
         if (reached < right - 0.8) return row
         // Some exports start the lesson columns below an empty band shared with the class label.
@@ -200,6 +202,8 @@ object PDF239SchoolParser {
             val beyond = first >= common
             if (first == row.bottom || beyond && first > row.bottom - 2) return@mapIndexed row.copy(bottom = first)
             val x = header[column].cx
+            detachedBelow(grid, x, rules(x).filter { it <= maxOf(common, row.bottom) + 0.8 }.sorted().toList())
+                ?.let { return@mapIndexed row.copy(bottom = it) }
             // Keep blank subdivisions down to the shared rule, even with separately drawn cell borders.
             val shared = rules(x).any { abs(it - common) <= 0.8 }
             // The class label ends there too, so a merged subdivision still belongs to the row.
@@ -235,6 +239,19 @@ object PDF239SchoolParser {
             row.copy(bottom = straddling?.let { minOf(it.bottom, row.bottom) } ?: first)
         }
     }
+
+    /** The rule above a narrow blank strip that separates another box from the lessons, when both side borders stop there. */
+    private fun detachedBelow(grid: PDF239Grid, x: Double, cuts: List<Double>): Double? =
+        cuts.zipWithNext().firstOrNull { (top, bottom) ->
+            if (bottom - top !in 3.0..10.0) return@firstOrNull false
+            try {
+                val strip = grid.box(x, (top + bottom) / 2)
+                val lower = grid.box(x, bottom + 1)
+                strip.left < lower.left - 0.5 && lower.right + 0.5 < strip.right && grid.glyphs(strip).isEmpty()
+            } catch (_: PDFParseError) {
+                false
+            }
+        }?.first
 
     private fun className(grid: PDF239Grid, classBox: PDFBox, glyphs: List<PDFGlyph>, y: Double): String {
         val label = key(glyphs.text())
