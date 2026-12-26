@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Instrumentation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
-import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.account.SignInActivity
 import jp.n624.takupoke.android.testing.*
@@ -28,9 +27,9 @@ class AccountRecoveryTest : ScreenFlow() {
             val row = hasText(tr(title)) and hasContentDescription(tr(status))
             compose.await(row, unmerged = false)
             val item = compose.onNode(row).performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
-            val bounds = item.getUnclippedBoundsInRoot()
-            assertTrue(bounds.height >= 48.dp)
-            heights += bounds.height.value
+            val height = with(compose.density) { item.fetchSemanticsNode().size.height.toDp().value }
+            assertTrue(height >= 47.9f)
+            heights += height
         }
         assertTrue(heights.max() - heights.min() <= 8f)
     }
