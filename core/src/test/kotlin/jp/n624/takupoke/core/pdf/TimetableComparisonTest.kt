@@ -7,7 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 class TimetableComparisonTest {
-    private enum class Feature { SHIFT, JOINT_GAP, UNEVEN_BOTTOM, LOWER_BAND, LABEL_END, UPPER_BAND }
+    private enum class Feature { SHIFT, JOINT_GAP, UNEVEN_BOTTOM, LOWER_BAND, LABEL_END, UPPER_BAND, NOTES, SECOND_TABLE }
 
     private data class Lesson(val group: String, val day: Int, val period: Int, val text: String)
     private data class Cell(val rows: IntRange, val columns: IntRange, val top: Double, val bottom: Double)
@@ -138,6 +138,29 @@ class TimetableComparisonTest {
                 column += width
             }
             vertical(x(40), start, previousEnd)
+            val base = maxOf(labelEnd, bandEnd, edges.last())
+            if (Feature.NOTES in features) {
+                repeat(random.nextInt(1, 6)) {
+                    glyphs += PDFGlyph("NOTE$it", x(random.nextInt(0, 38)), base + random.nextInt(3, 14), 30.0, 6.0)
+                }
+                // An open box around the notes continues the outer borders.
+                if (random.nextBoolean()) {
+                    vertical(x(0), base, base + 22)
+                    vertical(x(40), base, base + 22)
+                }
+            }
+            if (Feature.SECOND_TABLE in features) {
+                val top = base + 24
+                val rows = random.nextInt(1, 4)
+                for (row in 0..rows) horizontal(20.0, x(40), top + row * 14)
+                vertical(20.0, top, top + rows * 14)
+                vertical(50.0, top, top + rows * 14)
+                for (column in 0..40 step random.nextInt(1, 5)) vertical(x(column), top, top + rows * 14)
+                vertical(x(40), top, top + rows * 14)
+                for (row in 0 until rows) for (column in 0 until 40 step 4) {
+                    glyphs += PDFGlyph("T$row", x(column) + 4, top + row * 14 + 4, 10.0, 6.0)
+                }
+            }
             return PDFPageLayout(1100.0, 800.0, glyphs, rules)
         }
 
@@ -192,7 +215,7 @@ class TimetableComparisonTest {
         val misses = mutableListOf<String>()
         val extras = mutableListOf<String>()
         var firstPlainFailure: Int? = null
-        repeat(3000) { seed ->
+        repeat(4000) { seed ->
             val sample = Sample(seed)
             val pages = listOf(sample.layout())
             val results = parsers.mapValues { (version, parse) ->
