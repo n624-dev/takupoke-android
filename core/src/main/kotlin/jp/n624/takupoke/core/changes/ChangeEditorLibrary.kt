@@ -15,8 +15,15 @@ fun MaterialLibrary.changeEditor(
 ): ChangeWorkbookReview {
     val (record, file) = changeFile() ?: throw ChangeParseError(Code.invalidArchive)
     val personal = record.source.personalChanges?.takeIf { it.year == year }
+    // Older readers also saved the digest when reconciliation picked an unconfirmed header.
+    val stale = state.changeParseAttempt?.let {
+        it.sourceDigest == record.digest && it.defaultYear == year && it.failure?.code == Code.staleConfirmation
+    } == true
+    val anchor = personal?.rows?.reviewedHeaderRow
+    val confirmed = personal != null && personal.reviewedDigest == record.digest && !stale &&
+        (anchor == null || anchor == personal.layout.headerRow)
     val opened = try {
-        XLSXReader.editableWorkbook(file, personal?.layout, sheet, headerRow, personal?.reviewedDigest == record.digest, check)
+        XLSXReader.editableWorkbook(file, personal?.layout, sheet, headerRow, confirmed, check)
     } catch (failure: ChangeParseError) {
         if (failure.code != Code.missingSheet || personal == null || sheet != null) throw failure
         XLSXReader.editableWorkbook(file, layout = null, check = check).copy(requiresLayoutConfirmation = true)
@@ -77,7 +84,7 @@ fun MaterialLibrary.saveChangeEditor(
     val rows = table.savedEdits(expectedIdentity, expectedDigest, year, edits, check)
     val previous = state.changeAnalysis
     val needsEvidence = manual || edits.isNotEmpty() || view.edits.isNotEmpty() || previous?.manualNoticeEvidence != null
-    val decisions = TargetDecisions(view, edits, resolution, manual, check)
+    val decisions = TargetDecisions(view, edits, resolution, previous, manual, check)
     val analysis = ChangeAnalysis(record.digest, record.originalName, year, Instant.now(), resolution).copy(
         sourceModifiedAt = record.sourceModifiedAt,
         personalEdit = manual,
@@ -87,7 +94,7 @@ fun MaterialLibrary.saveChangeEditor(
             if (needsEvidence) table.manualNoticeEvidence(edits, view.edits, resolution.records, previous, year, check) else null,
     ).retainLastKnown(
         previous, excludedRows = decisions.excludedRows, check = check, undoneTargetRows = decisions.undoneRows,
-        undoneOriginals = decisions.undoneOriginals, excludedOriginals = decisions.excludedOriginals,
+        uniqueOriginalRows = decisions.uniqueOriginalRows,
     ).copy(excludedSourceRowCount = if (resolution.isEmpty) excludedRowCount(table, rows) else null)
     check()
     val source = record.source.copy(
@@ -116,37 +123,42 @@ private class TargetDecisions(
     view: ChangeWorkbookReview,
     edits: Map<Int, ChangeRowEdit>,
     resolution: ChangeResolution,
+    previous: ChangeAnalysis?,
     manual: Boolean,
     check: () -> Unit,
 ) {
     val excludedRows: Set<Int> = edits.filterValues { it.excluded }.keys
     val undoneRows: Set<Int>
-    val undoneOriginals: Set<String>
-    val excludedOriginals: Set<String>
+    val uniqueOriginalRows: Map<String, Int>
 
     init {
         val table = view.table
-        val targets = table.headers.indices.filter {
-            val name = ChangeNormalizer.text(table.headers[it])
-            name in ChangeNormalizer.requiredHeaders || ChangeNormalizer.token(name) in ChangeNormalizer.OptionalColumn.period.aliases
-        }
+        val before = targetColumns(view.baseline?.personal?.layout?.headers ?: table.headers)
+        val after = targetColumns(table.headers)
         undoneRows = if (!manual) emptySet() else view.edits.filter { (row, prior) ->
-            targets.any { it in prior.values && prior.values[it] != edits[row]?.values?.get(it) }
+            prior.values.any { (column, value) ->
+                val target = before.getOrNull(column)
+                target != null && (target != after.getOrNull(column) || value != edits[row]?.values?.get(column))
+            }
         }.keys
-        val needed = resolution.unresolved.isNotEmpty() && (undoneRows.isNotEmpty() || excludedRows.isNotEmpty())
+        val legacy = previous != null && (previous.version < 18 || previous.retainedRecords.any { it.parserVersion < 18 })
+        val needed = resolution.unresolved.isNotEmpty() && (legacy || undoneRows.isNotEmpty() || excludedRows.isNotEmpty())
         val headers = table.originalHeaders ?: table.headers
-        fun original(row: Int) = ChangeNormalizer.originalText(table.rows[row - 1], headers)
-        val counts = if (!needed) emptyMap() else table.rowIDs.groupingBy {
+        // Count all source rows, including unresolved and excluded copies of the same text.
+        uniqueOriginalRows = if (!needed) emptyMap() else table.rowIDs.groupBy {
             check()
-            original(it)
-        }.eachCount()
-        // Only a text that occurs once can be followed into another edition.
-        fun uniqueOriginals(rows: Set<Int>) = if (!needed) emptySet() else rows.mapNotNull {
-            check()
-            original(it).takeIf { text -> counts[text] == 1 }
-        }.toSet()
-        undoneOriginals = uniqueOriginals(undoneRows)
-        excludedOriginals = uniqueOriginals(excludedRows)
+            ChangeNormalizer.originalText(table.rows[it - 1], headers)
+        }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+    }
+
+    private fun targetColumns(headers: List<String>) = headers.map {
+        val name = ChangeNormalizer.text(it)
+        val period = ChangeNormalizer.OptionalColumn.period
+        when {
+            name in ChangeNormalizer.requiredHeaders -> name
+            ChangeNormalizer.token(name) in period.aliases -> period.rawValue
+            else -> null
+        }
     }
 }
 

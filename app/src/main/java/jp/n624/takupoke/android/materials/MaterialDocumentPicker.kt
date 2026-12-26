@@ -62,9 +62,9 @@ internal class PickedDocuments(private val context: Context) {
 
     @Synchronized fun addresses() = pending.values.map { it.selection.url }
 
-    @Synchronized fun releaseExpired(period: SchoolDataPeriod, files: FileServices) {
-        pending.entries.removeAll { it.value.period != period }
-        files.provider.releaseGrants(files.reservedGrants())
+    fun releaseExpired(period: SchoolDataPeriod, files: FileServices) {
+        synchronized(this) { pending.entries.removeAll { it.value.period != period } }
+        files.provider.releaseGrants(files.reservedGrants)
     }
 
     @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel) {

@@ -87,7 +87,7 @@ internal fun ChangeAnalysisContent(
             ActionRow(tr("同じファイルを再取得"), enabled = canRead, onClick = actions.refresh)
             ActionRow(
                 tr("ファイルを選び直す"),
-                enabled = state.operation.idle,
+                enabled = state.operation.idle && state.defaultYear != null,
                 accessibilityLabel = tr("時間割変更のファイルを選び直す"),
                 onClick = actions.chooseFile,
             )

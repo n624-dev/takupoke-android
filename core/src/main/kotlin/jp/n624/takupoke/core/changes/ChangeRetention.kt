@@ -11,11 +11,10 @@ fun ChangeAnalysis.retainLastKnown(
     excludedRows: Set<Int> = emptySet(),
     check: () -> Unit = {},
     undoneTargetRows: Set<Int> = emptySet(),
-    undoneOriginals: Set<String> = emptySet(),
-    excludedOriginals: Set<String> = emptySet(),
+    uniqueOriginalRows: Map<String, Int> = emptyMap(),
 ): ChangeAnalysis {
     if (!isPartial || previous == null) return this
-    val decisions = TakenBack(this, excludedRows, undoneTargetRows, undoneOriginals, excludedOriginals)
+    val decisions = TakenBack(this, excludedRows, undoneTargetRows, uniqueOriginalRows)
     val undone = mutableSetOf<String>()
     if (previous.sourceDigest == sourceDigest) undone += previous.undonePersonalNoticeFingerprints.orEmpty()
     val unseen = UnseenPeriods(PendingChangeCoverage(pendingTargets))
@@ -53,45 +52,41 @@ private class TakenBack(
     private val analysis: ChangeAnalysis,
     private val excludedRows: Set<Int>,
     private val undoneTargetRows: Set<Int>,
-    private val undoneOriginals: Set<String>,
-    private val excludedOriginals: Set<String>,
+    private val uniqueOriginalRows: Map<String, Int>,
 ) {
     private val currentRows by lazy { analysis.records.associateBy { it.sourceRow } }
 
-    /** The rows of an edition that have a decided original text. */
-    fun sourceRows(edition: RetainedChangeEdition, check: () -> Unit): Map<String, Set<Int>> {
-        val rows = mutableMapOf<String, MutableSet<Int>>()
+    /** One row can expand to several classes. Only distinct physical rows make a match ambiguous. */
+    fun sourceRows(edition: RetainedChangeEdition, check: () -> Unit): Map<String, Set<Int?>> {
+        if (edition.sourceDigest == analysis.sourceDigest || uniqueOriginalRows.isEmpty()) return emptyMap()
+        val rows = mutableMapOf<String, MutableSet<Int?>>()
         for (record in edition.records) {
-            if (record.rawText !in excludedOriginals && record.rawText !in undoneOriginals) continue
+            if (record.rawText !in uniqueOriginalRows) continue
             check()
-            record.sourceRow?.let { rows.getOrPut(record.rawText) { mutableSetOf() }.add(it) }
+            rows.getOrPut(record.rawText) { mutableSetOf() }.add(record.sourceRow)
         }
         return rows
     }
 
-    fun include(record: ScheduleChange, edition: RetainedChangeEdition, sourceRows: Map<String, Set<Int>>): Boolean {
-        val corrected = record.personallyEdited == true
-        val row = record.sourceRow
-        if (edition.sourceDigest == analysis.sourceDigest && row != null) {
-            if (row in excludedRows || (corrected && row in undoneTargetRows)) return true
-            // A reset saved by an older reader no longer has an active edit to compare on reanalysis.
-            if (corrected && edition.parserVersion < 18 && edition.defaultYear == analysis.defaultYear &&
-                analysis.personalSourceIdentity != null && edition.personalSourceIdentity == analysis.personalSourceIdentity
-            ) {
-                val current = currentRows[row]
-                return current != null && current.rawText == record.rawText &&
-                    (current.changeDate != record.changeDate || current.period != record.period)
-            }
-            return false
+    fun include(record: ScheduleChange, edition: RetainedChangeEdition, sourceRows: Map<String, Set<Int?>>): Boolean {
+        val sameFile = edition.sourceDigest == analysis.sourceDigest
+        val row = if (sameFile) {
+            record.sourceRow ?: return false
+        } else {
+            if (sourceRows[record.rawText]?.singleOrNull() == null) return false
+            uniqueOriginalRows[record.rawText] ?: return false
         }
-        // In another version of the file only a text that occurs once can identify the row.
-        if (sourceRows[record.rawText]?.size != 1) return false
-        val undone = corrected && analysis.personalSourceIdentity != null &&
-            edition.personalSourceIdentity == analysis.personalSourceIdentity && record.rawText in undoneOriginals
-        val excluded = analysis.sourceSelectionIdentity != null &&
-            (edition.sourceSelectionIdentity ?: edition.personalSourceIdentity) == analysis.sourceSelectionIdentity &&
-            record.rawText in excludedOriginals
-        return undone || excluded
+        val sameSelection = analysis.sourceSelectionIdentity != null &&
+            (edition.sourceSelectionIdentity ?: edition.personalSourceIdentity) == analysis.sourceSelectionIdentity
+        if (row in excludedRows && (sameFile || sameSelection)) return true
+        if (record.personallyEdited != true) return false
+        val personal = analysis.personalSourceIdentity != null && edition.personalSourceIdentity == analysis.personalSourceIdentity
+        if (row in undoneTargetRows && (sameFile || personal)) return true
+        // A reset saved by an older reader no longer has an active edit to compare on reanalysis.
+        if (!personal || edition.parserVersion >= 18 || edition.defaultYear != analysis.defaultYear) return false
+        val current = currentRows[row] ?: return false
+        return current.rawText == record.rawText &&
+            (current.changeDate != record.changeDate || current.period != record.period)
     }
 }
 

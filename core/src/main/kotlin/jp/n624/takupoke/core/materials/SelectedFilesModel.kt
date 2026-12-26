@@ -137,6 +137,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
 
     protected fun select(selection: ScopedMaterialSelection, kind: Kind) {
         if (retired) return
+        files.protectGrant(selection.url)
         files.pipeline.cancel(source(kind))
         pendingSelections.append(selection, kind)
         runPendingSelection()
@@ -154,6 +155,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         while (!retired) {
             val (kind, selection) = pendingSelections.take(operation.busy, ::isBlocked) ?: break
             if (startSelection(kind, selection)) return
+            files.releaseUnusedGrants()
         }
         if (retired || operation.busy) return
         val refreshed = pendingManualRefresh.firstOrNull { !isBlocked(it) }
