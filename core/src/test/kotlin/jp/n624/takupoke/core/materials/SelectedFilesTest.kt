@@ -1123,6 +1123,154 @@ class SelectedFilesTest {
         assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), exam.lessons)
     }
 
+    private fun Models.assertExam() {
+        val analysis = specials.state.value.records.getValue(SpecialScheduleKind.exam).analysis
+        assertEquals((1..6).toSet(), analysis.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), analysis.lessons)
+    }
+
+    @Test
+    fun stoppingOneFileDropsItsQueuedRefreshes() = stopDuringRead(status = false)
+
+    @Test
+    fun stoppingTheStatusCheckDropsItsQueuedRefreshes() = stopDuringRead(status = true)
+
+    private fun stopDuringRead(status: Boolean) {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectExam()
+        val center = models.center
+        val model = models.specials
+        val kind = SpecialScheduleKind.exam
+        val before = model.state.value.records.getValue(kind).digest
+        provider.documents[EXAM] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val id = try {
+            val id = onMain {
+                model.setFileMonitoring(true)
+                registration.events.registrationEnded()
+                if (status) assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+                else {
+                    center.check(Source.exam)
+                    center.state.value.singleFiles.getValue(Source.exam).id
+                }
+            }
+            waitFor("manual read") { provider.reads.get() == 2 }
+            val old = registration.events.changed
+            old()
+            waitFor("queued notification") {
+                models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.delivered }
+            }
+            onMain {
+                model.refresh(kind)
+                center.cancel(id)
+                old() // A provider query that started before cancellation returns late.
+            }
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("cancelled check") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Cancelled, center.run(id)?.outcome(Source.exam))
+        assertEquals(1, models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.scheduled })
+        assertEquals(2, provider.reads.get())
+        assertEquals(before, model.state.value.records.getValue(kind).digest)
+        models.assertExam()
+        registration.events.changed()
+        waitFor("new notification") { model.state.value.records.getValue(kind).digest != before }
+        models.settle()
+        assertEquals(3, provider.reads.get())
+        models.assertExam()
+    }
+
+    @Test
+    fun stoppingAQueuedCheckKeepsTheOtherDocumentsNotificationAndSelection() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectExam()
+        val model = models.specials
+        val examEvents = onMain {
+            model.setFileMonitoring(true)
+            registration.events
+        }
+        val other = SpecialScheduleKind.examReturn
+        val url = "content://example/return"
+        provider.documents[url] = pdf("B")
+        onMain { model.importPDF(ScopedMaterialSelection(url), other) }
+        models.settle()
+        val returnEvents = registration.events
+        val before = model.state.value.records.getValue(other).digest
+        provider.documents[url] = pdf("C")
+        onMain {
+            models.center.check(Source.exam)
+            model.importPDF(ScopedMaterialSelection(url), other)
+            examEvents.changed()
+            returnEvents.changed()
+        }
+        waitFor("both notifications queued") {
+            models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.delivered } == 2
+        }
+        onMain {
+            models.center.cancel(models.center.state.value.singleFiles.getValue(Source.exam).id)
+            examEvents.registrationEnded()
+            returnEvents.registrationEnded()
+        }
+        waitFor("selection and notification") { provider.reads.get() >= 4 }
+        models.settle()
+        val reads = models.files.diagnostics.snapshot.entries.filter { it.step == FileRefreshDiagnostics.Step.pipelineFinished }
+        assertEquals(listOf(Source.exam, Source.examReturn, Source.examReturn, Source.examReturn), reads.map { it.source })
+        assertEquals(listOf(FilePipeline.Reason.selection, FilePipeline.Reason.automatic), reads.takeLast(2).map { it.reason })
+        assertEquals(4, provider.reads.get())
+        models.assertExam()
+        val record = model.state.value.records.getValue(other)
+        assertTrue(record.digest != before)
+        assertEquals((1..8).toSet(), record.analysis.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), record.analysis.lessons)
+    }
+
+    @Test
+    fun stoppingADeferredCheckDropsOnlyItsEarlierManualRetry() = stopDuringRetry(status = false)
+
+    @Test
+    fun stoppingTheStatusCheckDropsTheAutomaticRetryButKeepsAnotherChecksRetry() = stopDuringRetry(status = true)
+
+    private fun stopDuringRetry(status: Boolean) {
+        val models = open(limits = FilePipeline.Limits(retryDelay = 2.0, retries = 1))
+        models.selectTimetable()
+        models.selectExam()
+        provider.failures[EXAM] = MaterialError(MaterialError.Code.providerReadFailed)
+        provider.failures[TIMETABLE] = MaterialError(MaterialError.Code.providerReadFailed)
+        val center = models.center
+        onMain {
+            if (status) models.specials.setFileMonitoring(true) else models.specials.refresh(SpecialScheduleKind.exam)
+            center.check(Source.timetable)
+        }
+        waitFor("both retries reserved") {
+            val statuses = models.files.pipeline.snapshot
+            listOf(Source.exam, Source.timetable).all { statuses[it]?.stage == FilePipeline.Stage.queued }
+        }
+        onMain {
+            val stopped = if (status) assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+            else {
+                center.check(Source.exam)
+                center.state.value.singleFiles.getValue(Source.exam).id
+            }
+            center.cancel(stopped)
+            assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(Source.exam))
+            if (status) assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(Source.timetable))
+            assertEquals(setOf(Source.timetable), models.files.pipeline.activeSources)
+            provider.failures.clear()
+        }
+        waitFor("other retry") { center.state.value.singleFiles.getValue(Source.timetable).isFinished }
+        models.settle()
+        assertEquals(Outcome.Unchanged, center.state.value.singleFiles.getValue(Source.timetable).outcome(Source.timetable))
+        assertEquals(5, provider.reads.get())
+        models.assertTimetable()
+        models.assertExam()
+    }
+
     @Test
     fun cancellingWhileIdleDropsAnAutomaticReadBlockedByRegistration() {
         val registration = Registration()

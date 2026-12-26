@@ -137,11 +137,14 @@ class SelectedFileMonitor(
     }
 
     fun discardPendingRefreshes() {
-        observations.values.forEach { it.events.discardChanges(it.observer) }
-        checkAfterTimeout.clear()
-        restartAfterRegistration.replaceAll { _, _ -> false }
-        notifications.values.forEach { it.cancel() }
-        notifications.clear()
+        sources.keys.forEach { discardPendingRefreshes(it) }
+    }
+
+    internal fun discardPendingRefreshes(id: Source) {
+        observations[id]?.let { it.events.discardChanges(it.observer) }
+        checkAfterTimeout -= id
+        restartAfterRegistration.replace(id, false)
+        notifications.remove(id)?.cancel()
     }
 
     fun update(selected: List<SelectedFileSource>, retryFailedFor: Set<Source> = emptySet()) {
