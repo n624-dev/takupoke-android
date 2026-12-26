@@ -326,6 +326,11 @@ class AppFlowTest {
         compose.onNode(shows("架空の下書き")).assertExists()
     }
 
+    private fun probe(stage: String) {
+        val nodes = compose.onAllNodes(hasTestTag("change-editor-field-0"), useUnmergedTree = true).fetchSemanticsNodes()
+        android.util.Log.i("DraftProbe", "$stage: ${nodes.map { it.config.toString() }}")
+    }
+
     private fun interruptedWorkbookDraft(): TestData {
         val test = testData()
         SampleData.fill(test)
@@ -345,11 +350,13 @@ class AppFlowTest {
         compose.await("change-editor-form-2")
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
         compose.onNodeWithTag("change-editor-field-0").performTextReplacement("3")
-
+        probe("after typing")
         interruptBackgroundRead(test)
+        probe("after the interruption")
         assertSame(preview, test.data.materials.state.value.changePreview)
         // The finished check can add rows above the field and push it out of the lazy list.
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
+        probe("after scrolling")
         compose.await(hasTestTag("change-editor-field-0") and shows("3"))
         return test
     }

@@ -26,6 +26,7 @@ internal class ChangeEditorHolder(private val materials: StateFlow<MaterialsMode
     fun draft(preview: ChangePreview, initial: ChangeWorkbookReview): ChangeEditorDraft {
         draft?.takeIf { it.documentID == initial.id }?.let { return it }
         val next = ChangeEditorDraft(preview, initial)
+        android.util.Log.i("DraftProbe", "new draft=${System.identityHashCode(next)} document=${next.documentID}")
         draft = next
         // The preview can end while the activity is being recreated.
         viewModelScope.launch {
@@ -91,10 +92,11 @@ internal class ChangeEditorDraft(val preview: ChangePreview, initial: ChangeWork
     fun edit(row: Int) = edits[row] ?: ChangeRowEdit()
 
     fun update(row: Int, change: (ChangeRowEdit) -> ChangeRowEdit) {
+        android.util.Log.i("DraftProbe", "update row=$row saving=$saving from=${edit(row)} to=${change(edit(row))} draft=${System.identityHashCode(this)}", Throwable("by"))
         if (!saving) edits = edits + (row to change(edit(row)))
     }
 
-    fun resetRow(row: Int) { if (!saving) edits = edits - row }
+    fun resetRow(row: Int) { android.util.Log.i("DraftProbe", "reset $row"); if (!saving) edits = edits - row }
 
     fun setHeader(column: Int, value: String) {
         if (saving) return
