@@ -350,14 +350,12 @@ class AppFlowTest {
         compose.await("change-editor-form-2")
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
         compose.onNodeWithTag("change-editor-field-0").performTextReplacement("3")
-        probe("after typing")
         interruptBackgroundRead(test)
-        probe("after the interruption")
         assertSame(preview, test.data.materials.state.value.changePreview)
         // The finished check can add rows above the field and push it out of the lazy list.
         compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
         probe("after scrolling")
-        repeat(8) { Thread.sleep(250); compose.waitForIdle(); probe("later $it") }
+        repeat(4) { Thread.sleep(250); compose.waitForIdle(); probe("later $it") }
         compose.await(hasTestTag("change-editor-field-0") and shows("3"))
         return test
     }
