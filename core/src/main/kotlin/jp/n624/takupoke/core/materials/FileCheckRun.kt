@@ -66,7 +66,12 @@ data class FileCheckRun(
         return copy(requests = added)
     }
 
-    fun update(statuses: Map<Source, FilePipeline.Status>, cancelled: Boolean = false, at: Instant = Instant.now()): FileCheckRun {
+    fun update(
+        statuses: Map<Source, FilePipeline.Status>,
+        cancelled: Boolean = false,
+        at: Instant = Instant.now(),
+        singleFile: Boolean = false,
+    ): FileCheckRun {
         if (isFinished) return this
         val next = outcomes.toMutableMap()
         for (source in unfinished) {
@@ -74,6 +79,8 @@ data class FileCheckRun(
             when {
                 status == null -> if (cancelled) next[source] = Outcome.Cancelled
                 status.reason == FilePipeline.Reason.selection -> next[source] = Outcome.Replaced
+                // The detail screen can finish while the pipeline keeps the source reserved until the worker exits.
+                singleFile && status.stage == Stage.cancelled && status.waitingForWorker -> next[source] = Outcome.Cancelled
                 else -> next[source] = outcome(status)
             }
         }
