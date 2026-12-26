@@ -143,8 +143,11 @@ object PDF239SchoolParser {
             boxes.filter { it != box && it.top >= row.top - 1 && it.bottom <= row.bottom + 1 }
                 .any { overlap * 4 >= (it.bottom - it.top) * 3 }
 
-        /** Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson. */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 5 < height * 2 && claims.any {
+        /**
+         * Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson.
+         * The limit stays below a third, which a joint lesson can fill in a row with one other lesson.
+         */
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 10 < height * 3 && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }

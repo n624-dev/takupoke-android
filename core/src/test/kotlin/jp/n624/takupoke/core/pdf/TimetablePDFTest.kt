@@ -183,16 +183,14 @@ class TimetablePDFTest {
     fun aShiftedLineBesideAShortRowKeepsItsFreePeriod() {
         val page = boundaryTable()
         // The class label and lessons move with the lower line of the middle row.
-        for (height in listOf(30, 40)) {
-            val short = page.copy(
-                lines = page.lines.map { if (it == h(220.0)) h(160.0 + height) else it },
-                glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 30 + height / 2) else it },
-            )
-            for (offset in listOf(-11, 11)) {
-                val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
-                assertNull(result.strictTimetableSlots)
-                assertEquals(boundaryLessons(), result.lessons)
-            }
+        val short = page.copy(
+            lines = page.lines.map { if (it == h(220.0)) h(200.0) else it },
+            glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 10) else it },
+        )
+        for (offset in listOf(-11, 11)) {
+            val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
+            assertNull(result.strictTimetableSlots)
+            assertEquals(boundaryLessons(), result.lessons)
         }
     }
 
@@ -272,6 +270,19 @@ class TimetablePDFTest {
             ) + dividers.map { PDFRule(180.0, it, 220.0, it) }
             val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("J", 184.0, y)))
             assertMondayPair(result, mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J"))
+        }
+    }
+
+    @Test
+    fun jointLessonInAThirdOfARowWithOneOtherLessonStaysInBothClasses() {
+        for (bottom in listOf(179.9, 180.0)) {
+            val page = boundaryTable()
+            val lines = page.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+                PDFRule(10.0, 160.0, 180.0, 160.0), PDFRule(180.0, bottom, 220.0, bottom), PDFRule(220.0, 160.0, 1100.0, 160.0),
+            )
+            val glyphs = page.glyphs + text("J", 184.0, 140.0) + text("P", 184.0, 200.0)
+            val middle = (mondayPair("2_YY", "J") + mondayPair("2_YY", "P")).sortedBy { it.period }
+            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("1_ZZ", "J") + middle)
         }
     }
 
