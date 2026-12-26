@@ -50,9 +50,13 @@ class ApplicationInputsTest {
                     year.value = configured
                     operation()
                 }
-                waitUntil("workbook analysis ends") { !materials.state.value.busy && test.data.picked.addresses().isEmpty() }
-                val state = materials.state.value
                 val expected = configured.toIntOrNull() ?: SchoolDate.today().schoolYear
+                // A refresh waits, without being busy, until the selected file is registered for changes.
+                waitUntil("workbook analysis for $expected") {
+                    val current = materials.state.value
+                    !current.busy && test.data.picked.addresses().isEmpty() && current.library.changeAnalysis?.defaultYear == expected
+                }
+                val state = materials.state.value
                 val digest = checkNotNull(state.record(kind)).digest
                 val analysis = checkNotNull(state.library.changeAnalysis)
                 assertEquals(digest, analysis.sourceDigest)
