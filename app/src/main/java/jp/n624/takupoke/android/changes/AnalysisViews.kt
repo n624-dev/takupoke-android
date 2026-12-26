@@ -129,7 +129,7 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
     val selectedClass by preferences.pdfAnalysisSelectedClass.flow.collectAsState()
     val selectedWeekday by preferences.pdfAnalysisSelectedWeekday.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
-    val showPDF = rememberPDFOpener(kind.title, application.scope, model.state.map { it.ready })
+    val showPDF = rememberPDFOpener(kind.title, application.scope, remember(model) { model.state.map { it.ready } })
     PDFAnalysisContent(
         PDFAnalysisState(
             library = state.library,
@@ -172,7 +172,8 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     val observation by application.files.pipeline.observations.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
     val showPDF = rememberPDFOpener(
-        kind.title, application.scope, model.state.map { it.ready && (kind in it.sources || kind in it.records) },
+        kind.title, application.scope,
+        remember(model, kind) { model.state.map { it.ready && (kind in it.sources || kind in it.records) } },
     )
     val source = state.sources[kind]
     val record = state.records[kind]
