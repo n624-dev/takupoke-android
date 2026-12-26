@@ -21,7 +21,7 @@ fun ChangeAnalysis.retainLastKnown(
     val unseen = UnseenPeriods(PendingChangeCoverage(pendingTargets))
     val current = records.map { Change.from(it) }.toSet()
 
-    val retained = (previous.retainedRecords + previous.asEdition()).asReversed().mapNotNull { edition ->
+    val retained = (listOf(previous.asEdition()) + previous.retainedRecords).mapNotNull { edition ->
         val sourceRows = decisions.sourceRows(edition, check)
         val kept = edition.records.mapNotNull { record ->
             check()
@@ -56,6 +56,8 @@ private class TakenBack(
     private val undoneOriginals: Set<String>,
     private val excludedOriginals: Set<String>,
 ) {
+    private val currentRows by lazy { analysis.records.associateBy { it.sourceRow } }
+
     /** The rows of an edition that have a decided original text. */
     fun sourceRows(edition: RetainedChangeEdition, check: () -> Unit): Map<String, Set<Int>> {
         val rows = mutableMapOf<String, MutableSet<Int>>()
@@ -70,9 +72,18 @@ private class TakenBack(
     fun include(record: ScheduleChange, edition: RetainedChangeEdition, sourceRows: Map<String, Set<Int>>): Boolean {
         val corrected = record.personallyEdited == true
         val row = record.sourceRow
-        val sameRow = edition.sourceDigest == analysis.sourceDigest && row != null &&
-            (row in excludedRows || (corrected && row in undoneTargetRows))
-        if (sameRow) return true
+        if (edition.sourceDigest == analysis.sourceDigest && row != null) {
+            if (row in excludedRows || (corrected && row in undoneTargetRows)) return true
+            // A reset saved by an older reader no longer has an active edit to compare on reanalysis.
+            if (corrected && edition.parserVersion < 18 && edition.defaultYear == analysis.defaultYear &&
+                analysis.personalSourceIdentity != null && edition.personalSourceIdentity == analysis.personalSourceIdentity
+            ) {
+                val current = currentRows[row]
+                return current != null && current.rawText == record.rawText &&
+                    (current.changeDate != record.changeDate || current.period != record.period)
+            }
+            return false
+        }
         // In another version of the file only a text that occurs once can identify the row.
         if (sourceRows[record.rawText]?.size != 1) return false
         val undone = corrected && analysis.personalSourceIdentity != null &&

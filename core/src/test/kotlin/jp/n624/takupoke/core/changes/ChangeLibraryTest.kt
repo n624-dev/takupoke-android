@@ -140,6 +140,86 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun clearedOptionalHeadingAndCorrectionsSurviveReanalysis() = library { root, library ->
+        val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A", "架空備考")
+        library.acquire(workbook(listOf(header + "備考", row)), "one")
+        val view = library.changeEditor(year)
+        val headings = view.table.headers.toMutableList().also { it[5] = "" }
+        val edited = view.copy(table = view.table.copy(headers = headings), layout = view.layout.copy(headers = headings))
+        val edits = mapOf(2 to values(4 to "架空科目B"))
+        library.save(edited, edits)
+
+        val reopened = MaterialLibrary(root)
+        val restored = reopened.changeEditor(year)
+        assertEquals(headings, restored.table.headers)
+        assertEquals(edits, restored.edits)
+        reopened.save(restored, restored.edits, manual = false)
+        assertEquals("架空科目B", reopened.state.changeAnalysis?.records?.single()?.afterSubject)
+    }
+
+    @Test
+    fun confirmedRepeatedHeaderIsUsedOnlyForTheReviewedWorkbook() = library { root, library ->
+        val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+        val rows = listOf(header, row, header, row)
+        library.acquire(workbook(rows), "one")
+        val second = library.changeEditor(year, headerRow = 3)
+        val edits = mapOf(4 to values(4 to "架空科目B"))
+        library.save(second.copy(requiresLayoutConfirmation = false), edits)
+
+        val reopened = MaterialLibrary(root)
+        val restored = reopened.changeEditor(year)
+        assertEquals(3, restored.table.headerRow)
+        assertFalse(restored.requiresLayoutConfirmation)
+        assertEquals(edits, restored.edits)
+        reopened.save(restored, restored.edits, manual = false)
+        assertEquals(1, reopened.changeEditor(year, headerRow = 1).table.headerRow)
+        reopened.acquire(workbook(rows.replacing(1, 4, "架空科目C")), "two")
+        val ambiguous = reopened.changeEditor(year)
+        assertTrue(ambiguous.requiresLayoutConfirmation)
+        reopened.reconcileChangeEdits(ambiguous, year)
+        assertTrue(reopened.changeEditor(year).requiresLayoutConfirmation)
+    }
+
+    @Test
+    fun resettingAPeriodRemovesOnlyThatRowsCorrection() = library { _, library ->
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")
+        val lesson = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B")
+        val other = listOf("3", "ZZ", "2032/6/4", "1", "架空科目C")
+        library.acquire(workbook(listOf(header, pending, lesson, other)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to values(3 to "1")))
+        val prior = assertNotNull(library.state.changeAnalysis)
+        library.save(library.changeEditor(year), emptyMap())
+        val result = assertNotNull(library.state.changeAnalysis)
+        assertEquals(listOf("2", "1"), result.scheduleRecords.map { it.period })
+        assertTrue(result.retainedRecords.isEmpty())
+
+        val stale = RetainedChangeEdition(
+            prior.sourceDigest, prior.sourceName, 17, year, prior.parsedAt, personalSourceIdentity = prior.personalSourceIdentity,
+            records = prior.records.filter { it.sourceRow == 3 },
+        )
+        val legacy = result.copy(version = 17, retainedEditions = listOf(stale), undonePersonalNoticeFingerprints = null)
+        library.persist(library.state.copy(changeAnalysis = legacy))
+        assertTrue(library.needsStoredChangeAnalysis(year))
+        library.save(library.changeEditor(year), emptyMap(), manual = false)
+        assertEquals(result.scheduleRecords, library.state.changeAnalysis?.scheduleRecords)
+    }
+
+    @Test
+    fun replacingDateAndPeriodCorrectionsFollowsUniqueRowsAcrossEditions() = library { _, library ->
+        val headings = header.map { if (it == "時限") "校 時" else it }
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")
+        val dated = listOf("3", "ZZ", "2032/6/5", "1", "架空科目B")
+        val timed = listOf("3", "ZZ", "2032/6/4", "2", "架空科目C")
+        val other = listOf("3", "ZZ", "2032/6/4", "1", "架空科目D")
+        library.acquire(workbook(listOf(headings, pending, dated, timed, other)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to values(2 to "2032/6/4"), 4 to values(3 to "1")))
+        library.acquire(workbook(listOf(headings, timed, pending, dated)), "two")
+        library.save(library.changeEditor(year), mapOf(2 to values(3 to "3"), 4 to values(2 to "2032/6/6")))
+        val result = assertNotNull(library.state.changeAnalysis)
+        assertEquals(listOf("架空科目D"), result.retainedRecords.flatMap { it.records }.map { it.afterSubject })
+    }
+
+    @Test
     fun anInvalidYearKeepsTheAcceptedResult() = library { _, library ->
         library.acquire(workbook(exampleRows), "one")
         library.reanalyzeChanges(year)

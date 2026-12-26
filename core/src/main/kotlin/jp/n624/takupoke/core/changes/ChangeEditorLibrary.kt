@@ -128,25 +128,25 @@ private class TargetDecisions(
         val table = view.table
         val targets = table.headers.indices.filter {
             val name = ChangeNormalizer.text(table.headers[it])
-            name == ChangeNormalizer.gradeHeader || name == ChangeNormalizer.classHeader
+            name in ChangeNormalizer.requiredHeaders || ChangeNormalizer.token(name) in ChangeNormalizer.OptionalColumn.period.aliases
         }
         undoneRows = if (!manual) emptySet() else view.edits.filter { (row, prior) ->
-            targets.any { prior.values[it] != null && edits[row]?.values?.get(it) == null }
+            targets.any { it in prior.values && prior.values[it] != edits[row]?.values?.get(it) }
         }.keys
-        val undonePending = resolution.unresolved.filter { it.sourceRow in undoneRows }
-        val needed = undonePending.isNotEmpty() || (resolution.unresolved.isNotEmpty() && excludedRows.isNotEmpty())
+        val needed = resolution.unresolved.isNotEmpty() && (undoneRows.isNotEmpty() || excludedRows.isNotEmpty())
+        val headers = table.originalHeaders ?: table.headers
+        fun original(row: Int) = ChangeNormalizer.originalText(table.rows[row - 1], headers)
         val counts = if (!needed) emptyMap() else table.rowIDs.groupingBy {
             check()
-            table.original(it)
+            original(it)
         }.eachCount()
         // Only a text that occurs once can be followed into another edition.
-        fun isUnique(row: Int) = counts[table.original(row)] == 1
-        val headers = table.originalHeaders ?: table.headers
-        undoneOriginals = undonePending.filter { isUnique(it.sourceRow) }.map { it.original }.toSet()
-        excludedOriginals = if (!needed) emptySet() else excludedRows.filter(::isUnique).map {
+        fun uniqueOriginals(rows: Set<Int>) = if (!needed) emptySet() else rows.mapNotNull {
             check()
-            ChangeNormalizer.originalText(table.rows[it - 1], headers)
+            original(it).takeIf { text -> counts[text] == 1 }
         }.toSet()
+        undoneOriginals = uniqueOriginals(undoneRows)
+        excludedOriginals = uniqueOriginals(excludedRows)
     }
 }
 
@@ -162,7 +162,7 @@ fun MaterialLibrary.reconcileChangeEdits(view: ChangeWorkbookReview, year: Int) 
     val updated = previous.copy(
         rows = view.table.savedEdits(record.selectionIdentity, record.digest, year, view.edits),
         history = view.previous,
-        reviewedDigest = record.digest,
+        reviewedDigest = record.digest.takeUnless { view.requiresLayoutConfirmation },
         ambiguousRows = conflicts,
         ambiguousOriginals = conflicts.map { view.table.original(it) },
         ambiguousLayout = view.layout.takeIf { conflicts.isNotEmpty() },

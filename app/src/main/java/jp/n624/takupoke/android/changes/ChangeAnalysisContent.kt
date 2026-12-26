@@ -2,10 +2,6 @@ package jp.n624.takupoke.android.changes
 
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.shell.DisclosureGroup
@@ -110,17 +106,14 @@ internal fun ChangeAnalysisContent(
 private fun StateRows(state: ChangeAnalysisState, actions: ChangeAnalysisActions) {
     val source = state.library.record(MaterialKind.changes)
     val attempt = state.library.attempts[MaterialKind.changes.rawValue]
-    var year by rememberSaveable { mutableStateOf(state.yearText) }
     FieldRow(
         tr("補完年度（自動：%@年度）", state.currentSchoolYear.toString()),
-        year,
+        state.yearText,
         Modifier.testTag("change-school-year"),
         numeric = true,
         enabled = !state.operation.busy,
-    ) {
-        year = it
-        actions.setYear(it)
-    }
+        onChange = actions.setYear,
+    )
     if (state.defaultYear == null) WarningRow(tr("西暦1900〜9998の学校年度を入力してください。"))
     if (source != null) {
         StatusRow(

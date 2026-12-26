@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
 import jp.n624.takupoke.android.materials.FileMonitorWarning
 import jp.n624.takupoke.android.materials.FileSelectionRequest
 import jp.n624.takupoke.android.materials.LatestFileAttemptRow
@@ -87,8 +88,9 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     )
     val preview = state.changePreview
     val editor = preview?.editor ?: return
+    val holder = viewModel { ChangeEditorHolder(model.state) }
     ChangeWorkbookEditorView(
-        preview, editor,
+        holder.draft(preview, editor),
         ChangeEditorStatus(
             analysis = state.library.changeAnalysis,
             busy = state.busy,

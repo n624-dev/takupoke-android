@@ -168,7 +168,7 @@ class MaterialsModel(
 
     override fun startCheck(requested: Set<Source>) {
         val year = automaticChangeSchoolYear
-        performChange(tr("選択済みファイルの更新を確認しました。")) { worker, control ->
+        performChange(tr("選択済みファイルの更新を確認しました。"), preserveChangePreview = true) { worker, control ->
             refreshSelectedFiles(worker, requested, year, control, FilePipeline.Reason.manual)
         }
     }
@@ -183,7 +183,6 @@ class MaterialsModel(
     override fun backgroundCheck(): BackgroundCheck<MaterialWorker> {
         val year = automaticChangeSchoolYear
         changeFailureContext = null
-        dismissPreview()
         return BackgroundCheck(
             tr("保存済みファイルの変更を確認しました。"),
             granted = { worker -> worker.library.state.records.filter { it.source.grant != null }.map { it.kind.source }.toSet() },

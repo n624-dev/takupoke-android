@@ -1,9 +1,11 @@
 package jp.n624.takupoke.android.changes
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import java.time.Instant
 import jp.n624.takupoke.android.shell.TakupokeTheme
 import jp.n624.takupoke.core.changes.ChangeAnalysis
@@ -40,6 +43,25 @@ class AnalysisContentTest {
     private fun show(content: @Composable () -> Unit) = compose.setContent { TakupokeTheme(content = content) }
     private fun reveal(text: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasText(text)) }
     private fun revealTag(tag: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasTestTag(tag)) }
+
+    @Test fun schoolYearFollowsTheSharedSettingAndForwardsIncompleteInput() {
+        val year = mutableStateOf("2032")
+        show {
+            val state = ChangeAnalysisState(
+                MaterialLibraryState(), status, yearText = year.value, currentSchoolYear = 2032,
+                defaultYear = year.value.toIntOrNull()?.takeIf { it in 1900..9998 },
+            )
+            val actions = ChangeAnalysisActions(setYear = { year.value = it })
+            ChangeAnalysisContent(state, actions, FileCheckParts(), ChangePresentation::source) {}
+        }
+        val field = compose.onNodeWithTag("change-school-year")
+        field.assertTextContains("2032")
+        compose.runOnIdle { year.value = "2033" }
+        field.assertTextContains("2033")
+        field.performTextReplacement("203")
+        compose.runOnIdle { assertEquals("203", year.value) }
+        compose.onNodeWithText(tr("西暦1900〜9998の学校年度を入力してください。")).assertExists()
+    }
 
     @Test fun partialChangesListTheirPendingTargets() {
         val scope = ChangeUnresolvedTargets.Scope(2032, listOf("1"), ChangeUnresolvedTargets.Scope.Reason.undefinedSchoolYear)

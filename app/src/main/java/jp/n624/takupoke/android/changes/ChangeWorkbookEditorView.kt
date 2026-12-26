@@ -2,6 +2,7 @@ package jp.n624.takupoke.android.changes
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -19,7 +20,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.viewmodel.compose.viewModel
 import jp.n624.takupoke.android.shell.DisclosureGroup
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LabeledContent
@@ -29,7 +29,6 @@ import jp.n624.takupoke.android.shell.PickerRow
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeIssueGroup
 import jp.n624.takupoke.core.changes.ChangeParseError
-import jp.n624.takupoke.core.changes.ChangePreview
 import jp.n624.takupoke.core.changes.ChangeReviewGroup
 import jp.n624.takupoke.core.changes.ChangeRowEdit
 import jp.n624.takupoke.core.changes.ChangeWorkbookReview
@@ -67,16 +66,13 @@ internal class ChangeEditorActions(
 /** Review and personal correction of the change workbook. Corrections reach the timetable only through 「反映する」. */
 @Composable
 internal fun ChangeWorkbookEditorView(
-    preview: ChangePreview,
-    initial: ChangeWorkbookReview,
+    draft: ChangeEditorDraft,
     status: ChangeEditorStatus,
     actions: ChangeEditorActions,
     names: (ScheduleChange) -> ChangePresentation,
 ) {
-    val holder = viewModel { ChangeEditorHolder() }
-    val draft = holder.draft(preview, initial)
     val busy by rememberUpdatedState(status.busy)
-    val close = { if (!busy) { holder.discard(); actions.dismiss() } }
+    val close = { if (!busy && !draft.saving) actions.dismiss() }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface { EditorPages(draft, status, actions, close, names) }
     }
@@ -91,11 +87,11 @@ private fun EditorPages(
     names: (ScheduleChange) -> ChangePresentation,
 ) {
     val input = draft.input
+    val snapshot = draft.view
     LaunchedEffect(draft, input) {
         if (draft.isVerified) return@LaunchedEffect
         // Let a sequence of keystrokes finish before rescanning the workbook.
         if (draft.path.lastOrNull() is EditorPage.Row) delay(300)
-        val snapshot = draft.view
         val result = withContext(Dispatchers.Default) {
             ChangeWorkbookVerification.evaluate(snapshot, input.edits, draft.year) { ensureActive() }
         }
@@ -105,21 +101,20 @@ private fun EditorPages(
 
     val states = rememberSaveableStateHolder()
     fun key(depth: Int) = "${draft.documentID}-$depth"
-    val pop = {
-        states.removeState(key(draft.path.size))
-        draft.path.removeAt(draft.path.lastIndex)
-        Unit
+    val pop: () -> Unit = {
+        if (!draft.saving && draft.path.isNotEmpty()) {
+            states.removeState(key(draft.path.size))
+            draft.path.removeAt(draft.path.lastIndex)
+        }
     }
     BackHandler(enabled = draft.path.isNotEmpty()) { pop() }
-    val open: (EditorPage) -> Unit = { draft.path.add(it) }
+    val open: (EditorPage) -> Unit = { if (!draft.saving) draft.path.add(it) }
 
     states.SaveableStateProvider(key(draft.path.size)) {
         when (val page = draft.path.lastOrNull()) {
             null -> EditorRoot(draft, status, actions, close, open)
             EditorPage.Edited -> DetailPage(tr("修正済み"), pop) {
-                items(draft.savedGroups.size) { index ->
-                    GroupLink(draft, draft.savedGroups[index], "change-saved-", open)
-                }
+                items(draft.savedGroups) { group -> GroupLink(draft, group, "change-saved-", open) }
             }
             EditorPage.All -> DetailPage(tr("すべての行"), pop) {
                 val rows = draft.view.table.rowIDs
@@ -150,18 +145,23 @@ private fun EditorRoot(
 ) {
     val view = draft.view
     val pending = draft.pending
+    val saving = draft.saving
     DetailPage(
         title = tr("内容を確認・修正"),
         onBack = close,
-        navigationIcon = { TextButton(close, enabled = !status.busy) { Text(tr("閉じる")) } },
+        navigationIcon = { TextButton(close, enabled = !status.busy && !saving) { Text(tr("閉じる")) } },
         actions = {
             Button(
-                { draft.confirming = true },
+                { if (draft.canApply) draft.confirming = true },
                 Modifier.padding(end = 8.dp).testTag("change-apply"),
                 enabled = draft.canApply && !status.busy && status.actionFailure == null,
             ) { Text(tr("反映する")) }
         },
     ) {
+        if (saving) {
+            section { EditorProgress(status, actions) }
+            return@DetailPage
+        }
         section {
             status.analysis?.let { BodyText(savedResultText(it)) }
             BodyText(tr("修正は「反映する」を押すまで時間割に反映されません。"))
@@ -177,12 +177,7 @@ private fun EditorRoot(
             (draft.saveError ?: draft.result?.error ?: status.failureMessage ?: status.actionFailure)?.let { message ->
                 ListRow { InlineWarning(message, Modifier.testTag("change-review-operation-warning")) }
             }
-            if (status.busy) {
-                LoadingRow(
-                    tr(if (status.cancellationRequested) "中止して処理の終了を待っています⋯" else "資料を確認中⋯"),
-                    cancel = actions.cancelOperation.takeUnless { status.cancellationRequested },
-                )
-            }
+            if (status.busy) EditorProgress(status, actions)
             if (view.requiresLayoutConfirmation) BodyText(tr("対象シートと見出しを確認してください。"))
             LayoutSettings(draft, status.busy, actions)
         }
@@ -223,6 +218,14 @@ private fun EditorRoot(
     if (draft.confirming) ApplyConfirmation(draft, actions)
 }
 
+@Composable
+private fun EditorProgress(status: ChangeEditorStatus, actions: ChangeEditorActions) {
+    LoadingRow(
+        tr(if (status.cancellationRequested) "中止して処理の終了を待っています⋯" else "資料を確認中⋯"),
+        cancel = actions.cancelOperation.takeUnless { status.cancellationRequested },
+    )
+}
+
 private fun savedResultText(analysis: ChangeAnalysis): String = when {
     !analysis.isPartial -> tr("前回の正常結果を表示中です。")
     analysis.records.isEmpty() -> tr("対象クラスを確認中です。")
@@ -246,7 +249,11 @@ private fun ApplyConfirmation(draft: ChangeEditorDraft, actions: ChangeEditorAct
         confirmButton = {
             TextButton({
                 draft.confirming = false
-                if (draft.canApply) draft.saveError = actions.save(draft.reviewToSave, draft.edits)
+                if (draft.canApply && draft.path.isEmpty()) {
+                    draft.saving = true
+                    draft.saveError = actions.save(draft.reviewToSave, draft.edits)
+                    if (draft.saveError != null) draft.saving = false
+                }
             }, Modifier.testTag("change-apply-confirm")) { Text(tr("反映する")) }
         },
         dismissButton = { TextButton({ draft.confirming = false }) { Text(tr("キャンセル")) } },
@@ -259,19 +266,22 @@ private fun LayoutSettings(draft: ChangeEditorDraft, busy: Boolean, actions: Cha
     ControlledDisclosureGroup(
         tr("シート・見出しの設定"),
         expanded = view.requiresLayoutConfirmation || draft.layoutOpened,
-        onExpandedChange = { draft.layoutOpened = it },
+        onExpandedChange = { if (!draft.saving) draft.layoutOpened = it },
         modifier = Modifier.testTag("change-layout-settings"),
     ) {
         if (view.sheets.size > 1) {
-            PickerRow(tr("対象シート"), view.sheets, view.table.sheet, label = { it }, enabled = !busy) { actions.openSheet(it, null) }
+            PickerRow(tr("対象シート"), view.sheets, view.table.sheet, label = { it }, enabled = !busy) {
+                if (!draft.saving && it != view.table.sheet) actions.openSheet(it, null)
+            }
         } else {
             LabeledContent(tr("シート"), view.table.sheet)
         }
         FieldRow(tr("見出しの行番号"), draft.headerNumber, Modifier.testTag("change-editor-header-row"), numeric = true) {
-            draft.headerNumber = it
+            if (!draft.saving) draft.headerNumber = it
         }
         ActionRow(tr("指定した行を見出しにする"), enabled = !busy) {
-            draft.headerNumber.trim().toIntOrNull()?.let { actions.openSheet(view.table.sheet, it) }
+            val row = draft.headerNumber.trim().toIntOrNull()
+            if (!draft.saving && row != null && row != view.table.headerRow) actions.openSheet(view.table.sheet, row)
         }
         view.table.headers.forEachIndexed { column, header ->
             val original = view.layout.original.getOrElse(column) { "" }

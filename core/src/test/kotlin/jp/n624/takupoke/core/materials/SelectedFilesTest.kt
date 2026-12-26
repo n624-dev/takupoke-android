@@ -9,6 +9,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import jp.n624.takupoke.core.changes.exampleRows
+import jp.n624.takupoke.core.changes.read
+import jp.n624.takupoke.core.changes.replacing
+import jp.n624.takupoke.core.changes.workbook
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -26,6 +30,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -54,7 +59,7 @@ class SelectedFilesTest {
             failures[url]?.let { throw it }
             val bytes = documents[url] ?: throw MaterialError(MaterialError.Code.bookmarkUnresolved)
             val receipt = control.read(bytes.inputStream(), to, workbook)
-            return SelectedFileCopy("架空資料.pdf", receipt.count, receipt.digest, null)
+            return SelectedFileCopy(if (workbook) "架空資料.xlsx" else "架空資料.pdf", receipt.count, receipt.digest, null)
         }
 
         override fun grant(url: String, name: String) = SourceGrant(url, name)
@@ -193,6 +198,34 @@ class SelectedFilesTest {
         onMain { models.center.check(Source.exam) }
         waitFor("single check") { models.center.state.value.singleFiles[Source.exam]?.isFinished == true }
         assertEquals("1ファイルを更新しました。", models.center.state.value.singleFiles[Source.exam]?.resultMessage)
+    }
+
+    @Test
+    fun checksPreserveTheOpenEditorAndRejectASaveAfterTheWorkbookChanges() {
+        val models = open()
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = models.materials
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        models.settle()
+        onMain { model.openChangeEditor() }
+        models.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val editor = assertNotNull(preview.editor)
+
+        assertTrue(onMain { model.refreshInBackground() })
+        assertSame(preview, model.state.value.changePreview)
+        assertNull(onMain { model.changePreviewActionFailure(preview) })
+        provider.failures[changes] = MaterialError(MaterialError.Code.accessExpired)
+        assertFalse(onMain { model.refreshInBackground() })
+        assertSame(preview, model.state.value.changePreview)
+        provider.failures.remove(changes)
+        models.checkAll()
+        assertSame(preview, model.state.value.changePreview)
+        provider.documents[changes] = workbook(exampleRows.replacing(1, 3, "3")).read { it.readBytes() }
+        models.checkAll()
+        assertSame(preview, model.state.value.changePreview)
+        assertNotNull(onMain { model.savePersonalChanges(preview, editor, emptyMap()) })
     }
 
     @Test
