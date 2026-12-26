@@ -104,7 +104,8 @@ data class FileCheckRun(
     fun cancel(cancelledSources: Set<Source>, at: Instant = Instant.now()): FileCheckRun {
         if (isFinished) return this
         val next = outcomes.mapValues { (source, outcome) ->
-            if (source in cancelledSources && !outcome.isFinished && requests[source].isNullOrEmpty()) Outcome.Cancelled else outcome
+            val waits = requests[source].isNullOrEmpty() || outcome == Outcome.WaitingForPrevious
+            if (source in cancelledSources && !outcome.isFinished && waits) Outcome.Cancelled else outcome
         }
         val end = maxOf(at, startedAt).takeIf { next.values.all { it.isFinished } }
         return copy(outcomes = next, finishedAt = end, cancelledSources = this.cancelledSources + cancelledSources)

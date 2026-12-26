@@ -132,6 +132,16 @@ class FileCheckRunTest {
     }
 
     @Test
+    fun cancellingACheckThatWaitsForAnUnresponsiveReadFinishesIt() {
+        val source = Source.timetable
+        val waiting = run(source).update(mapOf(source to status(Stage.recovering, finished = false)))
+        assertEquals(Outcome.WaitingForPrevious, waiting.outcome(source))
+        val stopped = waiting.cancel(setOf(source))
+        assertTrue(stopped.isFinished)
+        assertEquals(Outcome.Cancelled, stopped.outcome(source))
+    }
+
+    @Test
     fun filesWithoutAnyAnswerAreReportedAsNotChecked() {
         val run = run(Source.exam).finishRemaining()
         assertEquals("${Source.exam.title}は確認できませんでした。", run.resultMessage)
