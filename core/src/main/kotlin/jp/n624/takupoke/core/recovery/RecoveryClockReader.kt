@@ -3,6 +3,8 @@ package jp.n624.takupoke.core.recovery
 import java.time.LocalDate
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser
+import jp.n624.takupoke.core.special.states
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /** The clock chart of an exam or return page, and the note that gives the other return days their ordinary times. */
