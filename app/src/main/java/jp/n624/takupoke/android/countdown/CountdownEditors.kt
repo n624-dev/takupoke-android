@@ -46,6 +46,7 @@ import jp.n624.takupoke.core.countdown.CountdownAvailability
 import jp.n624.takupoke.core.countdown.CountdownDates
 import jp.n624.takupoke.core.countdown.CountdownExamMode
 import jp.n624.takupoke.core.countdown.CountdownExamProgress
+import jp.n624.takupoke.core.countdown.CountdownLibrary
 import jp.n624.takupoke.core.countdown.CountdownLookahead
 import jp.n624.takupoke.core.countdown.CountdownModel
 import jp.n624.takupoke.core.countdown.CountdownOriginEdit
@@ -103,7 +104,7 @@ internal fun CountdownEventPicker(replacing: CountdownRegistration? = null) {
                 ListRow { Note(tr("行事ID付きの学校行事は未取得です。")) }
                 ButtonRow(tr("この年度の学校行事を取得"), enabled = !events.busy) { data.schoolEvents.fetch(year) }
                 if (events.busy) LoadingRow(tr("学校行事を取得中"))
-                events.message?.takeIf { events.failed }?.let { ListRow { InlineWarning(it) } }
+                events.messageFor(year)?.takeIf { events.failed }?.let { ListRow { InlineWarning(it) } }
             }
         }
         if (acquired && listed.isEmpty()) {
@@ -224,13 +225,13 @@ private fun SaveButton(enabled: Boolean, save: () -> Unit) =
     TextButton(save, Modifier.testTag("countdown-save"), enabled) { Text(tr("保存")) }
 
 @Composable
-internal fun CountdownAutomaticEditor() {
+internal fun CountdownAutomaticEditor(original: CountdownLibrary) {
     val data = LocalApplicationData.current
     val model = data.countdown
     val state by model.state.collectAsState()
     val navigator = LocalNavigator.current
     val entryID = navigator.top?.id
-    val initial = remember { state.library.automatic }
+    val initial = original.automatic
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var mode by rememberSaveable { mutableStateOf(initial.mode) }
     val saver = remember { draftSaver(CountdownPreferences.serializer()) }
@@ -267,7 +268,7 @@ internal fun CountdownAutomaticEditor() {
     fun save() {
         saving = true
         data.scope.launch {
-            val saved = model.save(automatic, edit)
+            val saved = model.save(automatic, original, edit)
             saving = false
             if (!saved) return@launch
             navigator.popIfCurrent(entryID)

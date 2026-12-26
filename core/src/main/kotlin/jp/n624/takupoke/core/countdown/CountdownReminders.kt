@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.countdown
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.UUID
 import jp.n624.takupoke.core.common.DocumentStore
@@ -65,6 +66,7 @@ class CountdownReminders(
     private val mutableDeliveries = MutableStateFlow(0)
     val deliveries = mutableDeliveries.asStateFlow()
     private var unsavedReceipt: String? = null
+    private val spare = File(receipt.path + ".reserve")
 
     @Serializable
     private data class Saved(val reservations: List<CountdownReservation>, val batch: String = "legacy")
@@ -81,11 +83,39 @@ class CountdownReminders(
     // A failed database write may leave a consumed prefix in this sorted batch. The separate
     // receipt contains only its random batch ID and remaining count, even for private reminders.
     private fun Saved.remaining(): List<CountdownReservation> {
-        val text = unsavedReceipt ?: runCatching { receipt.takeIf { it.isFile }?.readText() }.getOrNull() ?: return reservations
-        if (text.substringBefore('/') != batch) return reservations
-        val count = text.substringAfter('/').toIntOrNull() ?: return reservations
-        return if (count in 0..reservations.size) reservations.takeLast(count) else reservations
+        if (reservations.isEmpty()) return reservations
+        fun count(text: String?): Int? {
+            if (text == null || text.substringBefore('/') != batch) return null
+            return text.substringAfter('/').toIntOrNull()?.takeIf { it in 0..reservations.size }
+        }
+        val recorded = runCatching { receipt.takeIf { it.isFile }?.readText() }.getOrNull()
+        // Ignore a torn in-place write. Repeating a reminder is safer than skipping one.
+        val fallback = runCatching {
+            val text = spare.takeIf { it.isFile }?.readText()?.trimEnd() ?: return@runCatching null
+            text.substringBefore('\n').takeIf { text == "$it\n$it" }
+        }.getOrNull()
+        // Both writes can succeed at different times for the same batch. The remaining count only decreases.
+        val remaining = listOfNotNull(count(unsavedReceipt), count(recorded), count(fallback)).minOrNull()
+        return if (remaining == null) reservations else reservations.takeLast(remaining)
     }
+
+    private fun arm(reservations: List<CountdownReservation>) {
+        runCatching<Unit> {
+            if (reservations.isEmpty()) spare.delete()
+            else if (spare.length() != RECEIPT_BYTES.toLong()) spare.writeAtomically(ByteArray(RECEIPT_BYTES))
+        }
+        alarm.set(reservations.minOfOrNull { it.fireAt })
+    }
+
+    private fun record(text: String): Boolean = runCatching {
+        receipt.writeAtomically(text.encodeToByteArray())
+    }.recoverCatching {
+        // No room for a temporary file. Overwrite the block allocated when the alarm was set.
+        RandomAccessFile(spare, "rw").use {
+            it.write("$text\n$text".padEnd(RECEIPT_BYTES).encodeToByteArray())
+            it.fd.sync()
+        }
+    }.isSuccess
 
     private fun ordered(reservations: List<CountdownReservation>): List<CountdownReservation> =
         reservations.sortedWith(compareBy({ it.fireAt }, { it.identifier }))
@@ -100,7 +130,7 @@ class CountdownReminders(
         } catch (error: Exception) {
             if (previous == null || waiting.size == previous.reservations.size) throw error
             val text = "${previous.batch}/${waiting.size}"
-            val recorded = runCatching { receipt.writeAtomically(text.encodeToByteArray()) }.isSuccess
+            val recorded = record(text)
             unsavedReceipt = if (recorded) null else text
             try {
                 documents.write(RESERVATIONS, bytes)
@@ -112,7 +142,7 @@ class CountdownReminders(
         }
         unsavedReceipt = null
         receipt.delete()
-        alarm.set(value.reservations.firstOrNull()?.fireAt)
+        arm(value.reservations)
     }
 
     private val allowed: Boolean get() = delivery.allowed(NotificationCategory.countdown)
@@ -132,7 +162,7 @@ class CountdownReminders(
         val reservations = ordered((held + desired).distinctBy { it.identifier })
         val confirmed = try {
             // Set the alarm in any case: the system drops it when the user force-stops the app.
-            if (reservations == saved?.reservations) alarm.set(reservations.firstOrNull()?.fireAt)
+            if (reservations == saved?.reservations) arm(reservations)
             else save(reservations, saved, waiting)
             true
         } catch (_: Exception) {
@@ -190,7 +220,7 @@ class CountdownReminders(
         val existing = saved() ?: return@synchronized
         val time = now()
         val (due, waiting) = existing.remaining().partition { it.fireAt <= time }
-        if (waiting.size == existing.reservations.size) return@synchronized alarm.set(waiting.minOfOrNull { it.fireAt })
+        if (waiting.size == existing.reservations.size) return@synchronized arm(waiting)
         try {
             if (allowed) deliver(due, time)
             save(waiting, existing, waiting)
@@ -250,6 +280,7 @@ class CountdownReminders(
     }
 
     companion object {
+        private const val RECEIPT_BYTES = 96
         internal const val RESERVATIONS = "countdown/reservations"
 
         /** The receiver can run while the app updates the same list. */

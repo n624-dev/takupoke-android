@@ -56,6 +56,9 @@ class MainActivity : ComponentActivity() {
         applyAppLanguage(this)
         enableEdgeToEdge()
         pendingIntent = savedInstanceState?.getBoolean("pendingIntent") ?: true
+        savedInstanceState?.getString("pendingWidget")?.let { name ->
+            navigation.pendingWidget = WidgetDestination.entries.firstOrNull { it.name == name }
+        }
         setContent {
             val state by startup.state.collectAsState()
             val data = state.data
@@ -90,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("pendingIntent", pendingIntent)
+        outState.putString("pendingWidget", navigation.pendingWidget?.name)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -105,7 +109,7 @@ class MainActivity : ComponentActivity() {
         val intent = intent ?: return
         data.notifications.handle(intent)
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        WidgetDestination.of(intent)?.let { navigation.open(it, data) }
+        navigation.pendingWidget = WidgetDestination.of(intent)
     }
 
     override fun onStart() {

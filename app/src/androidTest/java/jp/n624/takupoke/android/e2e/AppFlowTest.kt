@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
 import java.util.UUID
 import jp.n624.takupoke.android.shell.Navigator
@@ -40,6 +41,7 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.widget.WidgetKind
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -246,6 +248,31 @@ class AppFlowTest {
         compose.onNodeWithTag("timetable-day-${SampleData.monday.iso8601}").assertExists()
     }
 
+    @Test fun anEventsWidgetTapDuringTheHalfYearSwitchOpensAfterTheNotice() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val app = launch(test)
+        compose.await("home")
+        waitUntil("the activity verifies the first period") { test.data.state.value.foregroundPeriodVerified }
+        File(test.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        val intent = WidgetDestination.intent(targetContext, WidgetKind.schoolEvents)
+        app.scenario.onActivity { activity ->
+            test.data.enterBackground()
+            test.data.enterForeground()
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, intent)
+        }
+        compose.await(shows(tr("保存データを削除しました")))
+        compose.tap(shows(tr("あとで")))
+        compose.await("events-year")
+        compose.onNodeWithTag("tab-settings").assertIsSelected()
+        compose.tap("tab-home")
+        app.scenario.recreate()
+        compose.await("home")
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+    }
+
     @Test fun widgetsAndNotificationsOpenTheirScreens() {
         val test = testData()
         SampleData.fill(test)
@@ -275,6 +302,76 @@ class AppFlowTest {
         app.scenario.recreate()
         compose.await("countdown-add")
         compose.onNodeWithTag("tab-settings").assertIsSelected()
+    }
+
+    @Test fun cancellingTheBackgroundPeriodReadKeepsTheEditorDraft() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.tap("countdown-list-card")
+        compose.tap(shows(tr("編集")))
+        compose.onNodeWithTag("countdown-name").performTextReplacement("架空の下書き")
+        val data = test.data
+        val check = onMain {
+            data.enterBackground()
+            // Main cannot resume the dispatched period read before this foreground activation cancels it.
+            val job = data.scope.launch { data.refreshInBackground() }
+            data.enterForeground()
+            job
+        }
+        waitUntil("foreground data reopens after cancellation") {
+            check.isCompleted && data.state.value.let { it.foregroundPeriodVerified && it.readyForCurrentPeriod }
+        }
+        compose.await("countdown-name")
+        compose.onNode(shows("架空の下書き")).assertExists()
+    }
+
+    @Test fun automaticEditorKeepsItsOriginalAcrossTabsAndRotation() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val model = test.data.countdown
+        val original = model.state.value.library
+        runBlocking { check(model.save(original.automatic.copy(enabled = true), original)) }
+        val app = launch(test)
+        compose.tap("countdown-all")
+        compose.tap("countdown-automatic")
+        compose.tap(shows(tr("ホームに表示")))
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.tap("countdown-automatic")
+        compose.tap(shows(tr("自動表示を有効にする")))
+        compose.tap("countdown-save")
+        compose.await("countdown-automatic")
+        app.scenario.recreate()
+        compose.tap("tab-home")
+        compose.tap("countdown-save")
+        compose.await(shows(tr("編集中に試験の自動表示の設定が変更されたため、保存できませんでした。設定を開き直してください。")))
+        compose.onNodeWithTag("countdown-save").assertExists()
+        assertEquals(original.automatic, model.state.value.library.automatic)
+    }
+
+    @Test fun failedEventYearOnlyWarnsOnTheMatchingCountdownScreen() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.tap("countdown-add")
+        compose.tap(shows(tr("学校行事を選ぶ")))
+        compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("9997")
+        compose.tap(shows(tr("この年度の学校行事を取得")))
+        val events = test.data.schoolEvents
+        waitUntil("the unserved year fails") { events.failed && !events.busy }
+        val warning = shows(checkNotNull(events.message))
+        compose.await(warning)
+        compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("9998")
+        compose.onNode(warning).assertDoesNotExist()
+        compose.tap("tab-home")
+        compose.tap("countdown-home-card")
+        compose.await(shows(tr("予定の詳細")))
+        compose.onNode(warning).assertDoesNotExist()
     }
 
     @Test fun unfinishedReminderStillBlocksSavingAfterTabSwitchAndRotation() {

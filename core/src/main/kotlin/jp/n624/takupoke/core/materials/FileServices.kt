@@ -65,7 +65,7 @@ class FileServices(
     }
 
     /** Start only when both models have applied all committed selections. */
-    internal fun releaseUnusedGrants() {
+    fun releaseUnusedGrants() {
         if (protectedGrants != null) {
             cleanupPending = true
             return

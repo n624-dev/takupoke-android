@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +18,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.writeAtomically
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileServices
@@ -26,6 +31,9 @@ import jp.n624.takupoke.core.materials.MaterialsModel
 import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** What the user is asked to pick for one of the four files. */
 data class FileSelectionRequest(val source: Source) {
@@ -47,42 +55,113 @@ internal val LocalMaterialDocumentPicker = staticCompositionLocalOf<(FileSelecti
 }
 
 /** A result may arrive before the saved files open. Retention releases permissions on an IO thread. */
-internal class PickedDocuments(private val context: Context) {
-    private class Pick(val period: SchoolDataPeriod, val selection: ScopedMaterialSelection)
+internal class PickedDocuments(private val context: Context, private val scope: CoroutineScope) {
+    private class Pick(val period: SchoolDataPeriod, val selection: ScopedMaterialSelection, val restored: Boolean = false) {
+        var submitted = false
+    }
     private val pending = mutableMapOf<Source, Pick>()
+    private val root = File(context.noBackupFilesDir, "PickedDocuments")
+    private val disk = Any()
+    private var loaded = false
 
-    @Synchronized fun reserve(source: Source, selection: ScopedMaterialSelection) {
-        val pick = Pick(SchoolDataPeriod.current(), selection)
+    private fun directory(period: SchoolDataPeriod) = File(root, "${period.schoolYear}-${period.half}")
+
+    /** Before any model or retention cleanup can give back the grant, including in a background worker. */
+    fun restore(period: SchoolDataPeriod): Unit = synchronized(disk) {
+        val current = directory(period)
+        synchronized(this) { pending.entries.removeAll { it.value.period != period } }
+        if (!Files.notExists(root.toPath())) {
+            val folders = root.listFiles() ?: throw IOException("Could not read pending selections")
+            for (folder in folders) {
+                if (folder != current && !folder.deleteRecursively()) throw IOException("Could not expire pending selections")
+            }
+        }
+        if (!loaded) {
+            for (source in Source.entries) {
+                val file = File(current, source.rawValue)
+                if (Files.notExists(file.toPath())) continue
+                val selection = ScopedMaterialSelection(file.readText())
+                synchronized(this) { pending.putIfAbsent(source, Pick(period, selection, restored = true)) }
+            }
+            loaded = true
+        }
+    }
+
+    private fun save(source: Source, period: SchoolDataPeriod) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                synchronized(disk) {
+                    val pick = synchronized(this@PickedDocuments) { pending[source] }
+                    val file = File(directory(period), source.rawValue)
+                    if (pick == null || pick.period != period) Files.deleteIfExists(file.toPath())
+                    else {
+                        Files.createDirectories(directory(period).toPath())
+                        file.writeAtomically(pick.selection.url.encodeToByteArray())
+                    }
+                }
+            } catch (error: IOException) {
+                Log.w("PickedDocuments", "Could not save pending selection (${error.javaClass.simpleName})")
+            }
+        }
+    }
+
+    @Synchronized fun reserve(source: Source, selection: ScopedMaterialSelection, period: SchoolDataPeriod) {
+        if (period != SchoolDataPeriod.current()) return
         // A provider without lasting permissions is reported after the file was read.
         runCatching {
             context.contentResolver.takePersistableUriPermission(Uri.parse(selection.url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        pending[source] = pick
+        pending[source] = Pick(period, selection)
+        save(source, period)
     }
 
     @Synchronized fun addresses() = pending.values.map { it.selection.url }
+
+    @Synchronized fun suspendDelivery() {
+        pending.values.forEach { it.submitted = false }
+    }
 
     fun releaseExpired(period: SchoolDataPeriod, files: FileServices) {
         synchronized(this) { pending.entries.removeAll { it.value.period != period } }
         files.provider.releaseGrants(files.reservedGrants)
     }
 
-    @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel) {
+    /** True when a permission is no longer reserved here. */
+    @Synchronized fun deliver(period: SchoolDataPeriod, materials: MaterialsModel, specials: SpecialSchedulesModel): Boolean {
+        var finished = false
         for ((source, pick) in pending.toMap()) {
-            val ready = when (source) {
-                Source.timetable, Source.changes -> materials.state.value.ready
-                Source.exam, Source.examReturn -> specials.state.value.ready
+            val regular = materials.state.value
+            val special = specials.state.value
+            val (ready, model) = when (source) {
+                Source.timetable, Source.changes -> regular.ready to materials
+                Source.exam, Source.examReturn -> special.ready to specials
             }
-            if (pick.period == period && !ready) continue
-            pending.remove(source)
-            if (pick.period != period) continue
-            when (source) {
-                Source.timetable -> materials.selectFile(pick.selection, MaterialKind.timetable)
-                Source.changes -> materials.selectFile(pick.selection, MaterialKind.changes)
-                Source.exam -> specials.importPDF(pick.selection, SpecialScheduleKind.exam)
-                Source.examReturn -> specials.importPDF(pick.selection, SpecialScheduleKind.examReturn)
+            if (pick.period != period || !ready) continue
+            val grant = when (source) {
+                Source.timetable -> regular.record(MaterialKind.timetable)?.source?.grant
+                Source.changes -> regular.record(MaterialKind.changes)?.source?.grant
+                Source.exam -> special.sources[SpecialScheduleKind.exam]?.grant
+                Source.examReturn -> special.sources[SpecialScheduleKind.examReturn]?.grant
+            }
+            // The process can end between committing a selection and removing its pending copy.
+            val saved = pick.restored && grant?.references(pick.selection) == true
+            if (!saved && !pick.submitted) {
+                pick.submitted = true
+                when (source) {
+                    Source.timetable -> materials.selectFile(pick.selection, MaterialKind.timetable)
+                    Source.changes -> materials.selectFile(pick.selection, MaterialKind.changes)
+                    Source.exam -> specials.importPDF(pick.selection, SpecialScheduleKind.exam)
+                    Source.examReturn -> specials.importPDF(pick.selection, SpecialScheduleKind.examReturn)
+                }
+            }
+            // A rejected selection has already ended here and may leave the model's state unchanged.
+            if (saved || model.finishedSelection(source)) {
+                pending.remove(source)
+                save(source, period)
+                finished = true
             }
         }
+        return finished
     }
 }
 
@@ -90,7 +169,7 @@ internal class PickedDocuments(private val context: Context) {
 @Composable
 internal fun MaterialDocumentPickerHost(
     currentPeriod: () -> SchoolDataPeriod = { SchoolDataPeriod.current() },
-    selected: (Source, ScopedMaterialSelection) -> Unit,
+    selected: (Source, ScopedMaterialSelection, SchoolDataPeriod) -> Unit,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -100,9 +179,10 @@ internal fun MaterialDocumentPickerHost(
     var periodEnd by rememberSaveable { mutableStateOf<Long?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val source = Source.entries.firstOrNull { it.rawValue == pending }
+        val current = period()
         pending = null
-        if (uri != null && source != null && periodEnd == period().endsAt?.epochSecond) {
-            deliver(source, ScopedMaterialSelection(uri.toString()))
+        if (uri != null && source != null && periodEnd == current.endsAt?.epochSecond) {
+            deliver(source, ScopedMaterialSelection(uri.toString()), current)
         }
     }
     val choose: (FileSelectionRequest) -> Unit = remember(launcher, context) {

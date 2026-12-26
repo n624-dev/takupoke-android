@@ -6,14 +6,18 @@ import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
+import java.util.UUID
 import jp.n624.takupoke.core.common.LegacySettings
 import jp.n624.takupoke.core.common.MainColor
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
+import jp.n624.takupoke.core.common.writeAtomically
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -109,18 +112,27 @@ class AppPreferences private constructor(private val store: DataStore<JsonObject
 
     private object JsonSerializer : Serializer<JsonObject> {
         override val defaultValue = JsonObject(emptyMap())
-        override suspend fun readFrom(input: InputStream): JsonObject = try {
-            Json.parseToJsonElement(input.readBytes().decodeToString(throwOnInvalidSequence = true)).jsonObject
-        } catch (error: SerializationException) {
-            throw CorruptionException("Unreadable settings", error)
-        } catch (error: IllegalArgumentException) {
-            throw CorruptionException("Unreadable settings", error)
+        override suspend fun readFrom(input: InputStream): JsonObject = decode(input.readBytes()) {
+            Json.parseToJsonElement(it.decodeToString(throwOnInvalidSequence = true)).jsonObject
         }
 
         override suspend fun writeTo(t: JsonObject, output: OutputStream) = output.write(t.toString().encodeToByteArray())
     }
 
     private companion object {
+        // Read outside the decoder so a storage failure never triggers replacement.
+        fun <T> decode(bytes: ByteArray, parse: (ByteArray) -> T): T = try {
+            parse(bytes)
+        } catch (error: CharacterCodingException) {
+            throw CorruptionException("Unreadable settings", error)
+        } catch (error: IllegalArgumentException) {
+            throw CorruptionException("Unreadable settings", error)
+        }
+
+        fun preserve(file: File, bytes: ByteArray) {
+            File(file.parentFile, "${file.name}.${UUID.randomUUID()}.damaged").writeAtomically(bytes)
+        }
+
         fun dataStore(directory: File): DataStore<JsonObject> {
             val file = File(directory, "preferences.json")
             // The settings of 0.1.1 are taken over once; the old file is kept until that succeeded.
@@ -128,8 +140,16 @@ class AppPreferences private constructor(private val store: DataStore<JsonObject
             val migration = object : DataMigration<JsonObject> {
                 // Skip migration only when the old file is known to be absent.
                 override suspend fun shouldMigrate(currentData: JsonObject) = !Files.notExists(legacy.toPath())
-                override suspend fun migrate(currentData: JsonObject) =
-                    JsonObject(LegacySettings.decode(legacy.readBytes()).preferences() + currentData)
+                override suspend fun migrate(currentData: JsonObject): JsonObject {
+                    val bytes = legacy.readBytes()
+                    val settings = try {
+                        decode(bytes) { LegacySettings.decode(it) }
+                    } catch (_: CorruptionException) {
+                        preserve(legacy, bytes)
+                        return currentData
+                    }
+                    return JsonObject(settings.preferences() + currentData)
+                }
 
                 override suspend fun cleanUp() {
                     legacy.delete()
@@ -137,6 +157,10 @@ class AppPreferences private constructor(private val store: DataStore<JsonObject
             }
             return DataStoreFactory.create(
                 serializer = JsonSerializer,
+                corruptionHandler = ReplaceFileCorruptionHandler {
+                    preserve(file, file.readBytes())
+                    JsonSerializer.defaultValue
+                },
                 migrations = listOf(migration),
                 produceFile = { file },
             )
