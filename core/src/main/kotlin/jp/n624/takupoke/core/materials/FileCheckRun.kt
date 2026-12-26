@@ -40,6 +40,7 @@ data class FileCheckRun(
         data object Reanalyzed : Outcome
         data object Updated : Outcome
         data object Failed : Outcome
+        data object TimedOut : Outcome
         data object Cancelled : Outcome
 
         /** The file was selected again during the run. */
@@ -104,6 +105,7 @@ data class FileCheckRun(
             }
         }
         if (!sources.all { next.getValue(it).isFinished }) return copy(outcomes = next, cancelledSources = stopped)
+        if (Outcome.TimedOut in next.values) return copy(outcomes = next, finishedAt = maxOf(at, startedAt))
         val end = sources.mapNotNull { answer(it)?.requestFinishedAt }.maxOrNull()
         return copy(outcomes = next, finishedAt = maxOf(end ?: at, startedAt))
     }
@@ -179,15 +181,17 @@ data class FileCheckRun(
             val reanalyzed = of(Outcome.Reanalyzed).size
             val unchanged = of(Outcome.Unchanged).size
             val failed = of(Outcome.Failed)
+            val timedOut = of(Outcome.TimedOut)
             val replaced = of(Outcome.Replaced)
             val sentences = buildList {
                 if (updated > 0) add(tr("%lldファイルを更新しました。", updated))
                 if (reanalyzed > 0) add(tr("%lldファイルは変更がなく、解析結果を更新しました。", reanalyzed))
                 if (unchanged > 0) {
-                    val only = isEmpty() && failed.isEmpty()
+                    val only = isEmpty() && failed.isEmpty() && timedOut.isEmpty()
                     add(if (only) tr("%lldファイルを確認しました。変更はありません。", unchanged) else tr("ほか%lldファイルに変更はありません。", unchanged))
                 }
                 if (failed.isNotEmpty()) add(tr("%@は確認できませんでした。", titles(failed)))
+                if (timedOut.isNotEmpty()) add(tr("%@の更新確認が期限切れになりました。", titles(timedOut)))
                 if (replaced.isNotEmpty()) add(tr("%@は選び直したため、確認を取りやめました。", titles(replaced)))
             }
             return sentences.reduce { text, sentence -> tr("%1\$@%2\$@", text, sentence) }
@@ -197,7 +201,7 @@ data class FileCheckRun(
         get() {
             val values = sources.map { outcome(it) }
             return when {
-                Outcome.Failed in values -> StatusPresentation.Tone.attention
+                Outcome.Failed in values || Outcome.TimedOut in values -> StatusPresentation.Tone.attention
                 Outcome.Cancelled in values || Outcome.Replaced in values -> StatusPresentation.Tone.neutral
                 else -> StatusPresentation.Tone.good
             }

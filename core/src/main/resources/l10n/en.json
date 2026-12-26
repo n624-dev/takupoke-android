@@ -46,6 +46,7 @@
  "%@の更新が未確認": "%@ Updates Not Checked",
  "%@の更新を確認できません": "Unable to Check for %@ Updates",
  "%@の更新状況を確認できませんでした。": "Unable to check %@ for updates.",
+ "%@の更新確認が期限切れになりました。": "The update check for %@ timed out.",
  "%@の確認を待っています": "%@: waiting to be checked",
  "%@の稼働状況を確認してください。": "Check the status of %@.",
  "%@の詳細を見る": "View %@ Details",

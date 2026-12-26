@@ -62,6 +62,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleScope
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.status.DataUpdateState
+import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1939,6 +1940,176 @@ class SelectedFilesTest {
         assertEquals(Outcome.Replaced, models.center.run(id)?.outcome(source))
         assertEquals(replacement, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
         assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun aTimedOutPickCanOutliveBothChecksAndStillRetryAfterExit() {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retryDelay = 0.1, retries = 1), now = { now })
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val center = models.center
+        val source = Source.timetable
+        val finished = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+            }
+            waitFor("hung pick") {
+                val status = models.files.pipeline.snapshot[source]
+                status?.stage == FilePipeline.Stage.timedOut && status.waitingForWorker && !models.materials.isBusy
+            }
+            onMain {
+                now = now.plusSeconds(300)
+                center.refresh()
+                assertEquals(Outcome.WaitingForPrevious, center.run(id)?.outcome(source))
+                now = now.plusSeconds(1)
+                center.refresh()
+                val run = assertNotNull(center.run(id))
+                assertEquals(now, run.finishedAt)
+                assertEquals(mapOf(source to Outcome.TimedOut), run.outcomes)
+                assertEquals("通常時間割の更新確認が期限切れになりました。", run.resultMessage)
+                center.check(source)
+                val single = center.state.value.singleFiles.getValue(source).id
+                assertTrue(center.isRunning(single))
+                now = now.plusSeconds(301)
+                center.refresh()
+                assertEquals(now, center.run(single)?.finishedAt)
+                assertEquals(mapOf(source to Outcome.TimedOut), center.run(single)?.outcomes)
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                assertEquals(2, provider.reads.get())
+                center.state.value
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        onMain { center.refresh() }
+        assertEquals(finished, center.state.value)
+        assertEquals(replacement, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+        assertEquals(3, provider.reads.get())
+        models.assertTimetable()
+    }
+
+    @Test
+    fun aSlowPickWithinItsOwnLimitsStillAnswersTheCheck() {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 0), now = { now })
+        models.selectTimetable()
+        models.selectExam()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        analyzer.beforeTimetable = { gate.await(10, TimeUnit.SECONDS) }
+        provider.beforeRead = { if (it == EXAM) gate.await(10, TimeUnit.SECONDS) }
+        val center = models.center
+        val id = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(center.checkSelectedFiles())
+            }
+            waitFor("pick still parsing after exam timeout") {
+                val statuses = models.files.pipeline.snapshot
+                statuses[Source.timetable]?.stage == FilePipeline.Stage.parsing &&
+                    statuses[Source.exam]?.waitingForWorker == true
+            }
+            onMain {
+                now = now.plusSeconds(301)
+                center.refresh()
+                assertTrue(center.isRunning(id))
+                assertEquals(Outcome.Running(FilePipeline.Stage.parsing), center.run(id)?.outcome(Source.timetable))
+                assertEquals(Outcome.TimedOut, center.run(id)?.outcome(Source.exam))
+                assertEquals(1, center.run(id)?.completedCount)
+            }
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("pick finished") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(mapOf(Source.timetable to Outcome.Replaced, Source.exam to Outcome.TimedOut), center.run(id)?.outcomes)
+        assertEquals(4, provider.reads.get())
+        models.assertTimetable()
+        models.assertExam()
+    }
+
+    @Test
+    fun aHungManualReadTimesOutOnlyItsFileAndKeepsTheReservation() = hungManualRead(single = false)
+
+    @Test
+    fun aHungSingleFileReadAlsoTimesOut() = hungManualRead(single = true)
+
+    private fun hungManualRead(single: Boolean) {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 1), now = { now })
+        if (!single) models.selectTimetable()
+        models.selectExam()
+        val gate = CountDownLatch(1)
+        provider.beforeRead = { if (it == EXAM) gate.await(10, TimeUnit.SECONDS) }
+        val source = Source.exam
+        val center = models.center
+        val reads = if (single) 2 else 4
+        val finished = try {
+            val id = onMain {
+                if (single) {
+                    center.check(source)
+                    center.state.value.singleFiles.getValue(source).id
+                } else assertNotNull(center.checkSelectedFiles())
+            }
+            waitFor("hung manual read") {
+                val status = models.files.pipeline.snapshot[source]
+                status?.stage == FilePipeline.Stage.timedOut && status.waitingForWorker &&
+                    !models.specials.isBusy && !models.materials.isBusy
+            }
+            onMain {
+                center.refresh()
+                assertEquals(Outcome.WaitingForPrevious, center.run(id)?.outcome(source))
+                now = now.plusSeconds(301)
+                center.refresh()
+                val run = assertNotNull(center.run(id))
+                val expected = if (single) {
+                    mapOf(source to Outcome.TimedOut)
+                } else {
+                    mapOf(Source.timetable to Outcome.Unchanged, source to Outcome.TimedOut)
+                }
+                assertEquals(expected, run.outcomes)
+                assertEquals(now, run.finishedAt)
+                assertEquals(Tone.attention, run.resultTone)
+                val prefix = if (single) "" else "ほか1ファイルに変更はありません。"
+                assertEquals("${prefix}試験時間割の更新確認が期限切れになりました。", run.resultMessage)
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                if (!single) {
+                    center.check(source)
+                    val next = center.state.value.singleFiles.getValue(source).id
+                    assertTrue(center.isRunning(next))
+                    now = now.plusSeconds(301)
+                    center.refresh()
+                    assertEquals(now, center.run(next)?.finishedAt)
+                    assertEquals(mapOf(source to Outcome.TimedOut), center.run(next)?.outcomes)
+                }
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                val held = models.files.pipeline.snapshot.getValue(source)
+                assertEquals(FilePipeline.Stage.timedOut, held.stage)
+                assertTrue(held.waitingForWorker)
+                assertNull(held.requestFinishedAt)
+                assertEquals(reads, provider.reads.get())
+                center.state.value
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        onMain { center.refresh() }
+        assertEquals(finished, center.state.value)
+        val ended = models.files.pipeline.snapshot.getValue(source)
+        assertEquals(FilePipeline.Stage.timedOut, ended.stage)
+        assertNotNull(ended.requestFinishedAt)
+        assertEquals(reads, provider.reads.get())
+        if (!single) models.assertTimetable()
+        models.assertExam()
     }
 
     @Test

@@ -154,7 +154,10 @@ class FileCheckCenter(
             val cancelled = old.id in stopping
             val bound = old.adopt(operations(old.id))
             val current = if (cancelledSources.isEmpty()) bound else bound.cancel(cancelledSources, now())
-            val run = current.update(observation.statuses, cancelled, now(), singleFile = old in state.singleFiles.values)
+            val at = now()
+            val updated = current.update(observation.statuses, cancelled, at, singleFile = old in state.singleFiles.values)
+            val run = expireWorkerWaits(updated, checks, observation, at)
+            if (run.isFinished) return@mapUnfinished run
             val pending = checks.values.filter { !run.outcome(it.source).isFinished }
             val stalled = idle && pending.none {
                 it.source in observation.activeSources && it.operation?.id != null &&
@@ -170,6 +173,27 @@ class FileCheckCenter(
         for (id in bindings.keys - ids) release(bindings.remove(id).orEmpty().values)
         for (run in open) if (stalls[run.id]?.completed != run.completedCount) stalls[run.id] = Stall(now(), run.completedCount)
         stalls.keys.retainAll(ids)
+    }
+
+    /** A worker can outlive its ticket's time budget. Each consumer has its own deadline, even in a busy model. */
+    private fun expireWorkerWaits(
+        run: FileCheckRun, checks: Map<Source, FileCheck>, observation: FilePipeline.Observation, at: Instant,
+    ): FileCheckRun {
+        if (run.isFinished || Duration.between(run.startedAt, at) <= PENDING_LIMIT) return run
+        val expired = checks.filter { (source, check) ->
+            val status = observation.statuses[source] ?: return@filter false
+            !run.outcome(source).isFinished && source in observation.activeSources &&
+                status.stage == FilePipeline.Stage.timedOut && status.waitingForWorker &&
+                (check.queued || check.operation?.id == status.requestID)
+        }
+        if (expired.isEmpty()) return run
+        // Detach now so a returning worker cannot dispatch a queued read while other files are still running.
+        release(expired.values)
+        val outcomes = run.outcomes + expired.keys.associateWith { FileCheckRun.Outcome.TimedOut }
+        return run.copy(
+            requests = run.requests - expired.keys, outcomes = outcomes,
+            finishedAt = at.takeIf { outcomes.values.all { it.isFinished } },
+        )
     }
 
     /** Counted from the last time a file of the run finished: a queue that never moves must not keep it open. */
