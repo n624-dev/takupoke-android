@@ -431,6 +431,9 @@ class TimetablePDFTest {
             val glyphs = page.glyphs + text("P", 184.0, 264.0) + text("Q", 184.0, 274.0)
             val expected = (mondayPair("AI_3", "P") + mondayPair("AI_3", "Q")).sortedBy { it.period }
             assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), expected)
+            // The divider between two lessons can be level with the end of the other periods.
+            val two = lines.filterNot { it.y1 == 260.0 && it.y2 == 260.0 }
+            assertMondayPair(parse(page.copy(lines = two, glyphs = glyphs)), expected)
         }
     }
 
