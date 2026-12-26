@@ -50,12 +50,19 @@ import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.recovery.RecoveryConversion
+import jp.n624.takupoke.core.recovery.RecoveryEngine
+import jp.n624.takupoke.core.recovery.RecoveryFixtures
+import jp.n624.takupoke.core.recovery.RecoveryJobState
+import jp.n624.takupoke.core.recovery.RecoveryPreview
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleLesson
+import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleScope
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.status.DataUpdateState
+import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -66,10 +73,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 
 /** Selecting, checking and removing files, from the provider to the saved state. All documents are invented. */
 class SelectedFilesTest {
@@ -290,6 +300,79 @@ class SelectedFilesTest {
         return old
     }
 
+    private fun recoveryPreview(id: String, digest: String, name: String): RecoveryPreview {
+        val (document, result) = RecoveryFixtures.read(id)
+        val fresh = document.copy(pdfHash = digest)
+        val source = RecoveryFixtures.preview(document, result, SchoolDataPeriod(2026, 1)).source
+        return RecoveryPreview(fresh, RecoveryEngine.run(fresh), source.copy(digest = digest, originalName = name))
+    }
+
+    @Test
+    fun retryOfACurrentAcceptanceOffersRecoveryAgainOnlyForTheSelectedFile() {
+        val first = open()
+        first.selectTimetable()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val record = library.state.records.single()
+        val week = RecoveryConversion.timetable(recoveryPreview("week-plain", record.digest, record.originalName))
+        library.savePDFAnalysis(week)
+        val reads = AtomicInteger()
+        analyzer.beforeTimetable = { reads.incrementAndGet() }
+        val next = open()
+        assertEquals(0, reads.get())
+        for (failure in listOf(null, PDFParseError(PDFParseError.Code.unsupported))) {
+            analyzer.failure = failure
+            onMain { next.materials.analyzePDF(MaterialKind.timetable) }
+            next.settle()
+            val state = next.materials.state.value.library
+            assertEquals(week, state.pdfAnalyses.values.single())
+            assertEquals(RecoveryJobState.pending, state.pdfParseAttempts.values.single().recoveryJob?.state)
+        }
+        assertEquals(2, reads.get())
+        analyzer.failure = null
+        next.selectTimetable("B")
+        val replacement = next.materials.state.value.library
+        assertNull(replacement.pdfAnalyses.values.single().recovery)
+        assertNull(replacement.pdfParseAttempts.values.single().recoveryJob)
+    }
+
+    @Test
+    fun acceptedPdfsAreReadOnUpgradeAndManualRetryWithoutReplacingTheAcceptedLessons() {
+        val kind = SpecialScheduleKind.examReturn
+        val first = open()
+        first.selectTimetable()
+        first.selectExam(kind = kind)
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val record = library.state.records.single()
+        val week = RecoveryConversion.timetable(recoveryPreview("week-plain", record.digest, record.originalName))
+            .copy(version = PDFAnalysis.parserVersion - 1)
+        library.savePDFAnalysis(week)
+        val store = SpecialScheduleStore(root.resolve(FileServices.SPECIALS))
+        val selected = store.sources.getValue(kind)
+        store.saveAnalysis(RecoveryConversion.special(recoveryPreview("return-western", selected.digest, selected.originalName)))
+        val special = assertNotNull(saveOldSpecial(kind).record).analysis
+        val regularReads = AtomicInteger()
+        val specialReads = AtomicInteger()
+        analyzer.beforeTimetable = { regularReads.incrementAndGet() }
+        analyzer.beforeSpecial = { specialReads.incrementAndGet() }
+        val next = open()
+        fun retained(count: Int) {
+            assertEquals(count, regularReads.get())
+            assertEquals(count, specialReads.get())
+            val state = next.materials.state.value.library
+            assertEquals(week, state.pdfAnalyses.values.single().copy(failedUpgradeVersion = null))
+            assertEquals(special, next.specials.state.value.records.getValue(kind).analysis)
+            assertEquals(RecoveryJobState.pending, state.pdfParseAttempts.values.single().recoveryJob?.state)
+            assertEquals(RecoveryJobState.pending, next.specials.state.value.sources.getValue(kind).recoveryJob?.state)
+        }
+        retained(1)
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        onMain { next.materials.analyzePDF(MaterialKind.timetable) }
+        next.settle()
+        onMain { next.specials.analyzePDF(kind) }
+        next.settle()
+        retained(2)
+    }
+
     @Test
     fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() = checkExamUpgrade()
 
@@ -323,10 +406,14 @@ class SelectedFilesTest {
 
     @Test
     fun aFailedBackgroundRetryKeepsTheDeferredExamUpgrade() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.StoppedBySystem)
+
+    @Test
+    fun aStoppedExamUpgradeWaitsForExplicitRetryAndKeepsTheReservationOnFailure() =
         checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Background)
 
     private enum class Interruption { Background, Retention, User, Deferred }
-    private enum class AfterCancel { Reanalyze, Remove, Replace, Background }
+    private enum class AfterCancel { Reanalyze, Remove, Replace, Background, StoppedBySystem }
 
     private fun checkExamUpgrade(interrupt: Interruption? = null, withReturn: Boolean = false, afterCancel: AfterCancel? = null) {
         val first = open()
@@ -383,7 +470,9 @@ class SelectedFilesTest {
                     assertTrue(opened.ready && !opened.failed)
                     val kind = SpecialScheduleKind.examReturn
                     assertEquals(first.specials.state.value.records.getValue(kind), opened.records[kind])
-                    if (afterCancel != null) onMain { next.specials.cancelCurrentOperation() }
+                    if (afterCancel != null) onMain {
+                        next.specials.cancelCurrentOperation(userInitiated = afterCancel != AfterCancel.StoppedBySystem)
+                    }
                 } else assertFalse(next.specials.state.value.ready)
             }
             state = next.specials.state.value
@@ -411,9 +500,31 @@ class SelectedFilesTest {
                     analyzer.failure = null
                     next.selectExam("C")
                 }
-                AfterCancel.Background -> {
+                AfterCancel.StoppedBySystem -> {
                     analyzer.failure = PDFParseError(PDFParseError.Code.storage)
                     assertFalse(onMain { next.specials.refreshInBackground() })
+                    state = next.specials.state.value
+                    assertEquals(PDFParseError.Code.storage, state.sources.getValue(kind).failure?.code)
+                    assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
+                    onMain { countdown.update() }
+                    assertEquals(expected, alarm)
+                    return
+                }
+                AfterCancel.Background -> {
+                    val before = next.specials.state.value
+                    analyzer.failure = PDFParseError(PDFParseError.Code.storage)
+                    assertFalse(onMain { next.specials.refreshInBackground() })
+                    state = next.specials.state.value
+                    assertEquals(before.sources.getValue(kind), state.sources.getValue(kind))
+                    assertEquals(before.records, state.records)
+                    assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
+                    assertFalse(state.operation.widgetReady)
+                    onMain { countdown.update() }
+                    assertEquals(expected, alarm)
+
+                    // Only the explicit retry can reach the failing parser.
+                    onMain { next.specials.loadIfNeeded() }
+                    next.settle()
                     state = next.specials.state.value
                     assertEquals(PDFParseError.Code.storage, state.sources.getValue(kind).failure?.code)
                     assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
@@ -452,6 +563,154 @@ class SelectedFilesTest {
         onMain { countdown.update() }
         assertEquals(CountdownAvailability.available, countdown.state.value.cards.single().availability)
         assertEquals(expected, alarm)
+    }
+
+    @Test
+    fun stoppingTheFirstExamUpgradeKeepsBothSavedSchedulesUntilEachIsRequested() {
+        val first = open()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val saved = SpecialScheduleKind.entries.associateWith { assertNotNull(saveOldSpecial(it).record) }
+        val next = open(load = false)
+        val model = next.specials
+        val parses = AtomicInteger()
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeSpecial = {
+            parses.incrementAndGet()
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            onMain { model.loadAutomatically() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            onMain { model.cancelCurrentOperation() }
+            waitFor("the opening ends before the parser exits") { !model.state.value.busy }
+            onMain { model.loadAutomatically() }
+        } finally {
+            resume.countDown()
+        }
+        next.settle()
+        val stopped = model.state.value
+        assertEquals(saved, stopped.records)
+        assertEquals(saved.values.map { it.analysis }, stopped.scheduleAnalyses)
+        assertEquals(setOf(Source.exam, Source.examReturn), stopped.operation.pendingUpgrades)
+        assertTrue(stopped.availability.ready)
+        assertFalse(stopped.operation.widgetReady)
+        assertFalse(stopped.countdownAvailability.ready)
+        next.assertExam()
+        onMain {
+            model.loadAutomatically()
+            assertFalse(model.refreshInBackground())
+            assertNotNull(model.checkForUpdates(SpecialScheduleKind.exam))
+        }
+        next.settle()
+        next.assertExam()
+        val checked = model.state.value
+        assertEquals(SpecialScheduleAnalysis.parserVersion, checked.records.getValue(SpecialScheduleKind.exam).analysis.version)
+        assertEquals(setOf(Source.examReturn), checked.operation.pendingUpgrades)
+        assertTrue(checked.countdownAvailability.ready)
+        assertFalse(checked.operation.widgetReady)
+        onMain {
+            model.loadAutomatically()
+            model.setFileMonitoring(true)
+        }
+        waitFor("both registration checks are delivered") {
+            next.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.delivered } >= 2
+        }
+        next.settle()
+        onMain { model.setFileMonitoring(false) }
+        assertEquals(2, parses.get())
+        val kind = SpecialScheduleKind.examReturn
+        assertEquals(saved.getValue(kind), model.state.value.records.getValue(kind))
+        onMain { model.analyzePDF(kind) }
+        next.settle()
+        val result = model.state.value
+        assertTrue(result.operation.widgetReady)
+        assertTrue(result.operation.pendingUpgrades.isEmpty())
+        assertEquals(3, parses.get())
+        assertEquals(2, result.scheduleAnalyses.size)
+        next.assertExam()
+        val returned = result.records.getValue(kind).analysis
+        assertEquals(SpecialScheduleAnalysis.parserVersion, returned.version)
+        assertEquals((1..8).toSet(), returned.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), returned.lessons)
+    }
+
+    @Test
+    fun stoppingABackgroundTimetableOpeningSurvivesYearAndForegroundChangesUntilRestart() =
+        interruptTimetableUpgrade(Interruption.User)
+
+    @Test
+    fun stoppingTheQueuedTimetableUpgradeSurvivesTheOldParsersExit() =
+        interruptTimetableUpgrade(Interruption.Deferred)
+
+    @Test
+    fun aSystemInterruptionResumesTheQueuedTimetableUpgrade() =
+        interruptTimetableUpgrade(Interruption.Background)
+
+    private fun interruptTimetableUpgrade(interruption: Interruption) {
+        open().selectTimetable()
+        val library = storedWorkbook()
+        val saved = library.state.pdfAnalyses.values.single().copy(version = 34)
+        library.persist(library.state.copy(pdfAnalyses = mapOf("timetable" to saved)))
+        val next = open(load = false)
+        val model = next.materials
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val parses = AtomicInteger()
+        analyzer.beforeTimetable = {
+            parses.incrementAndGet()
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        val background = next.files.scope.launch { model.refreshInBackground() }
+        try {
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            if (interruption == Interruption.User) {
+                onMain {
+                    model.cancelCurrentOperation()
+                    background.join()
+                }
+            } else {
+                onMain {
+                    background.cancelAndJoin()
+                    model.loadAutomatically()
+                }
+                waitFor("the upgrade waits for the old parser") { !model.state.value.busy }
+                assertEquals(setOf(Source.timetable), model.state.value.operation.pendingUpgrades)
+                assertTrue(next.files.pipeline.isRecovering(Source.timetable))
+                if (interruption == Interruption.Deferred) onMain { model.cancelCurrentOperation() }
+            }
+            onMain {
+                model.resumePostponedUpgrade()
+                model.loadAutomatically()
+            }
+        } finally {
+            resume.countDown()
+        }
+        if (interruption == Interruption.Background) {
+            waitFor("the automatic retry finishes") { model.state.value.operation.widgetReady }
+            next.settle()
+            next.assertTimetable()
+            assertEquals(2, parses.get())
+            assertEquals(PDFAnalysis.parserVersion, model.state.value.library.pdfAnalyses.values.single().version)
+            assertEquals(1, provider.reads.get())
+            return
+        }
+        next.settle()
+        assertFalse(onMain { model.refreshInBackground() })
+        assertEquals(saved, model.state.value.library.pdfAnalyses.values.single())
+        assertTrue(model.state.value.operation.savedFilesAvailable)
+        assertFalse(model.state.value.operation.widgetReady)
+        next.assertTimetable()
+        assertEquals(1, parses.get())
+        assertEquals(1, provider.reads.get())
+        val restarted = open()
+        restarted.assertTimetable()
+        assertEquals(2, parses.get())
+        assertEquals(PDFAnalysis.parserVersion, restarted.materials.state.value.library.pdfAnalyses.values.single().version)
+        assertTrue(restarted.materials.state.value.operation.widgetReady)
     }
 
     @Test
@@ -497,6 +756,85 @@ class SelectedFilesTest {
         val specials = next.specials.state.value.scheduleAnalyses
         assertEquals(2, specials.size)
         assertTrue(specials.all { it.version == SpecialScheduleAnalysis.parserVersion })
+    }
+
+    @Test
+    fun missingExamCopyKeepsTheAcceptedLessonsAndReservation() = checkUnavailableExamCopy(missing = true)
+
+    @Test
+    fun damagedExamCopyKeepsTheAcceptedLessonsAndReservation() = checkUnavailableExamCopy(missing = false)
+
+    private fun checkUnavailableExamCopy(missing: Boolean) {
+        val now = Instant.parse("2032-06-01T03:00:00Z")
+        val kind = SpecialScheduleKind.exam
+        fun openFiles() = open(currentPeriod = { SchoolDataPeriod.current(now) }, now = { now })
+        val first = openFiles()
+        first.selectExam()
+        val accepted = first.specials.state.value.records.getValue(kind).copy(acquiredAt = now)
+        val old = assertNotNull(saveOldSpecial(at = now).record)
+        val documents = MemoryDocumentStore()
+        val store = CountdownStore(documents, MemoryDocumentStore())
+        val preferences = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+        store.save(CountdownLibrary(automatic = CountdownAutomatic(true, CountdownExamMode.selectedClass, preferences)))
+        val delivery = FakeCountdownDelivery()
+        var alarm: Instant? = null
+        val reminders = CountdownReminders(documents, delivery, { alarm = it }, { emptySet() }, root.resolve("receipt")) { now }
+        var state = first.specials.state.value.copy(records = mapOf(kind to accepted))
+        val countdown = CountdownModel(store, reminders, delivery, {
+            CountdownInputs(
+                loadedPeriod = SchoolDataPeriod.current(now), selection = CountdownClassSelection(listOf("3_1"), false),
+                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.countdownAvailability, state.scheduleAnalyses),
+            )
+        }, main = main, now = { now })
+        onMain { countdown.update() }
+        val target = countdown.state.value.cards.single().noticeTarget
+        val expected = Instant.parse("2032-06-06T11:00:00Z")
+        assertEquals(expected, alarm)
+
+        provider.documents.clear()
+        val file = state.urls.getValue(kind)
+        if (missing) check(file.delete()) else file.writeBytes(pdf("B"))
+        val reopened = openFiles()
+        state = reopened.specials.state.value
+        assertEquals(old, state.records[kind])
+        assertEquals((1..6).toSet(), state.scheduleAnalyses.single().periodTimes.keys)
+        assertEquals(listOf(Triple("2032-06-07", 1, "架空科目A")), state.scheduleAnalyses.single().lessons.map {
+            Triple(it.date, it.period, it.subject)
+        })
+        if (missing) {
+            assertNull(state.urls[kind])
+            assertNull(state.analysisPDFURLs[kind])
+        }
+        onMain { countdown.update() }
+        val card = countdown.state.value.automaticCandidates.single()
+        assertEquals(CountdownAvailability.previousResult, card.availability)
+        assertEquals(target, card.noticeTarget)
+        assertEquals(listOf("架空科目A"), card.classSubjects)
+        assertEquals(expected, alarm)
+
+        fun reject(record: SpecialScheduleRecord, reason: CountdownAvailability) {
+            state = reopened.specials.state.value
+            onMain { countdown.update() }
+            assertEquals(expected, alarm)
+            state = state.copy(records = mapOf(kind to record), scheduleAnalyses = listOf(record.analysis))
+            onMain { countdown.update() }
+            assertEquals(reason, countdown.state.value.cards.single().availability)
+            assertNull(alarm)
+        }
+        reject(old.copy(digest = "other"), CountdownAvailability.analysisFailed)
+        reject(old.copy(analysis = old.analysis.copy(version = 34)), CountdownAvailability.analysisFailed)
+        val future = old.analysis.copy(version = SpecialScheduleAnalysis.parserVersion + 1)
+        reject(old.copy(analysis = future), CountdownAvailability.analysisFailed)
+        reject(old.copy(acquiredAt = Instant.parse("2032-03-31T03:00:00Z")), CountdownAvailability.expired)
+        state = reopened.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(expected, alarm)
+        onMain { reopened.specials.removeSelection(kind) }
+        reopened.settle()
+        state = reopened.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(CountdownAvailability.noDocument, countdown.state.value.cards.single().availability)
+        assertNull(alarm)
     }
 
     @Test
@@ -1069,6 +1407,332 @@ class SelectedFilesTest {
         assertEquals(2, provider.reads.get())
     }
 
+    private fun Models.assertTimetable() {
+        val analysis = materials.state.value.library.pdfAnalyses.getValue("timetable")
+        assertEquals(assertNotNull(materials.state.value.record(MaterialKind.timetable)).digest, analysis.sourceDigest)
+        assertEquals(listOf(PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)), analysis.lessons)
+    }
+
+    @Test
+    fun cancellingBothModelsDropsTheManualRereadButRegistrationStillChecksOnce() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        models.selectExam()
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain {
+                models.materials.setFileMonitoring(true)
+                models.materials.refresh(MaterialKind.timetable)
+                assertFalse(models.materials.state.value.busy)
+                models.specials.refresh(SpecialScheduleKind.exam)
+            }
+            waitFor("exam read") { provider.reads.get() == 3 }
+            onMain {
+                models.materials.cancelCurrentOperation()
+                models.specials.cancelCurrentOperation()
+                models.center.cancelRunning()
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertTrue(models.specials.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            registration.events.registered(true)
+            registration.events.registrationEnded()
+        }
+        waitFor("initial automatic check") {
+            models.files.pipeline.snapshot[Source.timetable]?.reason == FilePipeline.Reason.automatic
+        }
+        models.settle()
+        val timetable = models.files.diagnostics.snapshot.entries.filter {
+            it.source == Source.timetable && it.step == FileRefreshDiagnostics.Step.pipelineFinished
+        }
+        assertEquals(listOf(FilePipeline.Reason.selection, FilePipeline.Reason.automatic), timetable.map { it.reason })
+        assertEquals(4, provider.reads.get())
+        models.assertTimetable()
+        val exam = models.specials.state.value.records.getValue(SpecialScheduleKind.exam).analysis
+        assertEquals((1..6).toSet(), exam.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), exam.lessons)
+    }
+
+    private fun Models.assertExam() {
+        val analysis = specials.state.value.records.getValue(SpecialScheduleKind.exam).analysis
+        assertEquals((1..6).toSet(), analysis.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), analysis.lessons)
+    }
+
+    @Test
+    fun stoppingOneFileDropsItsQueuedRefreshes() = stopDuringRead(status = false)
+
+    @Test
+    fun stoppingTheStatusCheckDropsItsQueuedRefreshes() = stopDuringRead(status = true)
+
+    private fun stopDuringRead(status: Boolean) {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectExam()
+        val center = models.center
+        val model = models.specials
+        val kind = SpecialScheduleKind.exam
+        val before = model.state.value.records.getValue(kind).digest
+        provider.documents[EXAM] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val id = try {
+            val id = onMain {
+                model.setFileMonitoring(true)
+                registration.events.registrationEnded()
+                if (status) assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+                else {
+                    center.check(Source.exam)
+                    center.state.value.singleFiles.getValue(Source.exam).id
+                }
+            }
+            waitFor("manual read") { provider.reads.get() == 2 }
+            val old = registration.events.changed
+            old()
+            waitFor("queued notification") {
+                models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.delivered }
+            }
+            onMain {
+                model.refresh(kind)
+                center.cancel(id)
+                old() // A provider query that started before cancellation returns late.
+            }
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("cancelled check") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Cancelled, center.run(id)?.outcome(Source.exam))
+        assertEquals(1, models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.scheduled })
+        assertEquals(2, provider.reads.get())
+        assertEquals(before, model.state.value.records.getValue(kind).digest)
+        models.assertExam()
+        registration.events.changed()
+        waitFor("new notification") { model.state.value.records.getValue(kind).digest != before }
+        models.settle()
+        assertEquals(3, provider.reads.get())
+        models.assertExam()
+    }
+
+    @Test
+    fun stoppingAQueuedCheckKeepsTheOtherDocumentsNotificationAndSelection() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectExam()
+        val model = models.specials
+        val examEvents = onMain {
+            model.setFileMonitoring(true)
+            registration.events
+        }
+        val other = SpecialScheduleKind.examReturn
+        val url = "content://example/return"
+        provider.documents[url] = pdf("B")
+        onMain { model.importPDF(ScopedMaterialSelection(url), other) }
+        models.settle()
+        val returnEvents = registration.events
+        val before = model.state.value.records.getValue(other).digest
+        provider.documents[url] = pdf("C")
+        onMain {
+            models.center.check(Source.exam)
+            model.importPDF(ScopedMaterialSelection(url), other)
+            examEvents.changed()
+            returnEvents.changed()
+        }
+        waitFor("both notifications queued") {
+            models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.delivered } == 2
+        }
+        onMain {
+            models.center.cancel(models.center.state.value.singleFiles.getValue(Source.exam).id)
+            examEvents.registrationEnded()
+            returnEvents.registrationEnded()
+        }
+        waitFor("selection and notification") { provider.reads.get() >= 4 }
+        models.settle()
+        val reads = models.files.diagnostics.snapshot.entries.filter { it.step == FileRefreshDiagnostics.Step.pipelineFinished }
+        assertEquals(listOf(Source.exam, Source.examReturn, Source.examReturn, Source.examReturn), reads.map { it.source })
+        assertEquals(listOf(FilePipeline.Reason.selection, FilePipeline.Reason.automatic), reads.takeLast(2).map { it.reason })
+        assertEquals(4, provider.reads.get())
+        models.assertExam()
+        val record = model.state.value.records.getValue(other)
+        assertTrue(record.digest != before)
+        assertEquals((1..8).toSet(), record.analysis.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), record.analysis.lessons)
+    }
+
+    @Test
+    fun stoppingADeferredCheckDropsOnlyItsEarlierManualRetry() = stopDuringRetry(status = false)
+
+    @Test
+    fun stoppingTheStatusCheckDropsTheAutomaticRetryButKeepsAnotherChecksRetry() = stopDuringRetry(status = true)
+
+    private fun stopDuringRetry(status: Boolean) {
+        val models = open(limits = FilePipeline.Limits(retryDelay = 2.0, retries = 1))
+        models.selectTimetable()
+        models.selectExam()
+        provider.failures[EXAM] = MaterialError(MaterialError.Code.providerReadFailed)
+        provider.failures[TIMETABLE] = MaterialError(MaterialError.Code.providerReadFailed)
+        val center = models.center
+        onMain {
+            if (status) models.specials.setFileMonitoring(true) else models.specials.refresh(SpecialScheduleKind.exam)
+            center.check(Source.timetable)
+        }
+        waitFor("both retries reserved") {
+            val statuses = models.files.pipeline.snapshot
+            listOf(Source.exam, Source.timetable).all { statuses[it]?.stage == FilePipeline.Stage.queued }
+        }
+        onMain {
+            val stopped = if (status) assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+            else {
+                center.check(Source.exam)
+                center.state.value.singleFiles.getValue(Source.exam).id
+            }
+            center.cancel(stopped)
+            assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(Source.exam))
+            if (status) assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(Source.timetable))
+            assertEquals(setOf(Source.timetable), models.files.pipeline.activeSources)
+            provider.failures.clear()
+        }
+        waitFor("other retry") { center.state.value.singleFiles.getValue(Source.timetable).isFinished }
+        models.settle()
+        assertEquals(Outcome.Unchanged, center.state.value.singleFiles.getValue(Source.timetable).outcome(Source.timetable))
+        assertEquals(5, provider.reads.get())
+        models.assertTimetable()
+        models.assertExam()
+    }
+
+    @Test
+    fun cancellingWhileIdleDropsAnAutomaticReadBlockedByRegistration() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        onMain {
+            models.materials.setFileMonitoring(true)
+            registration.events.registered(true)
+        }
+        waitFor("automatic check queued") {
+            models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.delivered }
+        }
+        onMain {
+            assertFalse(models.materials.state.value.busy)
+            models.materials.cancelCurrentOperation()
+            registration.events.registrationEnded()
+        }
+        waitFor("registration ended") { !models.materials.fileMonitor.isRegistering(Source.timetable) }
+        models.settle()
+        assertEquals(1, provider.reads.get())
+        models.assertTimetable()
+    }
+
+    @Test
+    fun cancellingAnAutomaticReadRejectsOnlyTheOldProviderQuery() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        val model = models.materials
+        val before = assertNotNull(model.state.value.record(MaterialKind.timetable)).digest
+        provider.documents[TIMETABLE] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val metadata = CompletableDeferred<FileContentVersion?>()
+        val query = try {
+            onMain {
+                model.setFileMonitoring(true)
+                registration.events.registered(true)
+                registration.events.registrationEnded()
+            }
+            waitFor("automatic read") { provider.reads.get() == 2 }
+            onMain {
+                val change = registration.events.changed
+                val pending = models.files.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (FileContentChangeGate().shouldRefresh(metadata.await())) change()
+                }
+                model.cancelCurrentOperation()
+                pending
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertTrue(model.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            metadata.complete(null)
+            query.join()
+            delay(550)
+        }
+        assertEquals(2, provider.reads.get())
+        assertEquals(before, model.state.value.record(MaterialKind.timetable)?.digest)
+        assertEquals(1, models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.scheduled })
+        onMain { registration.events.changed() }
+        waitFor("fresh notification") { model.state.value.record(MaterialKind.timetable)?.digest != before }
+        models.settle()
+        assertEquals(3, provider.reads.get())
+        assertEquals(FilePipeline.Reason.automatic, models.files.pipeline.snapshot[Source.timetable]?.reason)
+        models.assertTimetable()
+    }
+
+    @Test
+    fun cancellationDropsTheDebounceAndCallbacksStillWaitingForMain() = runTest {
+        val registration = Registration()
+        val delivered = mutableListOf<Source>()
+        val monitor = SelectedFileMonitor(this, FileRefreshDiagnostics(), { _, events ->
+            registration.also { it.events = events }
+        }) { delivered.add(it) }
+        monitor.update(listOf(SelectedFileSource(Source.timetable, TIMETABLE)))
+        monitor.setForeground(true)
+        registration.events.registered(true)
+        registration.events.registrationEnded()
+        monitor.discardPendingRefreshes()
+        testScheduler.advanceUntilIdle()
+        assertEquals(SelectedFileMonitor.Registration.registered, monitor.registrations.value[Source.timetable])
+        assertEquals(emptyList(), delivered)
+        registration.events.changed()
+        testScheduler.runCurrent()
+        registration.events.changed()
+        monitor.discardPendingRefreshes()
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptyList(), delivered)
+        registration.events.changed()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(Source.timetable), delivered)
+    }
+
+    @Test
+    fun cancellationDropsTheCheckWaitingForATimedOutRegistrationToExit() = runTest {
+        val registration = Registration()
+        val delivered = mutableListOf<Source>()
+        val monitor = SelectedFileMonitor(this, FileRefreshDiagnostics(), { _, events ->
+            registration.also { it.events = events }
+        }) { delivered.add(it) }
+        monitor.update(listOf(SelectedFileSource(Source.timetable, TIMETABLE)))
+        monitor.setForeground(true)
+        testScheduler.advanceUntilIdle()
+        assertEquals(SelectedFileMonitor.Registration.timedOut, monitor.registrations.value[Source.timetable])
+        monitor.discardPendingRefreshes()
+        registration.events.registrationEnded()
+        testScheduler.advanceUntilIdle()
+        assertFalse(monitor.isRegistering(Source.timetable))
+        assertEquals(emptyList(), delivered)
+    }
+
+    @Test
+    fun discardingAnUnreadVersionAllowsANewNotificationWithoutForgettingTheSavedVersion() {
+        val gate = FileContentChangeGate()
+        val saved = FileContentVersion(1, 10)
+        val next = FileContentVersion(2, 10)
+        gate.record(saved)
+        assertTrue(gate.shouldRefresh(next))
+        gate.discardPendingRead()
+        assertFalse(gate.shouldRefresh(saved))
+        assertTrue(gate.shouldRefresh(next))
+        assertFalse(gate.shouldRefresh(next))
+    }
+
     @Test
     fun deferredSuccessDoesNotAdoptTheNextFailure() = deferredAnswers(firstFails = false)
 
@@ -1276,6 +1940,176 @@ class SelectedFilesTest {
         assertEquals(Outcome.Replaced, models.center.run(id)?.outcome(source))
         assertEquals(replacement, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
         assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun aTimedOutPickCanOutliveBothChecksAndStillRetryAfterExit() {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retryDelay = 0.1, retries = 1), now = { now })
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val center = models.center
+        val source = Source.timetable
+        val finished = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+            }
+            waitFor("hung pick") {
+                val status = models.files.pipeline.snapshot[source]
+                status?.stage == FilePipeline.Stage.timedOut && status.waitingForWorker && !models.materials.isBusy
+            }
+            onMain {
+                now = now.plusSeconds(300)
+                center.refresh()
+                assertEquals(Outcome.WaitingForPrevious, center.run(id)?.outcome(source))
+                now = now.plusSeconds(1)
+                center.refresh()
+                val run = assertNotNull(center.run(id))
+                assertEquals(now, run.finishedAt)
+                assertEquals(mapOf(source to Outcome.TimedOut), run.outcomes)
+                assertEquals("通常時間割の更新確認が期限切れになりました。", run.resultMessage)
+                center.check(source)
+                val single = center.state.value.singleFiles.getValue(source).id
+                assertTrue(center.isRunning(single))
+                now = now.plusSeconds(301)
+                center.refresh()
+                assertEquals(now, center.run(single)?.finishedAt)
+                assertEquals(mapOf(source to Outcome.TimedOut), center.run(single)?.outcomes)
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                assertEquals(2, provider.reads.get())
+                center.state.value
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        onMain { center.refresh() }
+        assertEquals(finished, center.state.value)
+        assertEquals(replacement, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+        assertEquals(3, provider.reads.get())
+        models.assertTimetable()
+    }
+
+    @Test
+    fun aSlowPickWithinItsOwnLimitsStillAnswersTheCheck() {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 0), now = { now })
+        models.selectTimetable()
+        models.selectExam()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        analyzer.beforeTimetable = { gate.await(10, TimeUnit.SECONDS) }
+        provider.beforeRead = { if (it == EXAM) gate.await(10, TimeUnit.SECONDS) }
+        val center = models.center
+        val id = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(center.checkSelectedFiles())
+            }
+            waitFor("pick still parsing after exam timeout") {
+                val statuses = models.files.pipeline.snapshot
+                statuses[Source.timetable]?.stage == FilePipeline.Stage.parsing &&
+                    statuses[Source.exam]?.waitingForWorker == true
+            }
+            onMain {
+                now = now.plusSeconds(301)
+                center.refresh()
+                assertTrue(center.isRunning(id))
+                assertEquals(Outcome.Running(FilePipeline.Stage.parsing), center.run(id)?.outcome(Source.timetable))
+                assertEquals(Outcome.TimedOut, center.run(id)?.outcome(Source.exam))
+                assertEquals(1, center.run(id)?.completedCount)
+            }
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("pick finished") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(mapOf(Source.timetable to Outcome.Replaced, Source.exam to Outcome.TimedOut), center.run(id)?.outcomes)
+        assertEquals(4, provider.reads.get())
+        models.assertTimetable()
+        models.assertExam()
+    }
+
+    @Test
+    fun aHungManualReadTimesOutOnlyItsFileAndKeepsTheReservation() = hungManualRead(single = false)
+
+    @Test
+    fun aHungSingleFileReadAlsoTimesOut() = hungManualRead(single = true)
+
+    private fun hungManualRead(single: Boolean) {
+        var now = Instant.EPOCH
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 1), now = { now })
+        if (!single) models.selectTimetable()
+        models.selectExam()
+        val gate = CountDownLatch(1)
+        provider.beforeRead = { if (it == EXAM) gate.await(10, TimeUnit.SECONDS) }
+        val source = Source.exam
+        val center = models.center
+        val reads = if (single) 2 else 4
+        val finished = try {
+            val id = onMain {
+                if (single) {
+                    center.check(source)
+                    center.state.value.singleFiles.getValue(source).id
+                } else assertNotNull(center.checkSelectedFiles())
+            }
+            waitFor("hung manual read") {
+                val status = models.files.pipeline.snapshot[source]
+                status?.stage == FilePipeline.Stage.timedOut && status.waitingForWorker &&
+                    !models.specials.isBusy && !models.materials.isBusy
+            }
+            onMain {
+                center.refresh()
+                assertEquals(Outcome.WaitingForPrevious, center.run(id)?.outcome(source))
+                now = now.plusSeconds(301)
+                center.refresh()
+                val run = assertNotNull(center.run(id))
+                val expected = if (single) {
+                    mapOf(source to Outcome.TimedOut)
+                } else {
+                    mapOf(Source.timetable to Outcome.Unchanged, source to Outcome.TimedOut)
+                }
+                assertEquals(expected, run.outcomes)
+                assertEquals(now, run.finishedAt)
+                assertEquals(Tone.attention, run.resultTone)
+                val prefix = if (single) "" else "ほか1ファイルに変更はありません。"
+                assertEquals("${prefix}試験時間割の更新確認が期限切れになりました。", run.resultMessage)
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                if (!single) {
+                    center.check(source)
+                    val next = center.state.value.singleFiles.getValue(source).id
+                    assertTrue(center.isRunning(next))
+                    now = now.plusSeconds(301)
+                    center.refresh()
+                    assertEquals(now, center.run(next)?.finishedAt)
+                    assertEquals(mapOf(source to Outcome.TimedOut), center.run(next)?.outcomes)
+                }
+                assertEquals(setOf(source), models.files.pipeline.activeSources)
+                val held = models.files.pipeline.snapshot.getValue(source)
+                assertEquals(FilePipeline.Stage.timedOut, held.stage)
+                assertTrue(held.waitingForWorker)
+                assertNull(held.requestFinishedAt)
+                assertEquals(reads, provider.reads.get())
+                center.state.value
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        onMain { center.refresh() }
+        assertEquals(finished, center.state.value)
+        val ended = models.files.pipeline.snapshot.getValue(source)
+        assertEquals(FilePipeline.Stage.timedOut, ended.stage)
+        assertNotNull(ended.requestFinishedAt)
+        assertEquals(reads, provider.reads.get())
+        if (!single) models.assertTimetable()
+        models.assertExam()
     }
 
     @Test
@@ -1497,6 +2331,94 @@ class SelectedFilesTest {
         assertEquals("取得失敗（前回結果あり）", status.status.title)
         assertEquals(DataUpdateState.failed, status.updateState)
         assertEquals(MaterialError.Code.accessExpired.localizedDescription, status.status.detail)
+    }
+
+    @Test
+    fun workspaceReclaimsOnlyAbandonedJobCopies() {
+        val jobs = File(root, FileServices.JOBS)
+        val abandoned = PipelineWorkspace(jobs).Lease().create()
+        File(abandoned, "copy.xlsx").writeText("old")
+        val original = File(jobs, "unrelated.xlsx").apply { writeText("original") }
+        val workspace = PipelineWorkspace(jobs)
+        val active = workspace.Lease()
+        val copy = File(active.create(), "copy.xlsx").apply { writeText("active") }
+        assertFalse(abandoned.exists())
+        val other = workspace.Lease()
+        val finished = other.create()
+        other.removeAll()
+        assertFalse(finished.exists())
+        assertEquals("active", copy.readText())
+        active.removeAll()
+        assertFalse(copy.exists())
+        assertTrue(original.isFile)
+        assertEquals("original", original.readText())
+    }
+
+    @Test
+    fun differentFilesWaitForTheRefreshAndRunInSelectionOrder() {
+        val models = open()
+        models.selectTimetable()
+        val model = models.materials
+        val changes = "content://example/changes"
+        val next = "content://example/next"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        provider.documents[next] = pdf("new")
+        val reads = ConcurrentLinkedQueue<String>()
+        provider.beforeRead = { reads.add(it) }
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.refresh(MaterialKind.timetable) }
+            waitFor("the refresh starts") { reads.isNotEmpty() }
+            onMain {
+                model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes)
+                model.selectFile(ScopedMaterialSelection(next), MaterialKind.timetable)
+            }
+            assertEquals(listOf(TIMETABLE), reads.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("both queued files are read") { reads.size >= 3 }
+        models.settle()
+        assertEquals(listOf(TIMETABLE, changes, next), reads.toList())
+        assertFalse(model.state.value.busy || model.state.value.failed)
+        assertEquals(changes, model.state.value.record(MaterialKind.changes)?.source?.grant?.bookmark)
+        assertEquals(next, model.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+    }
+
+    @Test
+    fun cancellingARefreshDropsBothQueuedImportsAndLeavesTheModelUsable() {
+        val models = open()
+        models.selectTimetable()
+        val model = models.materials
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val finished = ConcurrentLinkedQueue<String>()
+        try {
+            onMain { model.refresh(MaterialKind.timetable) }
+            waitFor("the refresh starts") { provider.reads.get() == 2 }
+            onMain {
+                for (kind in listOf(MaterialKind.changes, MaterialKind.timetable)) {
+                    model.selectFile(ScopedMaterialSelection("content://example/${kind.rawValue}"), kind) {
+                        finished.add(kind.rawValue)
+                        null
+                    }
+                }
+                model.cancelCurrentOperation()
+            }
+            waitFor("the cancelled refresh releases the owner") { !model.state.value.busy }
+            assertTrue(model.state.value.operation.lastOperationWasCancelled)
+            assertEquals(listOf(MaterialKind.changes.rawValue, MaterialKind.timetable.rawValue), finished.toList())
+        } finally {
+            gate.countDown()
+        }
+        waitFor("cancelled reader exits") { !models.files.pipeline.isRecovering(Source.timetable) }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+        models.selectTimetable("new")
+        assertEquals(3, provider.reads.get())
+        assertFalse(model.state.value.busy || model.state.value.failed)
+        assertNull(model.state.value.record(MaterialKind.changes))
     }
 
     @Test

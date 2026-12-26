@@ -185,7 +185,7 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
             val record = state.record(kind) ?: return@filter false
             if (kind == MaterialKind.changes) return@filter library.needsStoredChangeAnalysis(defaultYear)
             val saved = state.pdfAnalyses[kind.rawValue] ?: return@filter false
-            saved.recovery == null && saved.version < PDFAnalysis.parserVersion &&
+            MaterialRecovery.outdated(saved) &&
                 saved.failedUpgradeVersion != PDFAnalysis.parserVersion &&
                 (saved.sourceDigest != record.digest || needsAnalysis(record, defaultYear))
         }.associateBy { it.source }
@@ -216,7 +216,10 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
         PipelineWorkspace.copyIfPresent(file, copy)
         control.pipelineTicket?.enter(FilePipeline.Stage.parsing)
         val parsed = try {
-            files.analyzer.timetable(copy, saved.sourceDigest, saved.sourceName, pdfCheck(control))
+            val reading = files.analyzer.timetable(copy, saved.sourceDigest, saved.sourceName, pdfCheck(control))
+            // A newer selection owns the pending job. Never replace an acceptance behind it.
+            if (saved.recovery != null) throw PDFParseError(PDFParseError.Code.ambiguous)
+            reading
         } catch (error: PDFParseError) {
             library.recordPDFFailure(error, saved.kind, previousCopy = true)
             throw error
@@ -349,7 +352,9 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
             control.pipelineTicket?.enter(FilePipeline.Stage.validating)
             check()
             try {
-                library.savePDFAnalysis(analysis)
+                library.acceptParsedTimetable(analysis)
+            } catch (error: PDFParseError) {
+                throw error
             } catch (_: Exception) {
                 throw PDFParseError(PDFParseError.Code.storage)
             }

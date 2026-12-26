@@ -341,4 +341,23 @@ class WidgetSnapshotBuilderTest {
         val events = assertNotNull(build(at, sources.copy(schoolEvents = saved(payload))).upcomingEvents(Instant.parse(at)))
         assertEquals(listOf("架空行事B", "架空行事C"), events.map { it.title })
     }
+
+    @Test fun automaticExamsAdvanceAroundAFixedCountdownWithoutExtraCards() {
+        fun card(day: Int, id: UUID): CountdownCard {
+            val date = LocalDate.of(2032, 6, day)
+            val dates = CountdownDates("架空試験", listOf(CountdownRange(date, date)))
+            return CountdownCard(id, dates.title, dates, CountdownPreferences(), CountdownAvailability.available,
+                // The exams of the selected classes always have an expiry; their evidence tells them apart.
+                expiry = Instant.parse("2032-09-30T15:00:00Z"), evidence = "fictional-$day")
+        }
+        val automatic = listOf(7, 8, 10).map { card(it, CountdownAutomatic.identity) }
+        val fixed = card(9, UUID(0, 1))
+        val input = sources.copy(countdowns = listOf(automatic.first(), fixed), automaticCandidates = automatic)
+        val snapshot = build("2032-06-07T00:00:00Z", input)
+        for ((day, expected) in mapOf(7 to listOf(7, 9), 8 to listOf(8, 9), 9 to listOf(9, 10), 10 to listOf(10), 11 to emptyList())) {
+            val date = LocalDate.of(2032, 6, day)
+            val cards = assertNotNull(snapshot.countdowns(Instant.parse("${date}T00:00:00Z")))
+            assertEquals(expected.map { LocalDate.of(2032, 6, it).toString() }, cards.map { it.countdown.start })
+        }
+    }
 }

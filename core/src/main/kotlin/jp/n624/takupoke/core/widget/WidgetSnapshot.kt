@@ -198,8 +198,14 @@ data class WidgetSnapshot(
     /** The next-lesson widget: the current or next lesson of the day and the ones after it. */
     fun upcoming(at: Instant): Today {
         val today = entry(at) ?: return Today.Stale
+        val midnight = date(today.day) ?: return Today.Stale
+        fun isActive(lesson: Lesson): Boolean =
+            if (lesson.intervals.isEmpty()) checkNotNull(lesson.start) <= at else lesson.intervals.any {
+                at >= midnight.addingMinutes(it.start) && at < midnight.addingMinutes(it.end)
+            }
+        // A lesson in its break gives way to another one that is being held.
         val remaining = today.lessons.filter { it.start != null && it.end != null && it.end > at }
-            .sortedWith(compareBy({ it.start }, { it.end }))
+            .sortedWith(compareBy({ !isActive(it) }, { it.start }, { it.end }))
         val next = remaining.firstOrNull() ?: return when {
             today.lessons.any { it.start == null || it.end == null } -> Today.Unavailable(NextLessonWidgetText.unconfirmedTime)
             today.note != null -> Today.NoLessons(today.note)
@@ -207,11 +213,7 @@ data class WidgetSnapshot(
             today.lessons.isEmpty() -> Today.NoLessons(null)
             else -> Today.Finished
         }
-        val midnight = date(today.day) ?: return Today.Stale
-        val active = if (next.intervals.isEmpty()) checkNotNull(next.start) <= at else next.intervals.any {
-            at >= midnight.addingMinutes(it.start) && at < midnight.addingMinutes(it.end)
-        }
-        return Today.Lessons(remaining, inProgress = active, showsClass = showsClass(today))
+        return Today.Lessons(remaining, inProgress = isActive(next), showsClass = showsClass(today))
     }
 
     /** The today's-timetable widget: every lesson of the day in order, or null when the day is not covered. */

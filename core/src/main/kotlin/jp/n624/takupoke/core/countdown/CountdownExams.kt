@@ -12,6 +12,7 @@ import jp.n624.takupoke.core.mapping.MappingRules
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.SpecialScheduleStore
 import jp.n624.takupoke.core.materials.SpecialSchedulesModelState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
@@ -97,7 +98,8 @@ internal fun selectedClassCards(
         },
     )
     if (SchoolDataPeriod.current(record.acquiredAt) != period) return placeholder(CountdownAvailability.expired)
-    if (record.digest != record.analysis.sourceDigest || record.analysis.version != SpecialScheduleAnalysis.parserVersion) {
+    // Older readable editions are previous results until a successful local upgrade replaces them.
+    if (record.digest != record.analysis.sourceDigest || record.analysis.version !in SpecialScheduleStore.readableVersions) {
         return placeholder(CountdownAvailability.analysisFailed)
     }
     if (inputIssue == CountdownAvailability.loading) return placeholder(inputIssue)

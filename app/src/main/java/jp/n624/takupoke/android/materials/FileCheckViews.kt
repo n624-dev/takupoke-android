@@ -101,6 +101,7 @@ private fun latestAttemptResult(status: FilePipeline.Status): String = when (Fil
     FileCheckRun.Outcome.Reanalyzed -> tr("解析結果を更新しました")
     FileCheckRun.Outcome.Updated -> tr("更新しました")
     FileCheckRun.Outcome.Failed -> tr("失敗しました")
+    FileCheckRun.Outcome.TimedOut -> tr("更新確認が期限切れになりました")
     FileCheckRun.Outcome.Cancelled -> tr("中止しました")
     FileCheckRun.Outcome.Replaced -> tr("選び直しました")
     FileCheckRun.Outcome.Pending, FileCheckRun.Outcome.WaitingForPrevious, is FileCheckRun.Outcome.Running -> tr("確認中")

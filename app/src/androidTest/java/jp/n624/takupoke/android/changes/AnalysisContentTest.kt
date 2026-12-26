@@ -202,6 +202,8 @@ class AnalysisContentTest {
                 assertEquals(false, model.state.value.busy)
             }
             if (exit) compose.runOnIdle { visible.value = false } else field.performTextReplacement("2033")
+            // The test clock removes the screen only when Compose is synchronized.
+            compose.waitForIdle()
             waitUntil("deferred check") { !model.state.value.busy && outcome()?.isFinished == true }
             assertEquals(if (exit) Outcome.Unchanged else Outcome.Reanalyzed, outcome())
             val records = model.state.value.library.changeAnalysis?.scheduleRecords

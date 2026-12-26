@@ -83,7 +83,9 @@ object BoundedHTTPResponse {
         val buffer = ByteArray(32 * 1024)
         while (true) {
             check()
-            val count = stream.read(buffer)
+            // One byte beyond the limit is enough to know that it is exceeded.
+            val wanted = minOf(buffer.size.toLong(), maximum.toLong() - output.size() + 1).toInt()
+            val count = stream.read(buffer, 0, wanted)
             if (count < 0) return output.toByteArray()
             if (output.size() + count > maximum) throw Failure.SizeExceeded()
             output.write(buffer, 0, count)

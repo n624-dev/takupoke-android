@@ -1,8 +1,14 @@
 package jp.n624.takupoke.core.status
 
+import java.time.Instant
+import jp.n624.takupoke.core.common.MemoryDocumentStore
+import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation
+import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
+import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import jp.n624.takupoke.core.notifications.BackgroundRefreshState
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -114,5 +120,48 @@ class StatusPresentationTest {
             val value = StatusPresentation.backgroundRefresh(state)
             assertEquals(states[state], value.title to value.tone)
         }
+    }
+
+    @Test fun revisionEvidenceBelongsToOneInstallationAndFailureKeepsTheLastSuccess() {
+        val checkedAt = Instant.ofEpochSecond(200)
+        val installation = Installation("A".repeat(43), Instant.EPOCH)
+        val adopted = DistributedRevisionConfirmation.adopted(installation, Instant.EPOCH)
+        val confirmed = DistributedRevisionConfirmation.checked(installation, MappingRevisionResult.Unchanged, checkedAt)
+        val newer = DistributedRevisionConfirmation.checked(installation, MappingRevisionResult.Available("B".repeat(43)), checkedAt)
+        val failure = DistributedRevisionConfirmation.failed(installation, confirmed, checkedAt.plusSeconds(1))
+        fun status(record: DistributedRevisionConfirmation?, busy: Boolean = false, failed: Boolean = false) =
+            StatusPresentation.downloaded(true, record?.hasNewerRevision == true, failed, busy, record)
+        val unknown = status(null)
+        assertEquals("保存済み・更新未確認", unknown.title)
+        assertEquals(Tone.unknown, unknown.tone)
+        assertEquals(Tone.unknown, StatusPresentation.summary(listOf(unknown, StatusPresentation("接続あり", Tone.neutral))).tone)
+        assertEquals(Tone.neutral, StatusPresentation.downloaded(false, true, false, false).tone)
+        assertEquals(Tone.attention, StatusPresentation.downloaded(true, true, false, false).tone)
+        assertEquals(Tone.attention, StatusPresentation.downloaded(true, false, true, false).tone)
+        assertEquals(Tone.checking, status(null, busy = true).tone)
+        assertEquals(Tone.checking, status(adopted, busy = true).tone)
+        assertEquals("取得済み", status(adopted).title)
+        assertEquals(Tone.good, status(adopted).tone)
+        assertNull(adopted.lastSuccess)
+        assertEquals("更新確認済み", status(confirmed).title)
+        assertEquals(Tone.good, status(confirmed).tone)
+        assertEquals("更新あり", status(newer).title)
+        assertEquals(Tone.attention, status(failure).tone)
+        assertEquals(confirmed.lastSuccess, failure.lastSuccess)
+        assertEquals(checkedAt, failure.lastSuccess?.checkedAt)
+        assertTrue(failure.lastAttemptAt > checkedAt)
+        assertEquals(Tone.attention, status(confirmed, failed = true).tone)
+
+        val documents = MemoryDocumentStore()
+        val bytes = "fictional payload".encodeToByteArray()
+        documents.write("mapping/saved", bytes)
+        val key = "mapping/revision-check"
+        assertNull(DistributedRevisionConfirmation.load(documents, key, installation))
+        confirmed.save(documents, key)
+        assertEquals(confirmed, DistributedRevisionConfirmation.load(documents, key, installation))
+        assertNull(DistributedRevisionConfirmation.load(documents, key, installation.copy(acquiredAt = checkedAt)))
+        documents.write(key, "{".encodeToByteArray())
+        assertNull(DistributedRevisionConfirmation.load(documents, key, installation))
+        assertContentEquals(bytes, documents.read("mapping/saved"))
     }
 }

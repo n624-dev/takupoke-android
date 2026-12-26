@@ -144,4 +144,14 @@ class SyllabusTests {
             "https://syllabus.kosen-k.go.jp:444/Pages/PublicSubjects",
         )) assertFalse(SyllabusLookup.allowed(URI(text)), text)
     }
+
+    @Test fun sameNameCandidatesRemainDistinctByCodeOrByLinkYear() {
+        for ((secondCode, year) in listOf("9102" to 2030, "9101" to 2031)) {
+            val syllabus = data(subject("9101", "架空体育", listOf(2)), subject(secondCode, "架空体育", listOf(3), year = year))
+            val choices = (destination("架空体育", syllabus, "unknown") as SyllabusDestination.Candidates).candidates
+            assertEquals(listOf(url("9101"), url(secondCode, year = year)), choices.map { it.url })
+            assertEquals(listOf("架空体育（2年生・2030年度・科目コード 9101）",
+                "架空体育（3年生・${year}年度・科目コード $secondCode）"), choices.map { it.label })
+        }
+    }
 }
