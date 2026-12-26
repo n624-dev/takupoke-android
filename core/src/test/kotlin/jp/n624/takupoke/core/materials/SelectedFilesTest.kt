@@ -1141,9 +1141,16 @@ class SelectedFilesTest {
     fun aBlockedWorkbookUpgradeKeepsCountdownsLoadingWhileTheTimetableOpens() = reopenWithBlockedWorkbook(upgrade = true)
 
     @Test
-    fun anInvalidSchoolYearOnlyPostponesABlockedWorkbookUpgrade() = reopenWithBlockedWorkbook(upgrade = true, invalidYear = true)
+    fun anInvalidSchoolYearOnlyPostponesABlockedWorkbookUpgrade() =
+        reopenWithBlockedWorkbook(upgrade = true, invalidYear = InvalidYear.CorrectedWhileBlocked)
 
-    private fun reopenWithBlockedWorkbook(upgrade: Boolean, invalidYear: Boolean = false) {
+    @Test
+    fun aWorkbookUpgradeSkippedForAnInvalidSchoolYearResumesWithTheCorrectedYear() =
+        reopenWithBlockedWorkbook(upgrade = true, invalidYear = InvalidYear.CorrectedAfterwards)
+
+    private enum class InvalidYear { CorrectedWhileBlocked, CorrectedAfterwards }
+
+    private fun reopenWithBlockedWorkbook(upgrade: Boolean, invalidYear: InvalidYear? = null) {
         val year = AtomicReference("2032")
         val models = open(year = year::get)
         models.selectTimetable()
@@ -1193,12 +1200,20 @@ class SelectedFilesTest {
                 assertEquals(FileCheckRun.Outcome.Failed, run.outcome(Source.changes))
                 assertTrue(models.files.pipeline.isRecovering(Source.changes))
             }
-            if (invalidYear) {
+            if (invalidYear != null) {
+                val pipeline = models.files.pipeline
                 year.set("2")
                 onMain { model.analyzePDF(MaterialKind.timetable) }
-                models.settle()
-                assertFalse(model.state.value.operation.countdownReady)
+                waitFor("the unrelated operation ends") { !model.state.value.busy }
+                assertTrue(pipeline.isRecovering(Source.changes) && pipeline.isRecovering(Source.timetable))
+                if (invalidYear == InvalidYear.CorrectedAfterwards) {
+                    resume.countDown()
+                    waitFor("the old refresh exits") { !pipeline.isRecovering(Source.changes) && !model.state.value.busy }
+                    assertEquals(17, model.state.value.library.changeAnalysis?.version)
+                }
+                assertEquals(setOf(Source.changes), model.state.value.operation.pendingUpgrades)
                 year.set("2032")
+                if (invalidYear == InvalidYear.CorrectedAfterwards) onMain { model.resumePostponedUpgrade() }
             }
             provider.permissions.add(unused)
             resume.countDown()

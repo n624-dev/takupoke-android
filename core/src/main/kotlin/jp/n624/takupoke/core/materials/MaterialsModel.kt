@@ -27,6 +27,7 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
@@ -147,6 +148,12 @@ class MaterialsModel(
         performChange(success = null, preserveChangePreview = operation.ready) { worker, control ->
             worker.recoverStoredAnalyses(year, control)
         }
+    }
+
+    /** Call when the configured year becomes valid again. An upgrade that came due meanwhile was skipped. */
+    suspend fun resumePostponedUpgrade() {
+        while (operation.busy) state.first { !it.busy }
+        loadIfNeeded()
     }
 
     // Selecting and checking

@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -213,6 +214,10 @@ class ApplicationData(
         // A permission result can arrive as the activity leaves the foreground.
         scope.launch { notificationCenter.grants.drop(1).collect { updateCountdown() } }
         onChange(merge(documents, names, choices)) { if (foreground) checkNotifications() }
+        val validYear = preferences.changeDefaultSchoolYear.flow.map { materials.automaticChangeSchoolYear != null }
+        scope.launch {
+            validYear.distinctUntilChanged().drop(1).collectLatest { valid -> if (valid && foreground) materials.resumePostponedUpgrade() }
+        }
         // After analysis or saving, edited countdowns, newly fetched events or names, and a new day.
         scope.launch {
             merge(materials.state, specialSchedules.state, schoolEvents.state, mappings.state, times.state, countdown.state, homeClock.epoch, choices)

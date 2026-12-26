@@ -32,15 +32,12 @@ class AcquisitionControl(
     /** Set by the opening operation on the owner queue, read when it finishes. */
     internal var deferredUpgrades: Set<Source>? = null
         private set
-    internal var attemptedUpgrades: Set<Source> = emptySet()
-        private set
 
     internal fun upgradeStored(
         outdated: Set<Source>, diagnostics: FileRefreshDiagnostics, upgrade: (Source) -> Unit,
     ) {
         val waiting = mutableSetOf<Source>()
         deferredUpgrades = waiting
-        attemptedUpgrades = outdated
         SelectedFileRefresher.refresh(outdated.toList(), diagnostics, ::check) { source ->
             try {
                 upgrade(source)
