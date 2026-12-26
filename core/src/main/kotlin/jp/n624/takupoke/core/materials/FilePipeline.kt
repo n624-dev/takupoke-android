@@ -140,6 +140,7 @@ class FilePipeline(
         private var committed = false
         private var sameContent = false
         @Volatile internal var attemptedAcquisition = false
+        internal var retryAbandoned = false // Guarded by the pipeline lock.
 
         internal class SuccessDates(val acquired: Instant?, val parsed: Instant?)
 
@@ -324,6 +325,15 @@ class FilePipeline(
     fun cancel(vararg sources: Source) = cancel(sources, requestID = null)
 
     internal fun cancelCheck(source: Source, requestID: UUID) = cancel(arrayOf(source), requestID)
+
+    /** The last consumer left. Keep the timeout and reservation, but do not retry after the worker exits. */
+    internal fun abandonTimedOutRetry(source: Source, requestID: UUID): Boolean = lock.withLock {
+        val ticket = active[source] ?: return false
+        val status = states[source] ?: return false
+        if (ticket.requestID != requestID || status.stage != Stage.timedOut || !status.waitingForWorker) return false
+        ticket.retryAbandoned = true
+        true
+    }
 
     internal fun cancelRefreshRetry(source: Source) {
         val status = lock.withLock { states[source] } ?: return
@@ -569,7 +579,8 @@ class FilePipeline(
         val source = job.source
         val elapsed = now() - job.budgetStartedAt
         val reserved = lock.withLock {
-            val permitted = active[source]?.id == ticket.id && ticket.permitsRetry && elapsed + limits.retryDelay < limits.overall
+            val permitted = active[source]?.id == ticket.id && ticket.permitsRetry && !ticket.retryAbandoned &&
+                elapsed + limits.retryDelay < limits.overall
             if (permitted) {
                 changeState(source, ticket.id) { it.copy(stage = Stage.queued, waitingForWorker = false) }
                 val timer = BackgroundWork.repeating(limits.overall - elapsed, 0.05) {

@@ -327,6 +327,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             check.operation = null
             return
         }
+        if (!cancelling && files.pipeline.abandonTimedOutRetry(id, bound.id)) return
         if (currentOperationID == bound.id) control?.skip(setOf(check.source))
         files.pipeline.cancelCheck(check.source, bound.id)
     }
