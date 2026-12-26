@@ -420,6 +420,21 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun aSplitLessonReachesTheClassLabelWhenOtherPeriodsEndHigher() {
+        val page = boundaryTable()
+        for (common in listOf(270.0, 269.0, 268.0)) {
+            val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+                PDFRule(10.0, 280.0, 100.0, 280.0), PDFRule(100.0, common, 180.0, common),
+                PDFRule(220.0, common, 900.0, common), PDFRule(180.0, 260.0, 220.0, 260.0),
+                PDFRule(180.0, 268.0, 220.0, 268.0), PDFRule(180.0, 280.0, 220.0, 280.0),
+            )
+            val glyphs = page.glyphs + text("P", 184.0, 264.0) + text("Q", 184.0, 274.0)
+            val expected = (mondayPair("AI_3", "P") + mondayPair("AI_3", "Q")).sortedBy { it.period }
+            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), expected)
+        }
+    }
+
+    @Test
     fun aLowerTableDoesNotExtendTheClassColumn() {
         val page = boundaryTable()
         for (top in listOf(280.0, 290.0)) {

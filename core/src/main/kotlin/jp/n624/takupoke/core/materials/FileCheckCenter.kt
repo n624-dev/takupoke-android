@@ -141,13 +141,14 @@ class FileCheckCenter(
         val idle = !materials.isBusy && !specials.isBusy
         val pending = materials.pendingChecks + specials.pendingChecks
         val operations = materials.checkOperations + specials.checkOperations
-        mutableState.value = mutableState.value.mapUnfinished { old ->
+        val state = mutableState.value
+        mutableState.value = state.mapUnfinished { old ->
             val adopted = old.adopt(operations)
             val statuses = observation.statuses.mapValues { (source, current) ->
                 if (current.reason == FilePipeline.Reason.selection) current
                 else adopted.requests[source]?.firstNotNullOfOrNull { results[source to it] } ?: current
             }
-            val run = adopted.update(statuses, old.id in cancelled, now())
+            val run = adopted.update(statuses, old.id in cancelled, now(), singleFile = old in state.singleFiles.values)
             val stalled = !run.isFinished && idle && observation.activeSources.none { source ->
                 val status = observation.statuses[source]
                 status != null && status.requestID in run.requests[source].orEmpty()

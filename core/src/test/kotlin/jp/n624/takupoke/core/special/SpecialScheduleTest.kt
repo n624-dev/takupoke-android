@@ -516,6 +516,15 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aSeparatorDrawnInTouchingPartsStillEndsTheHeadings() {
+        val original = parse(returnPageWithMergedClassHeader(includeHeadings = false), examReturn)
+        val page = returnPageWithMergedClassHeader()
+        val separator = page.lines.single { it.horizontal && it.y1 == 120.0 }
+        val parts = (0 until 5).map { separator.copy(x1 = 140.0 + it * 320, x2 = 460.0 + it * 320) }
+        assertEquals(original.lessons, parse(page.copy(lines = page.lines - separator + parts.reversed()), examReturn).lessons)
+    }
+
+    @Test
     fun singleDayPeriodWordAndPartialSeparatorDoNotMoveTheBodyBoundary() {
         val pages = listOf(
             returnPageWithMergedClassHeader(repeatedDays = false),

@@ -1271,6 +1271,36 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun cancellingASingleFileCheckFinishesBeforeTheProviderReturns() {
+        val models = open()
+        models.selectTimetable()
+        val source = Source.timetable
+        val model = models.materials
+        val before = assertNotNull(model.state.value.record(MaterialKind.timetable))
+        provider.documents[TIMETABLE] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.beforeRead = { gate.await() }
+        fun run() = models.center.state.value.singleFiles.getValue(source)
+        try {
+            onMain { models.center.check(source) }
+            waitFor("running check") { provider.reads.get() == 2 && run().outcome(source) is FileCheckRun.Outcome.Running }
+            onMain { model.cancelCurrentOperation() }
+            waitFor("cancelled check") { run().isFinished && !model.state.value.busy }
+
+            assertEquals(FileCheckRun.Outcome.Cancelled, run().outcome(source))
+            val state = model.state.value
+            val canRead = state.ready && !state.busy && state.record(MaterialKind.timetable) != null
+            assertTrue(canRead && run().isFinished)
+            assertTrue(source in models.files.pipeline.activeSources)
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertEquals(before.digest, model.state.value.record(MaterialKind.timetable)?.digest)
+        assertEquals(before.digest, open().materials.state.value.record(MaterialKind.timetable)?.digest)
+    }
+
+    @Test
     fun cancellingKeepsTheSavedResultAndDropsTheLateAnswer() {
         val models = open()
         models.selectTimetable()
