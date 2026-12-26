@@ -27,13 +27,16 @@ internal class RecoveryCellReader(private val builder: RecoveryDocumentBuilder) 
     /** Claim a printed box once. Stack subdivisions only when all their slots agree. */
     fun readWeekly(sheet: RecoverySheet, claims: List<PDF239WeeklyGeometry.Claim<Unit>>, references: List<PDFBox>) {
         // Shared cells may cross class lines, but never the period's table
-        // boundaries. The last row already includes connected subdivisions.
+        // boundaries. The last row already includes connected subdivisions with
+        // print. An empty one below its label adds nothing to the class height.
+        val lastClass = claims.maxOfOrNull { it.classIndex }
         for ((column, period) in claims.groupBy { it.column }) {
             val top = period.minOf { it.row.top }
             val bottom = period.maxOf { it.row.bottom }
             val x = sheet.periods[column].cx
             val contained = period.all {
-                it.box.top >= top - 0.8 && it.box.bottom <= bottom + 0.8 && x in it.box.left..it.box.right &&
+                val ends = it.box.bottom <= bottom + 0.8 || it.classIndex == lastClass && it.content.text.isEmpty()
+                it.box.top >= top - 0.8 && ends && x in it.box.left..it.box.right &&
                     it.box.bottom > it.row.top && it.box.top < it.row.bottom
             }
             if (!contained) throw ambiguous(Stage.gridCell)

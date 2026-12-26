@@ -55,6 +55,29 @@ class WeeklyGeometryTest {
     }
 
     @Test
+    fun ruledFootersStayOutsideSplitJointLessonsInBothReaders() {
+        val base = page()
+        val split = base.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(
+            PDFRule(60.0, 160.0, 140.0, 160.0), PDFRule(180.0, 160.0, 1700.0, 160.0),
+            PDFRule(140.0, 190.0, 180.0, 190.0),
+        )
+        for (width in listOf(320, 40)) for (continuous in listOf(true, false)) {
+            val edges = (100..1700 step width).map { it.toDouble() }
+            val lines = if (continuous) split.map {
+                if (it.vertical && it.x1 in edges) it.copy(y2 = 260.0) else it
+            } else split + edges.map { PDFRule(it, 220.0, it, 260.0) }
+            val input = base.copy(
+                lines = lines + PDFRule(100.0, 260.0, 1700.0, 260.0),
+                glyphs = base.glyphs + lesson("数学", 150.0, 135.0) + lesson("英語", 150.0, 195.0) +
+                    PDFGlyph("計6時間", 150.0, 235.0, 16.0, 4.0),
+            )
+            val doc = checkBoth(input, listOf("2_CN 1 2 数学", "2_ES 1 2 数学", "2_ES 1 2 英語"))
+            val note = doc.sources.single { it.text == "計6時間" }
+            assertTrue(doc.annotations.any { note.id in it.sourceIds })
+        }
+    }
+
+    @Test
     fun upperLessonsSurviveCompleteAndPartialFirstRowDividers() {
         val base = page()
         for (end in listOf(140.0, 1700.0)) {

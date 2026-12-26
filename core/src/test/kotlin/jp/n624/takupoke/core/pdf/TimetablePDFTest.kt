@@ -211,6 +211,23 @@ class TimetablePDFTest {
         assertEquals(blanks, assertNotNull(result.strictComparisonSnapshot()).entries.filterValues { it.isEmpty() }.keys)
     }
 
+    @Test
+    fun aCompleteClassBoundaryStopsLessonsBeforeRuledSummaries() {
+        val base = boundaryTable()
+        val slots = assertNotNull(parse(base).strictTimetableSlots)
+        for (width in listOf(160.0, 20.0)) for (continuous in listOf(true, false)) {
+            val edges = (0..(800 / width).toInt()).map { 100 + it * width }
+            val lines = base.lines.map {
+                if (continuous && it.vertical && it.x1 in edges && it.y2 == 280.0) it.copy(y2 = 320.0) else it
+            } + edges.filter { x -> !continuous || base.lines.none { it.vertical && it.x1 == x && it.y2 == 280.0 } }
+                .map { v(it, 280.0, 320.0) } + edges.zipWithNext { left, right -> horizontal(left, 320.0, right) }
+            val summary = edges.dropLast(1).flatMap { text("計6時間", it + width / 2 + 4, 300.0, 1.0) }
+            val result = parse(base.copy(lines = lines, glyphs = base.glyphs + summary))
+            assertEquals(boundaryLessons(), result.lessons)
+            assertEquals(slots, result.strictTimetableSlots)
+        }
+    }
+
     @TestFactory
     fun shiftedPeriodLinesKeepLessonsInTheirOwnClass(): List<DynamicTest> = buildList {
         for (y in listOf(160.0, 220.0)) {

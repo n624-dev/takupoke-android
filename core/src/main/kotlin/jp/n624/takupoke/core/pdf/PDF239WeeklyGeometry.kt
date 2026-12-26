@@ -55,12 +55,18 @@ internal object PDF239WeeklyGeometry {
             } else Band(classCell, null, false)
             val row = band.row
             val last = classIndex == classRows.lastIndex
+            // A divider within the label columns can coincide with a lesson subdivision.
+            // Only their terminal rule closes the table, even if the footer reuses its sides.
+            val closed = last && row.bottom >= bodyBottom - halfStroke &&
+                grid.dividerRun(row.bottom, (row.left + row.right) / 2)?.let {
+                    it.start <= row.left + 0.8 && it.endInclusive >= (rightEdge ?: header.last().cx) - 0.8
+                } == true
             val regions = mutableSetOf<PDFBox>()
             val periods = header.mapIndexed { column, heading ->
                 check()
                 val top = band.tops?.get(column)
                 val local = row.copy(top = top ?: row.top)
-                val boxes = if (last) lastCells(grid, local, heading.cx, header, check)
+                val boxes = if (last) lastCells(grid, local, heading.cx, header, closed, check)
                     else cells(grid, local, heading.cx)
                 // A clipped heading rule can leave the annotations inside the first physical box.
                 if (top == null) boxes else boxes.map { it.copy(top = maxOf(top, it.top)) }
@@ -253,11 +259,11 @@ internal object PDF239WeeklyGeometry {
     /** Walk from the class top. At a merge the outside edges of the *lower* region
      * continue from above, even though an interior period separator ends there. */
     private fun lastCells(
-        grid: PDF239Grid, row: PDFBox, x: Double, header: List<PDFGlyph>, check: () -> Unit,
+        grid: PDF239Grid, row: PDFBox, x: Double, header: List<PDFGlyph>, closed: Boolean, check: () -> Unit,
     ): List<PDFBox> {
         val result = mutableListOf<PDFBox>()
         var top = row.top
-        for (bottom in cuts(grid, x, row.top, grid.page.height)) {
+        for (bottom in cuts(grid, x, row.top, if (closed) row.bottom else grid.page.height)) {
             grid.inspect()
             if (bottom - top + epsilon < 2) {
                 top = bottom
