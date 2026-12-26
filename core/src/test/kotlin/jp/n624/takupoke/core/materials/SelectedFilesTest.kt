@@ -327,10 +327,14 @@ class SelectedFilesTest {
 
     @Test
     fun aFailedBackgroundRetryKeepsTheDeferredExamUpgrade() =
+        checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.StoppedBySystem)
+
+    @Test
+    fun aStoppedExamUpgradeWaitsForExplicitRetryAndKeepsTheReservationOnFailure() =
         checkExamUpgrade(Interruption.Retention, withReturn = true, afterCancel = AfterCancel.Background)
 
     private enum class Interruption { Background, Retention, User, Deferred }
-    private enum class AfterCancel { Reanalyze, Remove, Replace, Background }
+    private enum class AfterCancel { Reanalyze, Remove, Replace, Background, StoppedBySystem }
 
     private fun checkExamUpgrade(interrupt: Interruption? = null, withReturn: Boolean = false, afterCancel: AfterCancel? = null) {
         val first = open()
@@ -387,7 +391,9 @@ class SelectedFilesTest {
                     assertTrue(opened.ready && !opened.failed)
                     val kind = SpecialScheduleKind.examReturn
                     assertEquals(first.specials.state.value.records.getValue(kind), opened.records[kind])
-                    if (afterCancel != null) onMain { next.specials.cancelCurrentOperation() }
+                    if (afterCancel != null) onMain {
+                        next.specials.cancelCurrentOperation(userInitiated = afterCancel != AfterCancel.StoppedBySystem)
+                    }
                 } else assertFalse(next.specials.state.value.ready)
             }
             state = next.specials.state.value
@@ -415,9 +421,31 @@ class SelectedFilesTest {
                     analyzer.failure = null
                     next.selectExam("C")
                 }
-                AfterCancel.Background -> {
+                AfterCancel.StoppedBySystem -> {
                     analyzer.failure = PDFParseError(PDFParseError.Code.storage)
                     assertFalse(onMain { next.specials.refreshInBackground() })
+                    state = next.specials.state.value
+                    assertEquals(PDFParseError.Code.storage, state.sources.getValue(kind).failure?.code)
+                    assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
+                    onMain { countdown.update() }
+                    assertEquals(expected, alarm)
+                    return
+                }
+                AfterCancel.Background -> {
+                    val before = next.specials.state.value
+                    analyzer.failure = PDFParseError(PDFParseError.Code.storage)
+                    assertFalse(onMain { next.specials.refreshInBackground() })
+                    state = next.specials.state.value
+                    assertEquals(before.sources.getValue(kind), state.sources.getValue(kind))
+                    assertEquals(before.records, state.records)
+                    assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
+                    assertFalse(state.operation.widgetReady)
+                    onMain { countdown.update() }
+                    assertEquals(expected, alarm)
+
+                    // Only the explicit retry can reach the failing parser.
+                    onMain { next.specials.loadIfNeeded() }
+                    next.settle()
                     state = next.specials.state.value
                     assertEquals(PDFParseError.Code.storage, state.sources.getValue(kind).failure?.code)
                     assertEquals(setOf(Source.exam), state.operation.pendingUpgrades)
@@ -456,6 +484,154 @@ class SelectedFilesTest {
         onMain { countdown.update() }
         assertEquals(CountdownAvailability.available, countdown.state.value.cards.single().availability)
         assertEquals(expected, alarm)
+    }
+
+    @Test
+    fun stoppingTheFirstExamUpgradeKeepsBothSavedSchedulesUntilEachIsRequested() {
+        val first = open()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val saved = SpecialScheduleKind.entries.associateWith { assertNotNull(saveOldSpecial(it).record) }
+        val next = open(load = false)
+        val model = next.specials
+        val parses = AtomicInteger()
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeSpecial = {
+            parses.incrementAndGet()
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            onMain { model.loadAutomatically() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            onMain { model.cancelCurrentOperation() }
+            waitFor("the opening ends before the parser exits") { !model.state.value.busy }
+            onMain { model.loadAutomatically() }
+        } finally {
+            resume.countDown()
+        }
+        next.settle()
+        val stopped = model.state.value
+        assertEquals(saved, stopped.records)
+        assertEquals(saved.values.map { it.analysis }, stopped.scheduleAnalyses)
+        assertEquals(setOf(Source.exam, Source.examReturn), stopped.operation.pendingUpgrades)
+        assertTrue(stopped.availability.ready)
+        assertFalse(stopped.operation.widgetReady)
+        assertFalse(stopped.countdownAvailability.ready)
+        next.assertExam()
+        onMain {
+            model.loadAutomatically()
+            assertFalse(model.refreshInBackground())
+            assertNotNull(model.checkForUpdates(SpecialScheduleKind.exam))
+        }
+        next.settle()
+        next.assertExam()
+        val checked = model.state.value
+        assertEquals(SpecialScheduleAnalysis.parserVersion, checked.records.getValue(SpecialScheduleKind.exam).analysis.version)
+        assertEquals(setOf(Source.examReturn), checked.operation.pendingUpgrades)
+        assertTrue(checked.countdownAvailability.ready)
+        assertFalse(checked.operation.widgetReady)
+        onMain {
+            model.loadAutomatically()
+            model.setFileMonitoring(true)
+        }
+        waitFor("both registration checks are delivered") {
+            next.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.delivered } >= 2
+        }
+        next.settle()
+        onMain { model.setFileMonitoring(false) }
+        assertEquals(2, parses.get())
+        val kind = SpecialScheduleKind.examReturn
+        assertEquals(saved.getValue(kind), model.state.value.records.getValue(kind))
+        onMain { model.analyzePDF(kind) }
+        next.settle()
+        val result = model.state.value
+        assertTrue(result.operation.widgetReady)
+        assertTrue(result.operation.pendingUpgrades.isEmpty())
+        assertEquals(3, parses.get())
+        assertEquals(2, result.scheduleAnalyses.size)
+        next.assertExam()
+        val returned = result.records.getValue(kind).analysis
+        assertEquals(SpecialScheduleAnalysis.parserVersion, returned.version)
+        assertEquals((1..8).toSet(), returned.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), returned.lessons)
+    }
+
+    @Test
+    fun stoppingABackgroundTimetableOpeningSurvivesYearAndForegroundChangesUntilRestart() =
+        interruptTimetableUpgrade(Interruption.User)
+
+    @Test
+    fun stoppingTheQueuedTimetableUpgradeSurvivesTheOldParsersExit() =
+        interruptTimetableUpgrade(Interruption.Deferred)
+
+    @Test
+    fun aSystemInterruptionResumesTheQueuedTimetableUpgrade() =
+        interruptTimetableUpgrade(Interruption.Background)
+
+    private fun interruptTimetableUpgrade(interruption: Interruption) {
+        open().selectTimetable()
+        val library = storedWorkbook()
+        val saved = library.state.pdfAnalyses.values.single().copy(version = 34)
+        library.persist(library.state.copy(pdfAnalyses = mapOf("timetable" to saved)))
+        val next = open(load = false)
+        val model = next.materials
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val parses = AtomicInteger()
+        analyzer.beforeTimetable = {
+            parses.incrementAndGet()
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        val background = next.files.scope.launch { model.refreshInBackground() }
+        try {
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            if (interruption == Interruption.User) {
+                onMain {
+                    model.cancelCurrentOperation()
+                    background.join()
+                }
+            } else {
+                onMain {
+                    background.cancelAndJoin()
+                    model.loadAutomatically()
+                }
+                waitFor("the upgrade waits for the old parser") { !model.state.value.busy }
+                assertEquals(setOf(Source.timetable), model.state.value.operation.pendingUpgrades)
+                assertTrue(next.files.pipeline.isRecovering(Source.timetable))
+                if (interruption == Interruption.Deferred) onMain { model.cancelCurrentOperation() }
+            }
+            onMain {
+                model.resumePostponedUpgrade()
+                model.loadAutomatically()
+            }
+        } finally {
+            resume.countDown()
+        }
+        if (interruption == Interruption.Background) {
+            waitFor("the automatic retry finishes") { model.state.value.operation.widgetReady }
+            next.settle()
+            next.assertTimetable()
+            assertEquals(2, parses.get())
+            assertEquals(PDFAnalysis.parserVersion, model.state.value.library.pdfAnalyses.values.single().version)
+            assertEquals(1, provider.reads.get())
+            return
+        }
+        next.settle()
+        assertFalse(onMain { model.refreshInBackground() })
+        assertEquals(saved, model.state.value.library.pdfAnalyses.values.single())
+        assertTrue(model.state.value.operation.savedFilesAvailable)
+        assertFalse(model.state.value.operation.widgetReady)
+        next.assertTimetable()
+        assertEquals(1, parses.get())
+        assertEquals(1, provider.reads.get())
+        val restarted = open()
+        restarted.assertTimetable()
+        assertEquals(2, parses.get())
+        assertEquals(PDFAnalysis.parserVersion, restarted.materials.state.value.library.pdfAnalyses.values.single().version)
+        assertTrue(restarted.materials.state.value.operation.widgetReady)
     }
 
     @Test

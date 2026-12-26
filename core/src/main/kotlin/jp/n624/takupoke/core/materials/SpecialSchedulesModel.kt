@@ -52,7 +52,7 @@ data class SpecialSchedulesModelState(
     val wasPartiallyRecovered: Boolean get() = operation.wasPartiallyRecovered
 
     val availability: SpecialScheduleAvailability
-        get() = SpecialScheduleAvailability(ready, busy, failed, sources, records, acquisitionAttempts)
+        get() = SpecialScheduleAvailability(operation.savedFilesAvailable, busy, failed, sources, records, acquisitionAttempts)
 }
 
 /**
@@ -215,7 +215,7 @@ class SpecialSchedulesModel(
     }
 
     override fun refresh(kind: SpecialScheduleKind) {
-        if (!operation.ready || isRetired || mutableState.value.sources[kind]?.grant == null || defersRefresh(kind)) return
+        if (!operation.savedFilesAvailable || isRetired || mutableState.value.sources[kind]?.grant == null || defersRefresh(kind)) return
         start(null, tr("%@を再取得して解析しました。", kind.title)) { store, control ->
             refreshSelectedFiles(store, setOf(kind.source), control, FilePipeline.Reason.manual, force = true)
         }
@@ -245,7 +245,7 @@ class SpecialSchedulesModel(
 
     // Removing
 
-    fun canRemoveSelection(kind: SpecialScheduleKind): Boolean = operation.ready && !operation.busy && !isRetired &&
+    fun canRemoveSelection(kind: SpecialScheduleKind): Boolean = operation.savedFilesAvailable && !operation.busy && !isRetired &&
         kind in mutableState.value.sources && !files.pipeline.isRecovering(kind.source)
 
     /** Deletes this app's copy, its analysis and the permission. The original stays where it is. */
