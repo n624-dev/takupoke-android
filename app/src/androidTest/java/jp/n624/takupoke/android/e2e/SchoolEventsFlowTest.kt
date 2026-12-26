@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextReplacement
 import java.io.File
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.SampleData.addEvents
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
@@ -36,9 +37,9 @@ import org.junit.Test
 class SchoolEventsFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
     private val year = SampleData.today.schoolYear
-    private val replies = SampleData.network()
+    private val replies: ScriptedNetwork = SampleData.network()
     @Volatile private var blockDownload = false
-    private val network = object : HttpNetwork {
+    private val network: HttpNetwork = object : HttpNetwork {
         override suspend fun read(request: HttpRequest, maximum: Int): HttpResponse {
             if (blockDownload && "/events?" in request.url) awaitCancellation()
             return replies.read(request, maximum)

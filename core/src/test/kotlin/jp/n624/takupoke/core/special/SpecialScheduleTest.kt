@@ -633,7 +633,7 @@ class SpecialScheduleTest {
         val narrow = base.copy(glyphs = base.glyphs.map { if (it.y == 100.0) it.copy(x = it.x / 10) else it })
         rejected(narrow, Branch.b402, Stage.periodHeading)
         val displaced = base.copy(glyphs = base.glyphs.map {
-            if (it.x == 30.0 && it.y == 157.0) it.copy(y = 307.0) else it
+            if (it.x == 30.0 && it.y == 157.0) it.copy(y = 320.0) else it
         })
         rejected(displaced, Branch.b398, Stage.gradeLabel, Code.ambiguous)
         val duplicate = base.copy(glyphs = base.glyphs.map { if (it.x == 124.0 && it.y == 157.0) it.copy(text = "1") else it })

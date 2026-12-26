@@ -11,12 +11,12 @@ import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
-import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -39,6 +39,7 @@ import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.AppContent
 import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.ScreenSize
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.onMain
@@ -132,6 +133,11 @@ class TimetableScreenTest {
         }
 
     private fun scrollTo(tag: String) = compose.onNodeWithTag("timetable-list").performScrollToNode(hasTestTag(tag))
+
+    /** The neighbouring weeks are laid out too, so only the shown week counts. */
+    private fun periods(period: Int) = compose.onAllNodes(
+        hasTestTag("timetable-period-$period") and hasAnyAncestor(hasTestTag("timetable-week-grid")), useUnmergedTree = true,
+    )
 
     private fun holidays(days: LongRange): TimetableSources {
         val events = days.map { offset ->
@@ -404,7 +410,7 @@ class TimetableScreenTest {
             scrollTo("timetable-week-grid")
             for (period in 1..12) {
                 val count = if (period <= last) 1 else 0
-                compose.onAllNodesWithTag("timetable-period-$period", useUnmergedTree = true).assertCountEquals(count)
+                periods(period).assertCountEquals(count)
                 val cards = if (period in listOf(1, 3) || period == 9 && last == 10) 1 else 0
                 compose.onAllNodesWithTag("timetable-card-$day-$period").assertCountEquals(cards)
             }
@@ -429,7 +435,7 @@ class TimetableScreenTest {
     fun wideWindowsShowTheLessonBesideTheWeekAndNarrowWindowsUseASheet() {
         val size = mutableStateOf(DpSize(390.dp, 844.dp))
         compose.setContent {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+            ScreenSize(size.value) {
                 AppContent(app.data) {
                     CompositionLocalProvider(LocalNavigator provides Navigator()) {
                         TimetableScreen(sources, settings, PersonalEventsState(), destinations, { monday }, state)
@@ -491,7 +497,7 @@ class TimetableScreenTest {
             assertTrue(enlarged[1].height > initial[1].height)
             assertTrue(enlarged[2].height > initial[2].height)
             for (period in 1..8) {
-                compose.onAllNodesWithTag("timetable-period-$period", useUnmergedTree = true).assertCountEquals(if (holiday) 0 else 1)
+                periods(period).assertCountEquals(if (holiday) 0 else 1)
             }
             scale.value = 1f
             dark.value = false
