@@ -50,7 +50,7 @@ private val SpecialScheduleKind.recoveryKind
     get() = if (this == SpecialScheduleKind.exam) RecoveryDocumentKind.exam else RecoveryDocumentKind.`return`
 
 private fun FileOperationState.shown() = OperationState(
-    ready, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
+    savedFilesAvailable, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
 )
 
 private fun checkParts(
@@ -140,7 +140,9 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
     val selectedClass by preferences.pdfAnalysisSelectedClass.flow.collectAsState()
     val selectedWeekday by preferences.pdfAnalysisSelectedWeekday.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
-    val showPDF = rememberPDFOpener(kind.title, application.scope, remember(model) { model.state.map { it.ready } })
+    val showPDF = rememberPDFOpener(
+        kind.title, application.scope, remember(model) { model.state.map { it.operation.savedFilesAvailable } },
+    )
     PDFAnalysisContent(
         PDFAnalysisState(
             library = state.library,
@@ -184,7 +186,7 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     val choose = LocalMaterialDocumentPicker.current
     val showPDF = rememberPDFOpener(
         kind.title, application.scope,
-        remember(model, kind) { model.state.map { it.ready && (kind in it.sources || kind in it.records) } },
+        remember(model, kind) { model.state.map { it.operation.savedFilesAvailable && (kind in it.sources || kind in it.records) } },
     )
     val source = state.sources[kind]
     val record = state.records[kind]

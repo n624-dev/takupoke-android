@@ -160,8 +160,8 @@ internal class PickedDocuments(private val context: Context, private val scope: 
             val regular = materials.state.value
             val special = specials.state.value
             val ready = when (source) {
-                Source.timetable, Source.changes -> regular.ready
-                Source.exam, Source.examReturn -> special.ready
+                Source.timetable, Source.changes -> regular.operation.savedFilesAvailable
+                Source.exam, Source.examReturn -> special.operation.savedFilesAvailable
             }
             if (!ready) continue
             val grant = when (source) {

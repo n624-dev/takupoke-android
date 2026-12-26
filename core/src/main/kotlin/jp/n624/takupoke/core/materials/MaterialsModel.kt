@@ -153,7 +153,7 @@ class MaterialsModel(
     /** Call when the configured year becomes valid again. An upgrade that came due meanwhile was skipped. */
     suspend fun resumePostponedUpgrade() {
         while (operation.busy) state.first { !it.busy }
-        loadIfNeeded()
+        loadAutomatically()
     }
 
     // Selecting and checking
