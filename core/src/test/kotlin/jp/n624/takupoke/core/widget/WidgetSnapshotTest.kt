@@ -667,4 +667,29 @@ class WidgetSnapshotTest {
         restarted.load(file) { true }
         assertNull(restarted.shown.value.snapshot?.days?.first()?.personal)
     }
+
+    @Test fun aLessonDuringAnotherLessonsBreakComesFirst() {
+        val long = lesson("架空科目A", 10 to 30, 14 to 30, period = 3).copy(
+            intervals = listOf(WidgetSnapshot.Minutes(630, 720), WidgetSnapshot.Minutes(780, 870)),
+        )
+        val other = lesson("架空科目B", 12 to 10, 12 to 50, className = "架空2-1")
+        val alone = snapshot(listOf(long))
+        assertEquals(Today.Lessons(listOf(long), true, false), alone.upcoming(time(11, 0)))
+        assertEquals(Today.Lessons(listOf(long), false, false), alone.upcoming(time(12, 0)))
+        assertEquals(Today.Lessons(listOf(long), true, false), alone.upcoming(time(13, 0)))
+        assertEquals(Today.Finished, alone.upcoming(time(14, 30)))
+        assertEquals(listOf(time(10, 30), time(12, 0), time(13, 0), time(14, 30)),
+            alone.timelineDates(time(9, 0), lessons = true).take(4))
+        val both = snapshot(listOf(long, other))
+        assertEquals(Today.Lessons(listOf(other, long), true, true), both.upcoming(time(12, 20)))
+    }
+
+    @Test fun theLastWeekExpiresAtMidnightAfterItsFinalDay() {
+        val value = snapshot(listOf(lesson("架空科目A", 8 to 50, 10 to 20)), count = 5)
+            .changingDay(3) { it.copy(outsidePeriod = true) }
+            .changingDay(4) { it.copy(outsidePeriod = true) }
+        assertEquals(value.days, value.week(time(9, 0, day = 23)))
+        assertNull(value.week(time(0, 0, day = 24)))
+        assertNull(value.week(time(9, 0, day = 26)))
+    }
 }

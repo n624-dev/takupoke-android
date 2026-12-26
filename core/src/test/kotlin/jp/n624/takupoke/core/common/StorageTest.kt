@@ -166,4 +166,64 @@ class StorageTest {
             assertFalse(archive.exists())
         }
     }
+
+    @Test fun colorSelectionPublishesImmediatelyAndOnlyClearsItsOwnKey() {
+        val store = MemoryPreferences()
+        val color = store.optionalString(MainColor.storageKey)
+        val selection = store.string("timetableSelectedClasses")
+        selection.value = "fictional-class"
+        assertEquals(MainColor.systemDefault, MainColor.of(color.value))
+        assertNull(store.element(MainColor.storageKey))
+        val observed = store.optionalString(MainColor.storageKey).flow
+        for (choice in MainColor.entries.drop(1) + listOf(MainColor.green, MainColor.orange, MainColor.purple, MainColor.systemDefault, MainColor.blue)) {
+            if (choice == MainColor.systemDefault) color.clear() else color.value = choice.rawValue
+            assertEquals(choice, MainColor.of(observed.value))
+            val expected = choice.rawValue.takeUnless { choice == MainColor.systemDefault }
+            assertEquals(expected?.let { JsonPrimitive(it) }, store.element(MainColor.storageKey))
+            assertEquals("fictional-class", selection.value)
+        }
+    }
+
+    @Test fun aBlockedArchiveNeverMovesPrivateDataOrTheMarker() {
+        val root = root()
+        val marker = root.resolve("school-data-period.json").apply { writeText("broken") }
+        root.seed(listOf("SchoolMaterials", "SchoolEventsAPI"))
+        val obstacle = root.resolve("SchoolDataUnverifiedPeriod").apply { writeText("occupied") }
+        val retention = SchoolDataRetention(root)
+        val next = period("2032-10-01")
+        assertFailsWith<SchoolDataRetention.Failure.InvalidMarker> { retention.installedPeriod() }
+        assertFailsWith<SchoolDataRetention.Failure.Recovery> { retention.restoreInvalidPeriod(next) }
+        assertEquals("occupied", obstacle.readText())
+        assertEquals("broken", marker.readText())
+        assertEquals("synthetic", root.resolve("SchoolMaterials/data").readText())
+        assertEquals("synthetic", root.resolve("SchoolEventsAPI/data").readText())
+        assertFalse(root.resolve("school-data-period-proof.json").exists())
+    }
+
+    @Test fun aFailedProofWriteKeepsThePendingArchiveUntilRecoveryCommits() {
+        val root = root()
+        val marker = root.resolve("school-data-period.json").apply { writeText("broken") }
+        val proof = root.resolve("school-data-period-proof.json").apply { mkdir() }
+        root.seed(listOf("SchoolMaterials", "SchoolEventsAPI", "preferences", "originals"))
+        val retention = SchoolDataRetention(root)
+        val next = period("2032-10-01")
+        assertFailsWith<SchoolDataRetention.Failure.Recovery> { retention.restoreInvalidPeriod(next) }
+        val archives = root.resolve("SchoolDataUnverifiedPeriod")
+        val pending = archives.resolve("pending")
+        assertEquals("broken", pending.resolve(marker.name).readText())
+        assertEquals("synthetic", pending.resolve("SchoolMaterials/data").readText())
+        assertEquals("broken", marker.readText())
+        assertTrue(proof.delete())
+        assertFalse(retention.restoreInvalidPeriod(next))
+        assertEquals(next, retention.installedPeriod())
+        assertFalse(pending.exists())
+        val saved = archives.listFiles()!!.single()
+        assertEquals("broken", saved.resolve(marker.name).readText())
+        assertEquals("synthetic", saved.resolve("SchoolMaterials/data").readText())
+        retention.replace(period("2033-04-01"))
+        assertFalse(archives.exists())
+        for (name in listOf("SchoolEventsAPI", "preferences", "originals")) {
+            assertEquals("synthetic", root.resolve("$name/data").readText())
+        }
+    }
 }

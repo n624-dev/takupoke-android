@@ -237,4 +237,22 @@ class LinksModelTests {
         assertEquals(MappingRevisionResult.Unchanged, model.revision())
         assertEquals("シラバスの科目データは最新です。", model.state.value.message)
     }
+
+    @Test fun unsupportedPayloadVersionCannotReplaceTheSavedList() = runTest {
+        val documents = MemoryDocumentStore()
+        val network = FakeNetwork { list(first, body("a")) }
+        val current = model(documents, network)
+        current.loadIfNeeded()
+        current.waitForLoad()
+        current.download("fictional-token", first, network)
+        val original = assertNotNull(current.current)
+        val later = body("b").decodeToString().replace("\"v1\"", "\"v2\"").encodeToByteArray()
+        network.answer = { list(second, later) }
+        assertFailsWith<LinksError> { current.download("fictional-token", second, network) }
+        assertEquals(original, current.current)
+        val reopened = model(documents, network)
+        reopened.loadIfNeeded()
+        reopened.waitForLoad()
+        assertEquals(original, reopened.current)
+    }
 }

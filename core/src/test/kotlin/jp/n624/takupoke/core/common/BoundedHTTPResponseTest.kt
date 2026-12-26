@@ -9,7 +9,10 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.fail
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 
@@ -60,5 +63,42 @@ class BoundedHTTPResponseTest {
 
     @Test fun headerNamesIgnoreCase() {
         assertEquals("\"a\"", HttpResponse(200, mapOf("ETag" to "\"a\"")).header("etag"))
+    }
+
+    @Test fun unknownAndUnderstatedLengthsStopAtTheFirstExcessByte() {
+        for (length in listOf(-1L, 1L, 4L)) {
+            val input = ByteArrayInputStream(byteArrayOf(10, 20, 30, 40, 50, 60, 70))
+            assertFailsWith<Failure.SizeExceeded> { BoundedHTTPResponse.collect(input, length, 4) }
+            assertContentEquals(byteArrayOf(60, 70), input.readBytes(), "declared length $length")
+        }
+    }
+
+    @Test fun intermittentProgressDoesNotExtendTheDeadline() = runTest {
+        val received = mutableListOf<Int>()
+        val budget = CommunicationBudget(total = 0.05)
+        assertFailsWith<Failure.DeadlineExceeded> {
+            budget.read {
+                for (byte in listOf(10, 20, 30)) {
+                    delay(20)
+                    received += byte
+                }
+            }
+        }
+        assertEquals(listOf(10, 20), received)
+    }
+
+    @Test fun explicitCancellationLeavesTheBudgetUsable() = runTest {
+        val budget = CommunicationBudget(now = { 0.0 })
+        val started = CompletableDeferred<Unit>()
+        val request = async<Unit> {
+            budget.read {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        started.await()
+        request.cancel()
+        assertFailsWith<CancellationException> { request.await() }
+        assertContentEquals(body, budget.read { body })
     }
 }

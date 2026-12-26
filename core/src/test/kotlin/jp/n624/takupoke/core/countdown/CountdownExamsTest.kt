@@ -2,6 +2,8 @@ package jp.n624.takupoke.core.countdown
 
 import java.time.Instant
 import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
+import jp.n624.takupoke.core.changes.RetainedChangeEdition
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.dateInJapan
@@ -160,5 +162,37 @@ class CountdownExamsTest {
         assertEquals(CountdownAvailability.notAnalysed, availability(cards("2032-06-07", available.copy(records = emptyMap()))))
         val replaced = available.copy(sources = mapOf(SpecialScheduleKind.exam to source.copy(digest = "fictional-new")))
         assertEquals(CountdownAvailability.previousResult, cards("2032-06-07", replaced).first().availability)
+    }
+
+    @Test fun `shared exams use the confirmed subjects and clock while separate exams keep both changes`() {
+        val date = "2032-05-24"
+        val selection = listOf("1_1", "1_IT")
+        val scope = ChangeUnresolvedTargets.Scope(2032, listOf("1"), ChangeUnresolvedTargets.Scope.Reason.undefinedSchoolYear)
+        val pending = ChangeUnresolvedTargets(3, date, "1", scope, emptyList(), original = "架空要確認", readableOriginal = "架空要確認")
+        for (shared in listOf(true, false)) {
+            val other = if (shared) "架空共有試験" else "架空別試験"
+            val exams = analysis(SpecialScheduleKind.exam, listOf(date), listOf(
+                lesson(date, "1_1", 1, "架空共有試験").copy(timeRange = "09:00〜09:40"),
+                lesson(date, "1_IT", 1, other).copy(timeRange = "10:00〜10:40"),
+                lesson(date, "1_IT", 2, "架空別時限試験").copy(timeRange = "11:00〜11:40"),
+            ))
+            val retained = change(date, "1_IT", "1", other, "架空前回変更", "変更")
+            val previous = RetainedChangeEdition("old", "previous.xlsx", ChangeAnalysis.parserVersion, 2032,
+                Instant.EPOCH, records = listOf(retained))
+            for (cancelled in listOf(false, true)) {
+                val confirmed = change(date, "1_1", "1", "架空共有試験", if (cancelled) "" else "架空確定変更", if (cancelled) "休講" else "変更")
+                val current = changes(listOf(confirmed)).copy(unresolvedTargets = listOf(pending), retainedEditions = listOf(previous))
+                val schedule = TimetableDaySchedule(null, current, null, listOf(exams), includesChanges = true)
+                val expected = buildList {
+                    if (!cancelled) add("架空確定変更")
+                    if (!shared) add("架空前回変更")
+                    add("架空別時限試験")
+                }
+                assertEquals(expected, schedule.examSubjects(day(date), selection, false))
+                assertEquals(if (shared) "09:00〜09:40" else null, schedule.commonPeriodTime(1, listOf(day(date)), selection, false))
+                assertEquals(listOf("架空前回変更", "架空別時限試験"), schedule.examSubjects(day(date), listOf("1_IT"), false))
+                assertEquals("10:00〜10:40", schedule.commonPeriodTime(1, listOf(day(date)), listOf("1_IT"), false))
+            }
+        }
     }
 }
