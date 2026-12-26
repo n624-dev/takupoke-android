@@ -44,7 +44,6 @@ class FileCheckCenter(
 
     private val mutableState = MutableStateFlow(FileCheckCenterState())
     val state: StateFlow<FileCheckCenterState> = mutableState.asStateFlow()
-    private val cancelled = mutableSetOf<UUID>()
     private val userCancelled = mutableSetOf<UUID>()
     private val stalls = mutableMapOf<UUID, Stall>()
     private var watcher: Job? = null
@@ -98,9 +97,8 @@ class FileCheckCenter(
 
     private fun stop(stopped: List<FileCheckRun>) {
         val open = stopped.filter { !it.isFinished }.map { it.id }
-        cancelled += open
         userCancelled += open
-        refresh()
+        refresh(open.toSet())
     }
 
     private fun noteCancelled(sources: Set<Source>, userInitiated: Boolean) {
@@ -135,7 +133,7 @@ class FileCheckCenter(
         }
     }
 
-    private fun refresh() {
+    private fun refresh(stopping: Set<UUID> = emptySet()) {
         val results = files.pipeline.pollManualResults()
         val observation = files.pipeline.observation
         val idle = !materials.isBusy && !specials.isBusy
@@ -143,12 +141,13 @@ class FileCheckCenter(
         val operations = materials.checkOperations + specials.checkOperations
         val state = mutableState.value
         mutableState.value = state.mapUnfinished { old ->
-            val adopted = old.adopt(operations)
+            val cancelled = old.id in stopping
+            val adopted = if (cancelled) old else old.adopt(operations)
             val statuses = observation.statuses.mapValues { (source, current) ->
-                if (current.reason == FilePipeline.Reason.selection) current
+                if (current.reason == FilePipeline.Reason.selection && !cancelled && source !in adopted.cancelledSources) current
                 else adopted.requests[source]?.firstNotNullOfOrNull { results[source to it] } ?: current
             }
-            val run = adopted.update(statuses, old.id in cancelled, now(), singleFile = old in state.singleFiles.values)
+            val run = adopted.update(statuses, cancelled, now(), singleFile = old in state.singleFiles.values)
             val stalled = !run.isFinished && idle && observation.activeSources.none { source ->
                 val status = observation.statuses[source]
                 status != null && status.requestID in run.requests[source].orEmpty()

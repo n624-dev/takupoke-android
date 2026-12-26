@@ -96,12 +96,49 @@ class FileCheckRunTest {
     @Test
     fun cancellationCountsOnlyCheckedFiles() {
         val statuses = mapOf(Source.timetable to status(Stage.unchanged), Source.changes to status(Stage.failed))
-        val run = run(Source.timetable, Source.changes, Source.exam).update(statuses).cancel(setOf(Source.exam), start.plusSeconds(9))
+        val run = FileCheckRun(sources = listOf(Source.timetable, Source.changes, Source.exam), startedAt = start)
+            .adopt(statuses.mapValues { FileCheckOperation(operation, start) })
+            .update(statuses).cancel(setOf(Source.exam), start.plusSeconds(9))
         assertTrue(run.isFinished)
         assertEquals("更新確認を中止しました。1/3ファイルの確認が完了しています。", run.resultMessage)
         // A running file reports its own end.
         val running = run(Source.exam).update(mapOf(Source.exam to status(Stage.parsing, finished = false)))
         assertFalse(running.cancel(setOf(Source.exam)).isFinished)
+    }
+
+    @Test
+    fun aCancelledCheckCannotAdoptTheNextCheckAfterItsAnswerDisappears() {
+        val source = Source.timetable
+        val running = run(source).update(mapOf(source to status(Stage.acquiring, finished = false)))
+        val stopped = running.cancel(setOf(source))
+        val later = start.plusSeconds(2)
+        val request = UUID.randomUUID()
+        val operations = mapOf(source to FileCheckOperation(request, later))
+        val success = mapOf(source to status(Stage.succeeded, request = request, startedAt = later))
+        val first = stopped.adopt(operations).update(success, at = later)
+        val second = FileCheckRun(sources = listOf(source), startedAt = later).adopt(operations).update(success)
+        assertEquals(running.requests, first.requests)
+        assertEquals(later, first.finishedAt)
+        assertEquals(Outcome.Cancelled, first.outcome(source))
+        assertEquals(Outcome.Updated, second.outcome(source))
+        assertEquals(Outcome.Cancelled, stopped.update(emptyMap()).outcome(source))
+    }
+
+    @Test
+    fun cancellationKeepsAnAdoptedAnswerEvenBeforeTheFirstProgressUpdate() {
+        val source = Source.changes
+        val stopped = run(source).cancel(setOf(source))
+        assertEquals(Outcome.Unchanged, stopped.update(mapOf(source to status(Stage.unchanged))).outcome(source))
+    }
+
+    @Test
+    fun cancellingACheckThatWaitsForAnUnresponsiveReadFinishesIt() {
+        val source = Source.timetable
+        val waiting = run(source).update(mapOf(source to status(Stage.recovering, finished = false)))
+        assertEquals(Outcome.WaitingForPrevious, waiting.outcome(source))
+        val stopped = waiting.cancel(setOf(source))
+        assertTrue(stopped.isFinished)
+        assertEquals(Outcome.Cancelled, stopped.outcome(source))
     }
 
     @Test
