@@ -25,6 +25,8 @@ data class FileCheckRun(
     val outcomes: Map<Source, Outcome> =
         sources.associateWith { if (it in deferred) Outcome.WaitingForPrevious else Outcome.Pending },
     val requests: Map<Source, List<UUID>> = emptyMap(),
+    /** Only requests already adopted for these files can still answer. */
+    val cancelledSources: Set<Source> = emptySet(),
 ) {
     sealed interface Outcome {
         /** Queued behind other files of this run. */
@@ -59,6 +61,7 @@ data class FileCheckRun(
         if (isFinished) return this
         val added = requests.toMutableMap()
         for (source in unfinished) {
+            if (source in cancelledSources) continue
             val operation = operations[source]?.takeIf { it.startedAt >= startedAt } ?: continue
             val known = added[source].orEmpty()
             if (operation.id !in known) added[source] = known + operation.id
@@ -73,41 +76,50 @@ data class FileCheckRun(
         singleFile: Boolean = false,
     ): FileCheckRun {
         if (isFinished) return this
+        val stopped = if (cancelled) sources.toSet() else cancelledSources
+        fun answer(source: Source) = statuses[source]?.takeIf {
+            it.startedAt >= startedAt && when (it.reason) {
+                FilePipeline.Reason.selection -> source !in stopped
+                FilePipeline.Reason.manual -> it.requestID in requests[source].orEmpty()
+                else -> false
+            }
+        }
         val next = outcomes.toMutableMap()
         for (source in unfinished) {
-            val status = statuses[source]?.takeIf { it.startedAt >= startedAt && answers(source, it) }
+            val status = answer(source)
             when {
-                status == null -> if (cancelled) next[source] = Outcome.Cancelled
+                status == null -> if (source in stopped) next[source] = Outcome.Cancelled
                 status.reason == FilePipeline.Reason.selection -> next[source] = Outcome.Replaced
                 // The detail screen can finish while the pipeline keeps the source reserved until the worker exits.
                 singleFile && status.stage == Stage.cancelled && status.waitingForWorker -> next[source] = Outcome.Cancelled
                 else -> next[source] = outcome(status)
             }
         }
-        if (!sources.all { next.getValue(it).isFinished }) return copy(outcomes = next)
-        val end = sources.mapNotNull { statuses[it]?.requestFinishedAt }.maxOrNull()
+        if (!sources.all { next.getValue(it).isFinished }) return copy(outcomes = next, cancelledSources = stopped)
+        val end = sources.mapNotNull { answer(it)?.requestFinishedAt }.maxOrNull()
         return copy(outcomes = next, finishedAt = maxOf(end ?: at, startedAt))
     }
-
-    private fun answers(source: Source, status: FilePipeline.Status): Boolean =
-        status.reason == FilePipeline.Reason.selection ||
-            status.reason == FilePipeline.Reason.manual && status.requestID in requests[source].orEmpty()
 
     /** Files that never started have no answer to wait for; running ones report their own end. */
     fun cancel(cancelledSources: Set<Source>, at: Instant = Instant.now()): FileCheckRun {
         if (isFinished) return this
         val next = outcomes.mapValues { (source, outcome) ->
-            val waits = outcome == Outcome.Pending || outcome == Outcome.WaitingForPrevious
-            if (source in cancelledSources && waits) Outcome.Cancelled else outcome
+            if (source in cancelledSources && !outcome.isFinished && requests[source].isNullOrEmpty()) Outcome.Cancelled else outcome
         }
         val end = maxOf(at, startedAt).takeIf { next.values.all { it.isFinished } }
-        return copy(outcomes = next, finishedAt = end)
+        return copy(outcomes = next, finishedAt = end, cancelledSources = this.cancelledSources + cancelledSources)
     }
 
     /** The models finished without an answer for these files, for example because the saved data could not be opened. */
     fun finishRemaining(at: Instant = Instant.now()): FileCheckRun {
         if (isFinished) return this
-        val next = outcomes.mapValues { if (it.value.isFinished) it.value else Outcome.Failed }
+        val next = outcomes.mapValues { (source, outcome) ->
+            when {
+                outcome.isFinished -> outcome
+                source in cancelledSources -> Outcome.Cancelled
+                else -> Outcome.Failed
+            }
+        }
         return copy(outcomes = next, finishedAt = maxOf(at, startedAt))
     }
 

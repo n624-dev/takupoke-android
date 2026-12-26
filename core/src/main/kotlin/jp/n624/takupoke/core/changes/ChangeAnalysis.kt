@@ -172,10 +172,10 @@ data class ChangeParseAttempt(
             sourceDigest == digest && this.defaultYear == defaultYear && parserVersion == ChangeAnalysis.parserVersion
 
     companion object {
+        // Reopening the same workbook cannot supply a missing confirmation.
         private val retryable = setOf(
             ChangeParseError.Code.cancelled,
             ChangeParseError.Code.storage,
-            ChangeParseError.Code.staleConfirmation,
         )
 
         fun needsAnalysis(
