@@ -92,10 +92,11 @@ class AccountDataModelTest {
 
     @Test fun onlyARejectedTokenRequiresSignInOnTheNextManualDownload() = runTest {
         val issuerAnswer = network.answer
-        var status = 403
+        var status = 503
+        var revisionStatus = 200
         network.answer = { request ->
             when (request.path) {
-                "/mapping-revision" -> HttpResponse(200, mapOf("ETag" to "\"$fictionalRevision\""))
+                "/mapping-revision" -> HttpResponse(revisionStatus, mapOf("ETag" to "\"$fictionalRevision\""))
                 "/mappings/current" -> HttpResponse(status)
                 else -> issuerAnswer(request)
             }
@@ -108,12 +109,20 @@ class AccountDataModelTest {
         }
         download()
         assertEquals(1, signIns.size)
-        status = 401
+        revisionStatus = 403
+        download()
+        assertEquals(MappingError.Unavailable().message, model.state.value.message)
+        revisionStatus = 200
+        status = 403
         download()
         assertEquals(1, signIns.size)
+        assertEquals(MappingError.Authentication().message, model.state.value.message)
+        status = 401
         download()
         assertEquals(2, signIns.size)
-        assertEquals(3, network.requests.count { it.path == "/mappings/current" })
+        download()
+        assertEquals(3, signIns.size)
+        assertEquals(4, network.requests.count { it.path == "/mappings/current" })
     }
 
     @Test fun aDifferentScopeOrAFailedSignInIsReportedForEverySelectedDataSet() = runTest {

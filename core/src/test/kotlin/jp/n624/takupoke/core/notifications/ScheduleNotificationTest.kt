@@ -7,6 +7,7 @@ import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.retainLastKnown
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.mapping.MappingRule
@@ -72,6 +73,27 @@ class ScheduleNotificationTest {
             changeDocument = document, scope = ChangeScope(ChangeVisibility(changes, null), international = false),
             unresolved = result.unresolved.takeIf { it.isNotEmpty() }?.let { PendingChangeCoverage(it) },
         )
+    }
+
+    @Test fun rejectingAnObsoleteAssignmentDoesNotAnnounceALaterWithdrawal() {
+        fun analysis(target: String) = ChangeAnalysis(
+            "same", "架空資料.xlsx", 2032, Instant.EPOCH,
+            ChangeNormalizer.resolve(listOf(header, listOf("3", target, "2032/10/15", "1", "架空科目A")), 2032),
+        )
+        val old = analysis("XY").copy(version = 18)
+        val current = analysis("全").retainLastKnown(old)
+        val baseline = ScheduleNotificationSnapshot(
+            changes = PreparedChanges(old).changes, changeDocument = "same", changeParserVersion = old.version,
+        )
+        val upgraded = baseline.reconciling(
+            PreparedChanges(current).changes, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+            changeDocument = "same", unresolved = PendingChangeCoverage(current.pendingTargets),
+            undonePersonalRows = current.undonePersonalNoticeFingerprints.orEmpty().toSet(),
+        )
+        assertNull(upgraded.changeNotice())
+        assertTrue(upgraded.changes?.isEmpty() == true)
+        val other = listOf("3", "ZZ", "2032/10/15", "1", "架空科目B")
+        assertNull(upgraded.resolving(listOf(other), today, classes, "new").changeNotice())
     }
 
     @Test fun spanningWithdrawalIsIssuedOnlyForConfirmedPeriods() {

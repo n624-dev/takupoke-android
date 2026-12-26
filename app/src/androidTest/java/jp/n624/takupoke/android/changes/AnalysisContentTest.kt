@@ -1,6 +1,7 @@
 package jp.n624.takupoke.android.changes
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -16,7 +18,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import java.time.Instant
+import jp.n624.takupoke.android.events.SchoolEventsSettingsView
+import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
+import jp.n624.takupoke.android.shell.LocalNavigator
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.android.testing.AppContent
+import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
 import jp.n624.takupoke.core.l10n.tr
@@ -44,7 +52,46 @@ class AnalysisContentTest {
     private fun reveal(text: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasText(text)) }
     private fun revealTag(tag: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasTestTag(tag)) }
 
-    @Test fun schoolYearFollowsTheSharedSettingAndForwardsIncompleteInput() {
+    @Test fun workbookYearKeepsIncompleteInputOutOfFileSelection() = checkYearDraft(events = false)
+
+    @Test fun eventsYearKeepsIncompleteInputOutOfSettings() = checkYearDraft(events = true)
+
+    private fun checkYearDraft(events: Boolean) = TestData().use { test ->
+        val data = test.data
+        val preference = if (events) data.preferences.eventsSelectedSchoolYear else data.preferences.changeDefaultSchoolYear
+        val visible = mutableStateOf(true)
+        val navigator = Navigator()
+        val restoration = StateRestorationTester(compose)
+        preference.value = "2032"
+        restoration.setContent {
+            AppContent(data) {
+                CompositionLocalProvider(LocalNavigator provides navigator, LocalMaterialDocumentPicker provides {}) {
+                    if (visible.value) {
+                        if (events) SchoolEventsSettingsView(data.schoolEvents) else ChangeAnalysisView(data.materials, data.mappings)
+                    }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag(if (events) "events-year" else "change-school-year")
+        field.performTextReplacement("203")
+        compose.runOnIdle {
+            assertEquals("2032", preference.value)
+            if (!events) assertEquals(2032, data.materials.automaticChangeSchoolYear)
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        field.assertTextContains("203")
+        field.performTextReplacement("2033")
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle {
+            assertEquals("2033", preference.value)
+            visible.value = true
+        }
+        field.assertTextContains("2033")
+        field.performTextReplacement("")
+        compose.runOnIdle { assertEquals("", preference.value) }
+    }
+
+    @Test fun schoolYearFieldShowsTheDraftAndForwardsIncompleteInput() {
         val year = mutableStateOf("2032")
         show {
             val state = ChangeAnalysisState(

@@ -138,6 +138,32 @@ class ChangeRetentionTest {
         ChangeAnalysis(digest, "架空資料.xlsx", 2026, Instant.now(), ChangeNormalizer.resolve(listOf(headers) + rows, 2026))
 
     @Test
+    fun unresolvedRowsDiscardOnlyObsoleteAutomaticAssignmentsOfThisWorkbook() {
+        val lesson = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+        val pending = version("same", listOf("3", "全", "2032/6/4", "1", "架空科目B"))
+        val parsed = version("same", lesson)
+        val row = parsed.records.single().copy(sourceRow = 2)
+        val old = parsed.copy(version = 18, records = listOf(row))
+        val edited = row.copy(personallyEdited = true, afterSubject = "架空科目C")
+        val other = row.copy(sourceRow = 3, afterSubject = "架空科目D")
+        val legacy = row.copy(sourceRow = null, afterSubject = "架空科目E")
+        val previous = old.copy(records = listOf(row, edited, other, legacy), personalSourceIdentity = "selection")
+        val current = pending.copy(personalSourceIdentity = "selection")
+        val result = current.retainLastKnown(previous)
+        assertEquals(listOf(edited, other), result.retainedRecords.single().records)
+        assertEquals(listOf(other), current.retainLastKnown(previous, excludedRows = setOf(2)).retainedRecords.single().records)
+        assertEquals(listOf(other), current.retainLastKnown(previous, undoneTargetRows = setOf(2)).retainedRecords.single().records)
+
+        val earlier = old.copy(sourceDigest = "earlier")
+        val nested = pending.copy(version = 18).retainLastKnown(old)
+        assertTrue(pending.retainLastKnown(nested).hasOnlyUnresolvedTargets)
+        val combined = nested.copy(retainedEditions = nested.retainedRecords + pending.retainLastKnown(earlier).retainedRecords)
+        val retained = pending.retainLastKnown(combined)
+        assertEquals("earlier", retained.retainedRecords.single().sourceDigest)
+        assertEquals(retained.scheduleRecords, pending.retainLastKnown(retained).scheduleRecords)
+    }
+
+    @Test
     fun retainedLessonsStayNewestFirstAcrossReanalysisAndParserUpgrade() {
         val lesson = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
         val pending = listOf("3", "全", "2032/6/4", "1", "架空科目C")
