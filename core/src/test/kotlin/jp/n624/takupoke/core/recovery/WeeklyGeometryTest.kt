@@ -56,6 +56,70 @@ class WeeklyGeometryTest {
     }
 
     @Test
+    fun majorityThirdDividersKeepJointLessonsOnEitherSideOfTheClassBoundary() {
+        val base = page()
+        for (above in listOf(true, false)) for (count in listOf(21, 39)) {
+            val end = 100.0 + count * 40
+            val divider = if (above) 180.0 else 140.0
+            val rules = base.lines.filterNot { it.y1 == 160.0 } + listOf(
+                PDFRule(60.0, 100.0, 1700.0, 100.0),
+                PDFRule(60.0, 160.0, 100.0, 160.0),
+                PDFRule(end, 160.0, 1700.0, 160.0),
+                PDFRule(100.0, divider, end, divider),
+            )
+            val glyphs = base.glyphs + lesson("数学", 110.0, 110.0) + lesson("英語", 110.0, 190.0) +
+                lesson("音楽", 1670.0, 133.0) + lesson("美術", 1670.0, 170.0)
+            val separate = listOf("2_CN 1 1 数学", "2_ES 1 1 英語", "2_CN 5 8 音楽", "2_ES 5 8 美術")
+            val joint = if (above) "2_ES 1 1 数学" else "2_CN 1 1 英語"
+            checkBoth(base.copy(lines = rules, glyphs = glyphs), separate + joint)
+        }
+    }
+
+    @Test
+    fun thirdsInNeighbouringPeriodsKeepTheJointCellAndTheOtherTwoParts() {
+        val base = page()
+        for (above in listOf(true, false)) {
+            val first = if (above) 180.0 else 140.0
+            val second = if (above) 200.0 else 120.0
+            val rules = base.lines.filterNot { it.y1 == 160.0 } + listOf(
+                PDFRule(60.0, 100.0, 1700.0, 100.0),
+                PDFRule(60.0, 160.0, 100.0, 160.0),
+                PDFRule(140.0, 160.0, 1700.0, 160.0),
+                PDFRule(100.0, first, 980.0, first),
+                PDFRule(100.0, second, 980.0, second),
+            )
+            val split = if (above) "2_ES" else "2_CN"
+            val top = if (above) 183.0 else 103.0
+            val glyphs = base.glyphs + lesson("数学", 110.0, if (above) 110.0 else 190.0) +
+                lesson("英語", 110.0, top) + lesson("美術", 110.0, top + 20.0) +
+                lesson("音楽", 150.0, if (above) 163.0 else 143.0)
+            val document = checkBoth(
+                base.copy(lines = rules, glyphs = glyphs),
+                listOf("2_CN 1 1 数学", "2_ES 1 1 数学", "$split 1 1 英語", "$split 1 1 美術", "$split 1 2 音楽"),
+            )
+            val source = document.sources.single { it.text == "数学" }
+            assertEquals(2, document.cells.single { source.id in it.sourceIds }.slots.size)
+        }
+    }
+
+    @Test
+    fun majorityDividersDoNotExtendSmallSpilloversOrCrossIntactBoundaries() {
+        val base = page()
+        for (divider in listOf(152.0, 168.0, 140.0, 180.0)) {
+            val intact = divider == 140.0 || divider == 180.0
+            val rules = if (intact) base.lines else base.lines.filterNot { it.y1 == 160.0 } +
+                PDFRule(60.0, 160.0, 100.0, 160.0) + PDFRule(1300.0, 160.0, 1700.0, 160.0)
+            checkBoth(
+                base.copy(
+                    lines = rules + PDFRule(60.0, 100.0, 1700.0, 100.0) + PDFRule(100.0, divider, 1300.0, divider),
+                    glyphs = base.glyphs + lesson("数学", 110.0, 110.0) + lesson("英語", 110.0, 190.0),
+                ),
+                listOf("2_CN 1 1 数学", "2_ES 1 1 英語"),
+            )
+        }
+    }
+
+    @Test
     fun ruledFootersStayOutsideSplitJointLessonsInBothReaders() {
         val base = page()
         val split = base.lines.filterNot { it.horizontal && it.y1 == 160.0 } + listOf(

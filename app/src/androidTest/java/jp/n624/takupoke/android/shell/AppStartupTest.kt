@@ -62,6 +62,7 @@ import jp.n624.takupoke.core.notifications.NotificationBaselineStore
 import jp.n624.takupoke.core.notifications.NotificationCategory
 import jp.n624.takupoke.core.notifications.NotificationContent
 import jp.n624.takupoke.core.notifications.NotificationDelivery
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot
 import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 import jp.n624.takupoke.core.personal.PersonalEventSettings
@@ -135,6 +136,67 @@ class AppStartupTest {
             application.startup = previous
         }
         root.deleteRecursively()
+    }
+
+    @Test fun changedWorkbookPostsOneFreshRevisionAcrossRestarts() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                targetContext.packageName, Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        val center = NotificationCenter(context)
+        center.createChannels()
+        val manager = targetContext.getSystemService(NotificationManager::class.java)
+        val id = ScheduleUpdateNotice.Kind.changes.identifier
+        fun notices() = manager.activeNotifications.filter { it.tag == id }
+        val sent = mutableListOf<NotificationContent>()
+        val delivery = object : NotificationDelivery by center {
+            override fun send(content: NotificationContent) {
+                sent += content
+                center.send(content)
+            }
+        }
+        val preferences = MemoryPreferences().apply {
+            boolean("notifyScheduleChanges").value = true
+            string("timetableSelectedClasses").value = "2_CN"
+        }
+        val now = Instant.parse("2032-10-15T01:00:00Z")
+        val store = MemoryDocumentStore()
+        suspend fun startWith(subject: String, digest: String): ScheduleNotificationSnapshot {
+            val baseline = NotificationBaselineStore(store)
+            val model = ScheduleNotifications(delivery, preferences, baseline, scope, Dispatchers.Main.immediate, Dispatchers.IO) { now }
+            val record = MaterialRecord(
+                kind = MaterialKind.changes, source = MaterialSource(selectionID = "selection"), originalName = "changes.xlsx",
+                storedName = "stored.xlsx", byteCount = 1, digest = digest, acquiredAt = now,
+            )
+            val analysis = ChangeAnalysis(
+                sourceDigest = digest, sourceName = record.originalName, parsedAt = now, defaultYear = 2032,
+                records = listOf(ScheduleChange("2032-10-20", "2_CN", "1", "", subject, "", "", "", "", "")),
+            )
+            model.reconcile(MaterialLibraryState(records = listOf(record), changeAnalysis = analysis),
+                emptyMap(), emptyMap(), SchoolDataPeriod.current(now))
+            return baseline.load()
+        }
+        try {
+            val before = startWith("架空科目A", "a")
+            assertTrue(notices().isEmpty())
+            assertTrue(sent.isEmpty())
+            val next = startWith("架空科目B", "b")
+            val targets = before.changeTargets(checkNotNull(next.changes), java.time.LocalDate.of(2032, 10, 15), setOf("2_CN"))
+            assertEquals(1, targets.size)
+            val revision = ScheduleNotificationSnapshot.notice(targets).fingerprint
+            waitUntil("new revision delivered", seconds = 5) { notices().isNotEmpty() }
+            val posted = notices().single()
+            assertEquals(revision, posted.notification.extras.getString(NotificationCenter.REVISION))
+            assertEquals(tr("時間割変更があります"), posted.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(tr("%lld件の時間割変更を確認してください。", 1), posted.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            startWith("架空科目B", "b")
+            assertEquals(revision, sent.single().revision)
+            assertEquals(posted.postTime, notices().single().postTime)
+        } finally {
+            center.remove(listOf(id))
+            waitUntil("notification removed", seconds = 5) { notices().isEmpty() }
+        }
     }
 
     @Test fun onlyAPrivateCountIsPostedForChangesAfterTheFirstImport() = runBlocking {
