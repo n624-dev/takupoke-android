@@ -205,6 +205,62 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun resettingAPeriodAlsoWithdrawsItWhenTheHeadingMoves() = library { root, library ->
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A", "1")
+        val lesson = listOf("3", "ZZ", "2032/6/4", "2", "架空科目B", "2")
+        library.acquire(workbook(listOf(header + "予備", pending, lesson)), "one")
+        library.save(library.changeEditor(year), mapOf(3 to values(3 to "1")))
+        val reopened = MaterialLibrary(root)
+        val view = reopened.changeEditor(year)
+        val headings = view.table.headers.toMutableList().also {
+            it[3] = ""
+            it[5] = "時限"
+        }
+        val moved = view.copy(table = view.table.copy(headers = headings), layout = view.layout.copy(headers = headings))
+        reopened.save(moved, emptyMap())
+        val result = assertNotNull(reopened.state.changeAnalysis)
+        assertEquals("1", result.pendingTargets.single().period)
+        assertEquals(listOf("2"), result.scheduleRecords.map { it.period })
+        assertTrue(result.retainedRecords.isEmpty())
+    }
+
+    @Test
+    fun legacyResetFollowsOnlyUniqueRowsFromTheSameSelectionAndYear() = library { root, library ->
+        val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")
+        fun lesson(subject: String) = listOf("3", "ZZ", "2032/6/4", "2", subject)
+        val lessons = listOf("架空科目B", "架空科目C", "架空科目D", "架空科目E", "架空科目F").map(::lesson)
+        library.acquire(workbook(listOf(header, pending) + lessons), "first")
+        library.save(library.changeEditor(year), (3..7).associateWith { values(3 to "1") })
+        val prior = assertNotNull(library.state.changeAnalysis)
+        val edition = RetainedChangeEdition(
+            prior.sourceDigest, prior.sourceName, 17, year, prior.parsedAt, personalSourceIdentity = prior.personalSourceIdentity,
+            records = prior.records.take(3) + prior.records[2].copy(sourceRow = 8, notificationOccurrence = 2),
+        )
+        val others = listOf(
+            edition.copy(defaultYear = year - 1, records = listOf(prior.records[3])),
+            edition.copy(personalSourceIdentity = "another", records = listOf(prior.records[4])),
+        )
+        library.save(library.changeEditor(year), emptyMap())
+        val next = listOf(header) + lessons + listOf(lessons[1], pending.dropLast(1) + "架空科目G")
+        library.acquire(workbook(next), "second")
+        library.save(library.changeEditor(year), emptyMap(), manual = false)
+        val legacy = assertNotNull(library.state.changeAnalysis).copy(
+            version = 17, retainedEditions = listOf(edition) + others, undonePersonalNoticeFingerprints = null,
+        )
+        library.persist(library.state.copy(changeAnalysis = legacy))
+
+        val reopened = MaterialLibrary(root)
+        assertTrue(reopened.needsStoredChangeAnalysis(year))
+        repeat(2) {
+            reopened.save(reopened.changeEditor(year), emptyMap(), manual = false)
+            val result = assertNotNull(reopened.state.changeAnalysis)
+            assertEquals(listOf("2"), result.scheduleRecords.filter { it.afterSubject == "架空科目B" }.map { it.period })
+            val retained = result.retainedRecords.flatMap { it.records }.map { it.afterSubject }.toSet()
+            assertEquals(setOf("架空科目C", "架空科目D", "架空科目E", "架空科目F"), retained)
+        }
+    }
+
+    @Test
     fun replacingDateAndPeriodCorrectionsFollowsUniqueRowsAcrossEditions() = library { _, library ->
         val headings = header.map { if (it == "時限") "校 時" else it }
         val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")

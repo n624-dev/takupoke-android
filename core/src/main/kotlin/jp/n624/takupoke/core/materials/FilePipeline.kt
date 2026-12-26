@@ -95,9 +95,13 @@ class FilePipeline(
         val statuses: Map<Source, Status> = emptyMap(),
         val activeSources: Set<Source> = emptySet(),
         val completed: Map<Source, Status> = emptyMap(),
+        val providerAttempts: Map<Source, Status> = emptyMap(),
     ) {
         fun restricting(to: Set<Source>): Observation =
-            Observation(statuses.filterKeys { it in to }, activeSources intersect to, completed.filterKeys { it in to })
+            Observation(
+                statuses.filterKeys { it in to }, activeSources intersect to, completed.filterKeys { it in to },
+                providerAttempts.filterKeys { it in to },
+            )
 
         fun result(id: UUID, sources: Set<Source>): RequestResult? {
             val results = Source.entries.filter { it in sources }
@@ -271,6 +275,7 @@ class FilePipeline(
     private val active = mutableMapOf<Source, Ticket>()
     private val states = mutableMapOf<Source, Status>()
     private val completions = mutableMapOf<Source, Status>()
+    private val providerAttempts = mutableMapOf<Source, Status>()
     private var manualResults: MutableMap<Pair<Source, UUID>, Status>? = null
     private val backoffs = mutableMapOf<Source, Backoff>()
     private val published = MutableStateFlow(Observation())
@@ -302,7 +307,7 @@ class FilePipeline(
             return result
         }
 
-    private fun observationLocked() = Observation(states.toMap(), active.keys.toSet(), completions.toMap())
+    private fun observationLocked() = Observation(states.toMap(), active.keys.toSet(), completions.toMap(), providerAttempts.toMap())
 
     private fun publishChange() {
         lock.withLock { published.value = observationLocked() }
@@ -368,6 +373,7 @@ class FilePipeline(
     private fun forgetLocked(source: Source) {
         states.remove(source)
         completions.remove(source)
+        providerAttempts.remove(source)
         manualResults?.keys?.removeAll { it.first == source }
     }
 
@@ -645,6 +651,8 @@ class FilePipeline(
         val status = states[source]?.copy(requestFinishedAt = date, requestResult = result) ?: return
         states[source] = status
         completions[source] = status
+        // A timeout cannot commit its acquisition record. Local work must not hide that attempt.
+        if (status.attemptedAcquisition || status.acquiredThisAttempt) providerAttempts[source] = status
         if (status.reason == Reason.manual) manualResults?.set(source to status.requestID, status)
     }
 

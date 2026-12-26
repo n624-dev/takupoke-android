@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.materials
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import jp.n624.takupoke.core.common.PreferenceStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
@@ -10,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * What the two file models share. Construct one, then both models with it.
@@ -33,11 +35,13 @@ class FileServices(
     val pipeline = FilePipeline(limits, diagnostics, currentPeriod)
     val workspace = PipelineWorkspace(File(root, JOBS))
 
-    /** Documents whose permission must be kept although no saved file uses it yet. */
-    var reservedGrants: () -> Set<String> = { emptySet() }
+    /** Also read on IO while releasing permissions. */
+    @Volatile var reservedGrants: () -> Set<String> = { emptySet() }
 
     private val models = mutableListOf<SelectedFilesModel<*, *, *>>()
     private val cancellationListeners = mutableListOf<(Set<Source>, Boolean) -> Unit>()
+    private var protectedGrants: MutableSet<String>? = null
+    private var cleanupPending = false
 
     /** The Boolean says whether the user, not a period change, stopped the checks. */
     fun onChecksCancelled(listener: (Set<Source>, Boolean) -> Unit) {
@@ -55,12 +59,35 @@ class FileServices(
         scope.launch { work() }
     }
 
-    /** Only while everything saved is known and nothing runs, so that no permission in use is given back. */
+    /** A pick can leave the reservations and reach either model during a sweep. */
+    internal fun protectGrant(url: String) {
+        protectedGrants?.add(url)
+    }
+
+    /** Start only when both models have applied all committed selections. */
     internal fun releaseUnusedGrants() {
+        if (protectedGrants != null) {
+            cleanupPending = true
+            return
+        }
         val current = pipeline.observation
         if (models.size < 2 || current.activeSources.isNotEmpty()) return
-        val used = models.map { it.grantsInUse(current.completed) ?: return }.flatten().toSet() + reservedGrants()
-        runCatching { provider.releaseGrants(used) }
+        val used = ConcurrentHashMap.newKeySet<String>()
+        for (model in models) used.addAll(model.grantsInUse(current.completed) ?: return)
+        protectedGrants = used
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching { provider.releaseGrants { reservedGrants() + used } }
+                }
+            } finally {
+                protectedGrants = null
+                if (cleanupPending) {
+                    cleanupPending = false
+                    releaseUnusedGrants()
+                }
+            }
+        }
     }
 
     companion object {

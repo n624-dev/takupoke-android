@@ -12,7 +12,6 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import java.io.File
 import java.io.FilterInputStream
-import java.io.IOException
 import java.time.Instant
 import jp.n624.takupoke.android.pdf.PDFKitReader
 import jp.n624.takupoke.core.common.PreferenceStore
@@ -58,24 +57,19 @@ internal class SelectedFileProvider(
     }
 
     /** The picker's result already asked for the lasting permission; without it the file could not be read again. */
-    override fun grant(url: String, name: String): SourceGrant {
-        val uri = Uri.parse(url)
-        if (resolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) {
-            throw MaterialError(MaterialError.Code.bookmarkFailed)
-        }
+    @Synchronized override fun grant(url: String, name: String): SourceGrant {
+        if (url !in persistedGrants()) throw MaterialError(MaterialError.Code.bookmarkFailed)
         return SourceGrant(url, name)
     }
 
-    override fun releaseGrants(used: Set<String>) {
-        val unused = resolver.persistedUriPermissions.filter { it.isReadPermission && it.uri.toString() !in used }
-        if (unused.isEmpty()) return
-        for (permission in unused) {
-            runCatching { resolver.releasePersistableUriPermission(permission.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        }
-        if (resolver.persistedUriPermissions.any { it.isReadPermission && it.uri.toString() !in used }) {
-            throw IOException("Could not release document permissions")
-        }
-    }
+    override fun persistedGrants(): Set<String> =
+        resolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
+
+    override fun releaseGrant(url: String) =
+        resolver.releasePersistableUriPermission(Uri.parse(url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    override fun takeGrant(url: String) =
+        resolver.takePersistableUriPermission(Uri.parse(url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
 internal fun ParcelFileDescriptor.copyTo(to: File, workbook: Boolean, control: AcquisitionControl) =

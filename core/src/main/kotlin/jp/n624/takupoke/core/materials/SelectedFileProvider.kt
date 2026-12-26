@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.materials
 
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
 import java.util.UUID
@@ -103,8 +104,22 @@ interface SelectedFileProviding {
     /** Makes the permission last over restarts. Called after the file was read once. */
     fun grant(url: String, name: String): SourceGrant
 
-    /** Gives back lasting permissions for documents outside [used]. */
-    fun releaseGrants(used: Set<String>) {}
+    fun persistedGrants(): Set<String>
+    fun releaseGrant(url: String)
+    fun takeGrant(url: String)
+
+    /** Retention and routine cleanup share the same permissions. A new pick can arrive during any provider call. */
+    fun releaseGrants(used: () -> Set<String>): Unit = synchronized(this) {
+        val unused = persistedGrants() - used()
+        if (unused.isEmpty()) return@synchronized
+        for (url in unused) {
+            if (url in used()) continue
+            runCatching { releaseGrant(url) }
+            // The picker may have taken this permission while release was already in flight.
+            if (url in used()) takeGrant(url)
+        }
+        if ((persistedGrants() - used()).isNotEmpty()) throw IOException("Could not release document permissions")
+    }
 }
 
 /** Reads the document and gives provider failures one meaning, unless the user stopped the work. */

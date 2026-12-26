@@ -78,7 +78,7 @@ fun SingleFileCheckSection(source: Source, disabled: Boolean) {
 @Composable
 fun LatestFileAttemptRow(source: Source, saved: AcquisitionAttempt? = null) {
     val observation by LocalApplicationData.current.files.pipeline.observations.collectAsState()
-    LatestFileAttemptRow(observation.statuses[source], saved)
+    LatestFileAttemptRow(observation.providerAttempts[source], saved)
 }
 
 @Composable

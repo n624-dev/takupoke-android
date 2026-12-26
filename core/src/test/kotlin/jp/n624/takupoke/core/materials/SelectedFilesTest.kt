@@ -6,13 +6,23 @@ import java.nio.file.Files
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeParseAttempt
+import jp.n624.takupoke.core.changes.ChangeParseError
+import jp.n624.takupoke.core.changes.ChangeRowEdit
+import jp.n624.takupoke.core.changes.acquire
+import jp.n624.takupoke.core.changes.changeEditor
 import jp.n624.takupoke.core.changes.exampleRows
 import jp.n624.takupoke.core.changes.read
+import jp.n624.takupoke.core.changes.reconcileChangeEdits
+import jp.n624.takupoke.core.changes.record
 import jp.n624.takupoke.core.changes.replacing
+import jp.n624.takupoke.core.changes.saveChangeEditor
 import jp.n624.takupoke.core.changes.workbook
 import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
@@ -50,9 +60,14 @@ class SelectedFilesTest {
         val failures = ConcurrentHashMap<String, MaterialError>()
         val reads = AtomicInteger()
         val sweeps = ConcurrentLinkedQueue<Set<String>>()
+        val permissions = CopyOnWriteArraySet<String>()
+        val released = ConcurrentLinkedQueue<String>()
 
         @Volatile
         var beforeRead: (String) -> Unit = {}
+
+        @Volatile
+        var beforeRelease: (String) -> Unit = {}
 
         @Volatile
         var used: Set<String>? = null
@@ -72,9 +87,23 @@ class SelectedFilesTest {
 
         override fun grant(url: String, name: String) = SourceGrant(url, name)
 
-        override fun releaseGrants(used: Set<String>) {
-            sweeps.add(used)
-            this.used = used
+        override fun persistedGrants() = permissions.toSet()
+
+        override fun takeGrant(url: String) {
+            permissions.add(url)
+        }
+
+        override fun releaseGrant(url: String) {
+            beforeRelease(url)
+            permissions.remove(url)
+            released.add(url)
+        }
+
+        override fun releaseGrants(used: () -> Set<String>) {
+            super.releaseGrants(used)
+            val kept = used()
+            sweeps.add(kept)
+            this.used = kept
         }
     }
 
@@ -124,13 +153,17 @@ class SelectedFilesTest {
 
     private fun <T> onMain(body: suspend () -> T): T = runBlocking(main) { body() }
 
-    private fun open(removed: (SpecialScheduleKind) -> Unit = {}): Models {
+    private fun open(
+        year: String = "2032",
+        limits: FilePipeline.Limits = FilePipeline.Limits(retryDelay = 0.02),
+        removed: (SpecialScheduleKind) -> Unit = {},
+    ): Models {
         val models = onMain {
             val files = FileServices(
                 root, provider, analyzer, observe = { _, events -> QuietDocument(events) }, main = main,
-                limits = FilePipeline.Limits(retryDelay = 0.02), preferences = preferences,
+                limits = limits, preferences = preferences,
             )
-            Models(files, MaterialsModel(files) { "2032" }, SpecialSchedulesModel(files, removed)).also {
+            Models(files, MaterialsModel(files) { year }, SpecialSchedulesModel(files, removed)).also {
                 it.materials.loadIfNeeded()
                 it.specials.loadIfNeeded()
             }
@@ -193,7 +226,7 @@ class SelectedFilesTest {
         assertEquals("架空科目A", state.library.pdfAnalyses.getValue("timetable").lessons.single().names.subject)
         assertNotNull(state.analysisPDFURLs[MaterialKind.timetable])
         assertEquals(1, second.specials.state.value.scheduleAnalyses.size)
-        assertEquals(setOf(TIMETABLE, EXAM), provider.used)
+        waitFor("both grants protected") { provider.used == setOf(TIMETABLE, EXAM) }
     }
 
     @Test
@@ -210,6 +243,77 @@ class SelectedFilesTest {
         onMain { models.center.check(Source.exam) }
         waitFor("single check") { models.center.state.value.singleFiles[Source.exam]?.isFinished == true }
         assertEquals("1ファイルを更新しました。", models.center.state.value.singleFiles[Source.exam]?.resultMessage)
+    }
+
+    @Test
+    fun storedWorkbookRecoveryDoesNotConfirmALegacyHeaderMismatch() {
+        val library = MaterialLibrary(File(root, FileServices.MATERIALS))
+        val year = 2032
+        val rows = exampleRows.replacing(1, 3, "3") + exampleRows
+        val first = library.acquire(workbook(rows), "first")
+        val view = library.changeEditor(year, headerRow = 3)
+        val edits = mapOf(4 to ChangeRowEdit(values = mapOf(3 to "4")))
+        library.saveChangeEditor(view.copy(requiresLayoutConfirmation = false), year, first.selectionIdentity, first.digest, edits, true)
+        val accepted = assertNotNull(library.state.changeAnalysis).copy(version = 17)
+
+        library.acquire(workbook(rows.replacing(1, 3, "5")), "next")
+        library.reconcileChangeEdits(library.changeEditor(year), year)
+        val record = library.record
+        val legacy = assertNotNull(record.source.personalChanges).copy(reviewedDigest = record.digest)
+        assertEquals(3, legacy.layout.headerRow)
+        assertEquals(1, legacy.rows?.reviewedHeaderRow)
+        val stale = ChangeParseError(ChangeParseError.Code.staleConfirmation)
+        library.persist(
+            library.state.replacing(record.copy(source = record.source.copy(personalChanges = legacy))).copy(
+                changeAnalysis = accepted, changeParseAttempt = ChangeParseAttempt(Instant.now(), record.digest, year, stale, 17),
+            ),
+        )
+
+        val model = open().materials
+        val recovered = model.state.value.library
+        assertEquals(ChangeAnalysis.parserVersion, recovered.changeParseAttempt?.parserVersion)
+        assertEquals(stale, recovered.changeParseAttempt?.failure)
+        assertEquals(accepted, recovered.changeAnalysis)
+        assertEquals(legacy, recovered.record(MaterialKind.changes)?.source?.personalChanges)
+        val reopened = MaterialLibrary(File(root, FileServices.MATERIALS)).changeEditor(year)
+        assertTrue(reopened.requiresLayoutConfirmation)
+        assertEquals(edits, reopened.edits)
+    }
+
+    @Test
+    fun openingTheEditorKeepsTheTimeAndOutcomeOfATimedOutCheck() {
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retries = 0))
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = models.materials
+        val pipeline = models.files.pipeline
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        models.settle()
+        val acquired = assertNotNull(model.state.value.library.attempts["changes"])
+        assertTrue(pipeline.observation.providerAttempts[Source.changes]?.acquiredThisAttempt == true)
+
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain { model.checkForUpdates(MaterialKind.changes) }
+            waitFor("provider timeout") { pipeline.snapshot[Source.changes]?.stage == FilePipeline.Stage.timedOut }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        val timeout = pipeline.observation.providerAttempts.getValue(Source.changes)
+        assertEquals(FilePipeline.Stage.timedOut, timeout.stage)
+        assertNotNull(timeout.finishedAt)
+        assertEquals(FileCheckRun.Outcome.Failed, FileCheckRun.outcome(timeout))
+        assertEquals(acquired, model.state.value.library.attempts["changes"])
+
+        onMain { model.openChangeEditor() }
+        models.settle()
+        assertNotNull(model.state.value.changePreview?.editor)
+        assertEquals(FilePipeline.Stage.succeeded, pipeline.snapshot[Source.changes]?.stage)
+        assertEquals(timeout, pipeline.observation.providerAttempts[Source.changes])
+        onMain { model.closeForRetention() }
+        assertNull(pipeline.observation.providerAttempts[Source.changes])
     }
 
     @Test
@@ -332,8 +436,63 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun cleanupKeepsNewReservationsAndSelectionsWhileTheProviderIsBlocked() {
+        val models = open()
+        waitFor("initial cleanup") { provider.used != null }
+        val pending = "content://example/pending"
+        val expired = "content://example/expired"
+        val releasing = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val reserved = CountDownLatch(1)
+        provider.documents[TIMETABLE] = pdf("new")
+        provider.beforeRelease = { url ->
+            if (url == pending) {
+                releasing.countDown()
+                proceed.await(10, TimeUnit.SECONDS)
+            }
+        }
+        provider.permissions.addAll(listOf(pending, TIMETABLE, expired))
+        models.files.post { models.files.releaseUnusedGrants() }
+        try {
+            assertTrue(releasing.await(5, TimeUnit.SECONDS))
+            models.files.post {
+                models.files.reservedGrants = { setOf(pending) }
+                models.materials.selectFile(ScopedMaterialSelection(TIMETABLE), MaterialKind.timetable)
+                reserved.countDown()
+            }
+            assertTrue(reserved.await(5, TimeUnit.SECONDS))
+        } finally {
+            proceed.countDown()
+        }
+        models.settle()
+        waitFor("obsolete permission released") { expired in provider.released }
+        assertEquals(setOf(pending, TIMETABLE), provider.permissions.toSet())
+        assertFalse(TIMETABLE in provider.released)
+    }
+
+    @Test
+    fun rejectedRestoredWorkbookReleasesOnlyItsUnusedPermission() {
+        val models = open(year = "203")
+        waitFor("initial cleanup") { provider.used != null }
+        val changes = "content://example/changes"
+        val legacy = "content://example/legacy"
+        onMain {
+            models.files.reservedGrants = { setOf(changes, legacy) }
+            provider.permissions.addAll(models.files.reservedGrants())
+            models.files.reservedGrants = { setOf(legacy) }
+            models.materials.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes)
+        }
+        assertTrue(models.materials.state.value.failed)
+        assertNull(models.materials.state.value.record(MaterialKind.changes))
+        assertEquals(0, provider.reads.get())
+        waitFor("rejected permission released") { changes in provider.released }
+        assertEquals(setOf(legacy), provider.permissions.toSet())
+    }
+
+    @Test
     fun aSelectionRetriedInTheBackgroundKeepsItsGrantDuringAnotherImport() {
         val models = open()
+        waitFor("initial cleanup") { provider.used != null }
         val exam = CountDownLatch(1)
         val attempts = AtomicInteger()
         provider.documents[EXAM] = pdf("exam")
@@ -396,6 +555,7 @@ class SelectedFilesTest {
         val removed = mutableListOf<SpecialScheduleKind>()
         val models = open { removed += it }
         models.selectExam()
+        waitFor("exam grant protected") { provider.used == setOf(EXAM) }
         val copy = assertNotNull(models.specials.state.value.urls[SpecialScheduleKind.exam])
         onMain { models.specials.removeSelection(SpecialScheduleKind.exam) }
         models.settle()
@@ -403,7 +563,7 @@ class SelectedFilesTest {
         assertEquals(listOf(SpecialScheduleKind.exam), removed)
         assertTrue(models.specials.state.value.sources.isEmpty() && models.specials.state.value.records.isEmpty())
         assertFalse(copy.exists())
-        assertEquals(emptySet(), provider.used)
+        waitFor("exam grant released") { provider.used == emptySet<String>() }
         assertTrue(open().specials.state.value.sources.isEmpty())
     }
 

@@ -61,6 +61,8 @@ class AnalysisContentTest {
         field.performTextReplacement("203")
         compose.runOnIdle { assertEquals("203", year.value) }
         compose.onNodeWithText(tr("西暦1900〜9998の学校年度を入力してください。")).assertExists()
+        reveal(tr("ファイルを選び直す"))
+        compose.onNodeWithText(tr("ファイルを選び直す")).assertIsNotEnabled()
     }
 
     @Test fun partialChangesListTheirPendingTargets() {
