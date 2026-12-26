@@ -37,7 +37,8 @@ class WorkbookStatusTest {
             assertTrue(shown.hasSavedAnalysis)
         }
         val message = MaterialError.Code.accessExpired.localizedDescription
-        val failed = checked.copy(attempts = mapOf("changes" to AcquisitionAttempt(now, message)))
+        val stored = MaterialError.Code.accessExpired.diagnosticMessage
+        val failed = checked.copy(attempts = mapOf("changes" to AcquisitionAttempt(now, stored)))
         assertEquals(DataUpdateState.failed, status(failed).updateState)
         assertEquals(message, status(failed).status.detail)
         assertTrue(status(failed).status.needsAttention)
@@ -69,7 +70,8 @@ class WorkbookStatusTest {
         }
         verify(pending, "未解析（前回も対象クラス確認待ち）")
         val message = MaterialError.Code.accessExpired.localizedDescription
-        val failed = pending.copy(attempts = mapOf("changes" to AcquisitionAttempt(now, message)))
+        val stored = MaterialError.Code.accessExpired.diagnosticMessage
+        val failed = pending.copy(attempts = mapOf("changes" to AcquisitionAttempt(now, stored)))
         verify(failed, "取得失敗（前回も対象クラス確認待ち）")
         assertEquals(message, status(failed).status.detail)
         val attempt = ChangeParseAttempt(now, "current", 2032, ChangeParseError(ChangeParseError.Code.invalidArchive), ChangeAnalysis.parserVersion)

@@ -146,10 +146,12 @@ class MaterialSnapshotTest {
         assertEquals("%PDF-A", first.readText())
         assertEquals("%PDF-B", reopened.localURL(timetable)?.readText())
         assertEquals(analysis, reopened.state.pdfAnalyses[timetable.rawValue])
+        // A lost copy stops the updates instead of discarding what is left.
         assertTrue(assertNotNull(reopened.localURL(timetable)).delete())
-        val missing = MaterialLibrary(live)
-        assertEquals(analysis, missing.state.pdfAnalyses[timetable.rawValue])
-        assertEquals(first, missing.analysisPDFURL(timetable))
+        val kept = live.resolve("timetable.json").readBytes()
+        assertEquals(MaterialError.Code.invalidState, assertFailsWith<MaterialError> { MaterialLibrary(live) }.code)
+        assertContentEquals(kept, live.resolve("timetable.json").readBytes())
+        assertEquals("%PDF-A", first.readText())
     }
 
     @Test fun missingOrDamagedMarkerCannotCollectOriginals() {

@@ -760,15 +760,15 @@ class ScheduleNotificationTest {
     }
 
     @Test fun differentWithdrawalsInTheSameSlotHaveStableDistinctIdentities() {
-        fun withdrawal(content: String): Pending {
-            val targets = ScheduleNotificationSnapshot(changes = setOf(change(content))).changeTargets(emptySet(), today, classes)
-            assertEquals(emptyList(), targets.single().expectedFingerprints)
-            return notice(targets)
-        }
-        val first = withdrawal("first")
-        val second = withdrawal("second")
+        fun withdrawing(content: String) =
+            ScheduleNotificationSnapshot(changes = setOf(change(content))).comparing(emptySet(), "document-$content")
+        val waiting = withdrawing("first")
+        val first = assertNotNull(waiting.changeNotice())
+        val second = assertNotNull(withdrawing("second").changeNotice())
+        for (notice in listOf(first, second)) assertEquals(emptyList(), notice.changeTargets?.single()?.expectedFingerprints)
         assertTrue(first.fingerprint != second.fingerprint)
-        assertEquals(first.fingerprint, withdrawal("first").fingerprint)
+        // A retry after a restart stays the same notice.
+        assertEquals(first, waiting.restored().comparing(emptySet(), "document-first").changeNotice())
         val both = first.changeTargets.orEmpty() + second.changeTargets.orEmpty()
         assertEquals(2, both.size)
         assertEquals(notice(both).fingerprint, notice(both.reversed()).fingerprint)
