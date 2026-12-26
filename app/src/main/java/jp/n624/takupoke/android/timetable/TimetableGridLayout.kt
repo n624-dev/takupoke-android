@@ -154,15 +154,9 @@ class WeekGridBuilder(
         val eventDays = columns.map { column ->
             PersonalEventGrid.Day(
                 items = column.personalItems,
-                // Boxes follow the day's own clock where it differs from the week's.
-                periods = rows.indices.map { row ->
-                    TimetableDaySchedule.minuteRange(
-                        content.commonPeriodTime(row + 1, listOf(column.day))
-                            ?: schedule.customTimes?.time(column.day, row + 1)
-                            ?: content.commonPeriodTime(row + 1, days)
-                            ?: TimetableSchedule.normalPeriodTime(row + 1),
-                    )
-                },
+                periods = schedule.personalEventPeriods(
+                    column.day, days, rows.size, content.classes, content.international, content.matchedByRule,
+                ),
                 lessons = column.layout.placements.map {
                     PersonalEventGrid.Lesson(
                         rows = (it.card.block.startPeriod - 1)..(it.card.block.endPeriod - 1),

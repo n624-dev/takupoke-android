@@ -214,6 +214,38 @@ class AppFlowTest {
         waitUntil("the events stay") { SampleData.today.schoolYear in data.schoolEvents.state.value.saved }
     }
 
+    @Test fun aHalfYearSwitchClearsOpenAndBackgroundScreensInTheSameActivity() {
+        val test = testData()
+        SampleData.fill(test)
+        launch(test)
+        compose.tap("tab-timetable")
+        compose.await("timetable-week-calendar")
+        val previous = compose.onAllNodes(hasTestTag("timetable-week-previous")).fetchSemanticsNodes().isNotEmpty()
+        compose.tap(if (previous) "timetable-week-previous" else "timetable-week-next")
+        compose.tap("timetable-class-selection")
+        compose.await("class-primary")
+        compose.tap("tab-settings")
+        compose.tap(shows(tr("時間割ファイル")))
+        compose.tap("material-row-timetable")
+        val lesson = shows(SampleData.subject(1))
+        compose.scrollList("detail-list", lesson)
+        compose.tap(lesson)
+        compose.await(shows(tr("授業詳細")))
+
+        File(test.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        onMain { test.data.enterForeground() }
+        compose.await(shows(tr("保存データを削除しました")))
+        compose.tap(shows(tr("あとで")))
+        compose.await("countdown-settings")
+        compose.onNode(shows(tr("授業詳細"))).assertDoesNotExist()
+        compose.tap("tab-timetable")
+        compose.await("timetable-class-selection")
+        compose.scrollList("timetable-list", hasTestTag("timetable-week-grid"))
+        compose.onNodeWithTag("timetable-day-${SampleData.monday.iso8601}").assertExists()
+    }
+
     @Test fun widgetsAndNotificationsOpenTheirScreens() {
         val test = testData()
         SampleData.fill(test)

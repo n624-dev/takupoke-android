@@ -136,6 +136,7 @@ class PersonalEventsModel(
     /** The calendars behind `days`. */
     private var readCalendars: Set<String> = emptySet()
     private var loading: Job? = null
+    private var loadingWeeks: Set<LocalDate> = emptySet()
 
     /** Set until a refresh has read the calendars, also when paging replaces that refresh. */
     private var calendarsOutdated = true
@@ -291,8 +292,13 @@ class PersonalEventsModel(
     private fun load(again: Boolean) {
         val first = if (state.value.showsInWidgets) widgetWeeks else emptySet()
         val needed = shown.values.fold(first) { all, weeks -> all + weeks }
-        if (!again && loadedWeeks.containsAll(needed)) return
+        if (!again && loadedWeeks.containsAll(needed)) {
+            // A pending page replaces the whole map, including weeks we just returned to.
+            if (!loadingWeeks.containsAll(needed)) loading?.cancel()
+            return
+        }
         loading?.cancel()
+        loadingWeeks = needed
         if (!state.value.enabled) {
             observe(false)
             _state.update { it.copy(calendars = emptyList()) }

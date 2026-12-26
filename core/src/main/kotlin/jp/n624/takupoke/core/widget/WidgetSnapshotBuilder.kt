@@ -200,22 +200,15 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val periods = mutableMapOf<LocalDate, List<WidgetSnapshot.Minutes?>>()
         for (week in dated.filter { it.first < it.first.monday.addingDays(5) }.groupBy { it.first.monday }.values) {
             if (week.none { it.second.timedEvents.isNotEmpty() }) continue
-            val numbers = 1..WidgetSnapshot.weekPeriodCount(week.map { it.second })
-            val common = numbers.associateWith { commonPeriodTime(it, week.map { day -> day.first }) }
+            val count = WidgetSnapshot.weekPeriodCount(week.map { it.second })
+            val dates = week.map { it.first }
             for ((date, _) in week) {
-                // As in the timetable: the day's own clock where it differs from the week's.
-                periods[date] = numbers.map { period ->
-                    val clock = commonPeriodTime(period, listOf(date)) ?: input.times?.time(date, period)
-                        ?: common[period] ?: TimetableSchedule.normalPeriodTime(period)
-                    TimetableDaySchedule.minuteRange(clock)?.let(WidgetSnapshot::Minutes)
-                }
+                periods[date] = schedule.personalEventPeriods(date, dates, count, classes, international, ::isMappedInternational)
+                    .map { it?.let(WidgetSnapshot::Minutes) }
             }
         }
         return dated.map { (date, entry) -> periods[date]?.let { entry.copy(periods = it) } ?: entry }
     }
-
-    private fun commonPeriodTime(period: Int, days: List<LocalDate>): String? =
-        schedule.commonPeriodTime(period, days, classes, international, ::isMappedInternational)
 
     private fun isMappedInternational(subject: String, className: String, year: Int?): Boolean =
         rules?.isInternationalStudentChangeField(subject, className, year) == true

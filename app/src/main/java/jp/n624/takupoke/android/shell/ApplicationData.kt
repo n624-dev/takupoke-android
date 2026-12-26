@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
 import java.time.Instant
+import java.util.UUID
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.countdown.countdownReminders
 import jp.n624.takupoke.android.events.legacySchoolEvents
@@ -147,7 +148,7 @@ class ApplicationData(
     private var widgetUpdateScheduled = false
 
     /** Replaced when the school data is dropped, so that an older activation cannot open the new data. */
-    private var generation = Any()
+    private val generation get() = state.value.schoolDataGeneration
 
     init {
         observe()
@@ -351,7 +352,7 @@ class ApplicationData(
     }
 
     private suspend fun stopPrivateWork(resetNotifications: Boolean): Boolean {
-        generation = Any()
+        mutableState.update { it.copy(schoolDataGeneration = UUID.randomUUID()) }
         projections.suspend()
         homeClock.suspend()
         recovery.cancel()

@@ -74,6 +74,14 @@ class TimetableScreenState(today: LocalDate) {
 
     fun refreshToday(day: LocalDate) {
         today = day
+        if (!TimetableSchedule.isSameAcademicHalf(anchor, day)) {
+            anchor = day
+            week = day.displayWeekStart
+            pickingWeek = false
+            focus = null
+            message = null
+            closeDetails()
+        }
     }
 
     /** Opens the week containing today, including weekends. */
@@ -128,8 +136,9 @@ class TimetableScreenState(today: LocalDate) {
                     TimetableSchedule.shouldDisplay(it, content.international, content.matchedByRule)
             }.map { it.changeDate }
         } else {
-            sources.specials.records[specialKind(update)]?.analysis?.lessons.orEmpty()
-                .filter { it.className in content.classes }.map { it.date }
+            sources.specials.records[specialKind(update)]?.analysis?.lessons.orEmpty().filter {
+                it.className in content.classes && TimetableSchedule.shouldDisplay(it, content.international, content.matchedByRule)
+            }.map { it.date }
         }
         return dates.mapNotNull { SchoolDate(iso8601 = it) }.toSet()
     }
@@ -143,7 +152,9 @@ class TimetableScreenState(today: LocalDate) {
             save = { state -> listOf(state.anchor, state.shownWeek, state.focus).map { it?.iso8601.orEmpty() } + state.message.orEmpty() },
             restore = { saved ->
                 TimetableScreenState(today()).apply {
-                    SchoolDate(iso8601 = saved[0])?.let { anchor = it }
+                    val previous = SchoolDate(iso8601 = saved[0]) ?: return@apply
+                    if (!TimetableSchedule.isSameAcademicHalf(previous, anchor)) return@apply
+                    anchor = previous
                     SchoolDate(iso8601 = saved[1])?.let { shownWeek = it }
                     focus = SchoolDate(iso8601 = saved[2])
                     message = saved[3].ifEmpty { null }
