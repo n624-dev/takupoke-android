@@ -82,7 +82,7 @@ internal class WeekWidgetView(
 
         private fun lessons(): List<WidgetBox> {
             if (day.lessons.isEmpty()) {
-                val note = day.note ?: return emptyList()
+                val note = day.note ?: day.lessonIssue ?: return emptyList()
                 val text = WidgetText(note, size(11.0), color = WidgetTextColor.secondary, maxLines = 8, centered = true)
                 return listOf(WidgetBox(0.0, top, column, layout.height, measure.shrunk(text, column - 4, 0.7), WidgetShape.Card(false)))
             }

@@ -41,6 +41,9 @@ internal class LessonRows(
     private fun symbol(lesson: WidgetSnapshot.Lesson, ended: Boolean = false) =
         if (lesson.changed) WidgetChangedSymbol(detailSize, ended) else null
 
+    private fun subjectLabel(lesson: WidgetSnapshot.Lesson) =
+        if (lesson.changed) joined(lesson.subject, NextLessonWidgetText.changed) else lesson.subject
+
     /** Takes a fixed width only where the text would be cut. */
     private fun limited(text: WidgetText, available: Double): WidgetText =
         if (measure.width(text.text, text.size, text.weight) <= available) text else text.copy(width = maxOf(1.0, available))
@@ -119,7 +122,7 @@ internal class LessonRows(
         }
         val children = listOfNotNull(
             period(lesson, ended), time(lesson.timeText, ended),
-            WidgetText(shown.subject, subjectSize, WidgetTextWeight.medium, ended = ended, label = lesson.subject), symbol(lesson, ended)) + names
+            WidgetText(shown.subject, subjectSize, WidgetTextWeight.medium, ended = ended, label = subjectLabel(lesson)), symbol(lesson, ended)) + names
         // With a class and a room, the class fills the space, so both stand at the end.
         return WidgetRow(children, spacing, fill = if (names.isEmpty()) null else children.size - names.size, fillAtEnd = true)
     }
@@ -145,7 +148,7 @@ internal class LessonRows(
             val showsPeriod = besidePeriod >= leastName
             val free = if (showsPeriod) besidePeriod else whole
             val subject = lesson.subjects.firstOrNull { subjectWidth(it, 13.0) <= free } ?: lesson.subjects.last()
-            val name = WidgetText(subject, 13.0, WidgetTextWeight.medium, label = lesson.subject)
+            val name = WidgetText(subject, 13.0, WidgetTextWeight.medium, label = subjectLabel(lesson))
             WidgetRow(listOfNotNull(if (showsPeriod) period(lesson) else null, limited(name, free), symbol(lesson)), spacing)
         }
         return WidgetColumn(listOf(WidgetSpace(2.0), WidgetRow(listOfNotNull(heading, others), spacing, fill = 0)) + rows, 2.0)

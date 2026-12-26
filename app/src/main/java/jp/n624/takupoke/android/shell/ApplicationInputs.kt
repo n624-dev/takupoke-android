@@ -57,19 +57,18 @@ internal fun ApplicationData.widgetSources(): WidgetSnapshotSources {
     val lessonTimes = times.state.value
     val cards = countdown.state.value
     return WidgetSnapshotSources(
-        scheduleReady = regular.ready && !regular.busy && !regular.failed && special.ready && !special.busy && !special.failed &&
-            schoolEvents.ready && !schoolEvents.busy && !schoolEvents.failed,
+        scheduleReady = regular.ready && !regular.busy && !regular.failed && special.ready && !special.busy && !special.failed,
         countdownsLoaded = cards.storageState != CountdownState.StorageState.unloaded,
         namesSettled = names.ready || names.failed,
         timesSettled = lessonTimes.ready || lessonTimes.failed,
         timetable = regular.library.pdfAnalyses[MaterialKind.timetable.rawValue],
         changes = regular.library.changeAnalysis,
-        events = schoolEvents.analysis,
+        schoolEvents = schoolEvents.state.value,
         specials = special.scheduleAnalyses,
-        payloads = schoolEvents.saved.mapValues { it.value.payload },
         rules = names.current?.rules,
         times = lessonTimes.current?.data,
         countdowns = cards.cards,
+        automaticCandidates = cards.automaticCandidates,
         classes = classes(preferences.timetableSelectedClasses.value),
         changeClasses = classes(preferences.timetableChangeClasses.value),
         international = preferences.timetableInternationalStudent.value,

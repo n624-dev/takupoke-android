@@ -12,8 +12,12 @@ import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.common.displayWeekStart
 import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.common.monday
+import jp.n624.takupoke.core.countdown.CountdownAutomatic
 import jp.n624.takupoke.core.countdown.CountdownCard
+import jp.n624.takupoke.core.countdown.CountdownNoticeTarget
+import jp.n624.takupoke.core.events.SchoolEventsCoverage
 import jp.n624.takupoke.core.events.SchoolEventsPayload
+import jp.n624.takupoke.core.events.SchoolEventsState
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.ChangeBaseCandidate
 import jp.n624.takupoke.core.mapping.ChangeComparison
@@ -38,11 +42,10 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock
 import java.time.Instant
 import java.time.LocalDate
-import java.util.UUID
 
 /** The values of the app's models that the widgets show, read together on the main thread. */
 data class WidgetSnapshotSources(
-    /** Materials, special timetables and school events are all read; false while any is loading or failed. */
+    /** Materials and special timetables are both read. */
     val scheduleReady: Boolean,
     val countdownsLoaded: Boolean,
     /** Saved names and lesson times are read, or could not be read: the app then shows the source names. */
@@ -50,9 +53,8 @@ data class WidgetSnapshotSources(
     val timesSettled: Boolean,
     val timetable: PDFAnalysis?,
     val changes: ChangeAnalysis?,
-    val events: PDFAnalysis?,
+    val schoolEvents: SchoolEventsState,
     val specials: List<SpecialScheduleAnalysis>,
-    val payloads: Map<Int, SchoolEventsPayload>,
     val rules: MappingRules?,
     val times: TimetableTimes?,
     val countdowns: List<CountdownCard>,
@@ -61,6 +63,7 @@ data class WidgetSnapshotSources(
     val changeClasses: List<String>,
     val international: Boolean,
     val personal: PersonalEventsModel.WidgetEvents = PersonalEventsModel.WidgetEvents.Off,
+    val automaticCandidates: List<CountdownCard> = emptyList(),
 )
 
 /**
@@ -86,6 +89,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val language: String?,
         /** Null while the widgets show no personal events (#264). */
         val personal: WidgetPersonalEvents?,
+        val automaticCandidates: List<CountdownCard>,
     ) {
         /** Slow; call it on a worker thread. */
         fun build(): WidgetSnapshot = WidgetSnapshotBuilder(this).build()
@@ -105,6 +109,8 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
     private val rules = input.rules
     private val classes = input.classes
     private val international = input.international
+    private val coverage = SchoolEventsCoverage(input.payloads.keys)
+    private val lastPending = input.changes?.pendingTargets(input.changeClasses)?.maxOfOrNull { it.date }
 
     /**
      * The day the current school-data period ends; later days are left out, so nothing of this period is shown after
@@ -117,17 +123,27 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val first = firstDay(today)
         val last = today.addingDays(LAST_DAY)
         val countdowns = mutableListOf<WidgetSnapshot.Countdown>()
-        val countdownIndexes = mutableMapOf<UUID, Int>()
-        val days = datesBetween(first, if (lastDay != null) minOf(last, lastDay) else last).map { day ->
-            val shown = CountdownCard.home(input.countdowns, day).mapNotNull { card ->
-                countdownIndexes[card.id] ?: card.dates?.let { dates ->
-                    val start = dates.start.iso8601
-                    val end = dates.end.iso8601
+        val countdownIndexes = mutableMapOf<CountdownNoticeTarget, Int>()
+        val fixed = input.countdowns.filterNot { it.id == CountdownAutomatic.identity }
+        val registered = fixed.mapNotNull { it.reference }.toSet()
+        val dates = datesBetween(first, if (lastDay != null) minOf(last, lastDay) else last)
+        val changes = Upcoming(changes(first), dates) { it.group.first().changeDate }
+        val events = Upcoming(events(first), dates) { it.endDate }
+        val days = dates.mapIndexed { index, day ->
+            val automatic = input.automaticCandidates.firstOrNull { it.dates != null && it.dates.end >= day }
+                ?.takeUnless { it.reference != null && it.reference in registered }
+            val shown = CountdownCard.home(fixed + listOfNotNull(automatic), day).mapNotNull { card ->
+                countdownIndexes[card.noticeTarget] ?: card.dates?.let { period ->
+                    val start = period.start.iso8601
+                    val end = period.end.iso8601
                     countdowns += WidgetSnapshot.Countdown(card.title, start, end, JapaneseDateDisplay.nearPeriod(start, end, today))
-                    countdowns.lastIndex.also { countdownIndexes[card.id] = it }
+                    countdowns.lastIndex.also { countdownIndexes[card.noticeTarget] = it }
                 }
             }
-            day(day).copy(countdowns = shown, shortDateText = JapaneseDateDisplay.numericWithWeekday(day))
+            day(day).copy(
+                countdowns = shown, shortDateText = JapaneseDateDisplay.numericWithWeekday(day),
+                changeCount = changes.counts[index], eventCount = events.counts[index],
+            )
         }
         // The rest of the week of the period's last day, so the week widget still shows that week.
         val rest = lastDay?.let { datesBetween(maxOf(it.addingDays(1), first), minOf(it.monday.addingDays(4), last)) }.orEmpty()
@@ -141,18 +157,33 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val all = days + outside
         return WidgetSnapshot(
             days = if (personal == null) all else adding(personal, all),
-            changes = changes(today), events = events(today), countdowns = countdowns, language = input.language,
+            changes = changes.rows.map(::change),
+            events = events.rows.map {
+                WidgetSnapshot.Event(it.startDate, it.endDate, JapaneseDateDisplay.nearPeriod(it.startDate, it.endDate, today), it.title)
+            },
+            countdowns = countdowns, language = input.language,
             personalStyle = personal?.style, personalPriority = personal?.priority,
         )
     }
 
-    private fun events(today: LocalDate): List<WidgetSnapshot.Event> = input.payloads.toSortedMap().values.flatMap { it.events }
-        .filter { it.endDate >= today.iso8601 }
-        .sortedWith(compareBy({ it.startDate }, { it.endDate }, { it.title }))
-        .take(MAXIMUM_EVENTS)
-        .map {
-            WidgetSnapshot.Event(it.startDate, it.endDate, JapaneseDateDisplay.nearPeriod(it.startDate, it.endDate, today), it.title)
+    /** Keep a row once if it fits on any day. Event end dates can be out of order. */
+    private class Upcoming<T>(all: List<T>, dates: List<LocalDate>, end: (T) -> String) {
+        val counts = IntArray(dates.size)
+        private val days = dates.map { it.iso8601 }
+        val rows = all.filter { row ->
+            val last = end(row)
+            var keep = false
+            for (index in days.indices) {
+                if (days[index] > last) break
+                if (counts[index]++ < WidgetSnapshot.maximumListRows) keep = true
+            }
+            keep
         }
+    }
+
+    private fun events(first: LocalDate) = input.payloads.toSortedMap().values.flatMap { it.events }
+        .filter { it.endDate >= first.iso8601 }
+        .sortedWith(compareBy({ it.startDate }, { it.endDate }, { it.title }))
 
     /** The events of each day, and the times of the periods in the weeks where a timed event needs its place. */
     private fun adding(personal: WidgetPersonalEvents, days: List<WidgetSnapshot.Day>): List<WidgetSnapshot.Day> {
@@ -206,9 +237,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
                 if (shared != null && !seen.add(shared)) continue
                 val ranges = schedule.activityMinuteRanges(block, day, className)
                 if (ranges.isEmpty()) continue
-                val start = midnight.plusSeconds(ranges.minOf { it.first } * 60L)
-                val end = midnight.plusSeconds(ranges.maxOf { it.last + 1 } * 60L)
-                lesson(block, day, className, start, end)?.let { lessons += it }
+                lesson(block, day, className, midnight, ranges)?.let { lessons += it }
             }
         }
         val note = if (lessons.isEmpty()) {
@@ -216,11 +245,22 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         } else {
             null
         }
-        return WidgetSnapshot.Day(day.iso8601, heading, lessons = lessons, note = note)
+        val missingChanges = if (input.changes == null) tr("時間割変更の解析結果がありません。") else null
+        val missingEvents = if (!coverage.contains(day)) tr("学校行事は未取得です。") else null
+        val pending = tr("対象クラスの確認が必要な時間割変更があります。")
+        val lessonIssue = schedule.dayIssues(day, classes).firstOrNull()?.issue?.message
+            ?: if (schedule.sourceIndex.hasPendingChangeTargets(day, classes)) pending else missingChanges ?: missingEvents
+        return WidgetSnapshot.Day(
+            day.iso8601, heading, lessons = lessons, note = note,
+            lessonIssue = lessonIssue, eventsIssue = missingEvents,
+            changesIssue = if (lastPending != null && lastPending >= day.iso8601) pending else missingChanges,
+        )
     }
 
     /** A lesson with the same names as the Home row; canceled lessons are left out. */
-    private fun lesson(block: GridBlock, day: LocalDate, className: String, start: Instant, end: Instant): WidgetSnapshot.Lesson? {
+    private fun lesson(
+        block: GridBlock, day: LocalDate, className: String, midnight: Instant, ranges: List<IntRange>,
+    ): WidgetSnapshot.Lesson? {
         val content = block.content
         if (content is GridBlock.Content.Change && content.change.isCancellation) return null
         val raw = content is GridBlock.Content.Special
@@ -232,9 +272,16 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val room = TimetableDisplayText.continuous(if (raw) names.room else names.cellRoom)
         val cell = cell(content)
         val clock = schedule.cardTime(block, day, className)
+        val intervals = mutableListOf<WidgetSnapshot.Minutes>()
+        for (range in ranges.sortedBy { it.first }) {
+            val previous = intervals.lastOrNull()
+            if (previous == null || previous.end < range.first) intervals += WidgetSnapshot.Minutes(range)
+            else intervals[intervals.lastIndex] = previous.copy(end = maxOf(previous.end, range.last + 1))
+        }
         return WidgetSnapshot.Lesson(
             className = TimetableDisplayText.className(className),
-            start = start, end = end,
+            start = midnight.plusSeconds(intervals.first().start * 60L), end = midnight.plusSeconds(intervals.last().end * 60L),
+            intervals = if (intervals.size > 1) intervals else emptyList(),
             time = clock?.let(TimetableDisplayText::clockRange),
             startPeriod = block.startPeriod, endPeriod = block.endPeriod,
             subject = subject, room = room,
@@ -313,30 +360,28 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         return ChangeComparison(change, names(change), candidates)
     }
 
-    /** The rows of the timetable changes list from today on (「今日以降」). */
-    private fun changes(today: LocalDate): List<WidgetSnapshot.Change> {
+    /** The rows of the timetable changes list from the first covered day on. */
+    private fun changes(first: LocalDate): List<ChangeListRow> {
         val filtered = input.changeClasses
-            .flatMap { TimetableSchedule.changes(schedule.changes, it, ChangeRange.today, today, today) }
+            .flatMap { TimetableSchedule.changes(schedule.changes, it, ChangeRange.today, first, first) }
             .filter { TimetableSchedule.shouldDisplay(it, international, ::isMappedInternational) }
             .sortedWith(compareBy({ it.changeDate }, { it.firstPeriodNumber }, { it.period }, { it.displayClassName }))
-        return ChangeListRow.rows(filtered, ::comparison).take(MAXIMUM_CHANGES).mapNotNull { row ->
-            val change = row.group.firstOrNull() ?: return@mapNotNull null
-            val parts = row.combinedParts ?: comparison(change).summaryParts
-            WidgetSnapshot.Change(
-                day = change.changeDate,
-                dateText = TimetableDisplayText.changeDate(change),
-                classes = TimetableDisplayText.classNames(row.group.map { it.displayClassName }),
-                period = if (change.period.isEmpty()) tr("時限未記載") else TimetableDisplayText.changePeriod(change),
-                summary = ChangeComparison.text(parts.map { it.copy(text = TimetableDisplayText.kana(it.text)) }),
-            )
-        }
+        return ChangeListRow.rows(filtered, ::comparison)
+    }
+
+    private fun change(row: ChangeListRow): WidgetSnapshot.Change {
+        val change = row.group.first()
+        val parts = row.combinedParts ?: comparison(change).summaryParts
+        return WidgetSnapshot.Change(
+            day = change.changeDate,
+            dateText = TimetableDisplayText.changeDate(change),
+            classes = TimetableDisplayText.classNames(row.group.map { it.displayClassName }),
+            period = if (change.period.isEmpty()) tr("時限未記載") else TimetableDisplayText.changePeriod(change),
+            summary = ChangeComparison.text(parts.map { it.copy(text = TimetableDisplayText.kana(it.text)) }),
+        )
     }
 
     companion object {
-        /** Changes and events are cut to what the largest widget can show. */
-        private const val MAXIMUM_CHANGES = 20
-        private const val MAXIMUM_EVENTS = 20
-
         /** The last day of a snapshot, counted from today. */
         private const val LAST_DAY = 13
 
@@ -345,17 +390,21 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
          * complete snapshot.
          */
         fun capture(from: WidgetSnapshotSources, at: Instant): Outcome {
-            if (!from.scheduleReady || !from.countdownsLoaded || !from.namesSettled || !from.timesSettled) return Outcome.NotReady
             if (from.classes.isEmpty()) return Outcome.NoClass
-            val personal = when (val events = from.personal) {
+            if (!from.scheduleReady || !from.countdownsLoaded || !from.namesSettled || !from.timesSettled) return Outcome.NotReady
+            // A failed download leaves the loaded years usable.
+            val events = from.schoolEvents
+            if (!events.ready || events.busy) return Outcome.NotReady
+            val personal = when (val calendars = from.personal) {
                 PersonalEventsModel.WidgetEvents.Off -> null
                 PersonalEventsModel.WidgetEvents.Pending -> return Outcome.NotReady
-                is PersonalEventsModel.WidgetEvents.Events -> events.value
+                is PersonalEventsModel.WidgetEvents.Events -> calendars.value
             }
             return Outcome.Ready(
                 Input(
-                    timetable = from.timetable, changes = from.changes, events = from.events, specials = from.specials,
-                    payloads = from.payloads, rules = from.rules, times = from.times, countdowns = from.countdowns,
+                    timetable = from.timetable, changes = from.changes, events = events.analysis, specials = from.specials,
+                    payloads = events.saved.mapValues { it.value.payload }, rules = from.rules, times = from.times, countdowns = from.countdowns,
+                    automaticCandidates = from.automaticCandidates,
                     classes = from.classes,
                     changeClasses = from.changeClasses.ifEmpty { from.classes }.filter { it in TimetableSchedule.selectableClasses },
                     international = from.international,

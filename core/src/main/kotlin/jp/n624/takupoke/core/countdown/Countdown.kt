@@ -193,7 +193,7 @@ data class CountdownCard(
 }
 
 /** The automatic exam to show, and every exam that gets reminders. A fixed registration of the same event wins. */
-class CountdownAutomaticCards(ordered: List<CountdownCard>, fixedReferences: Set<CountdownEventReference> = emptySet()) {
+class CountdownAutomaticCards(val ordered: List<CountdownCard>, fixedReferences: Set<CountdownEventReference> = emptySet()) {
     val notificationTargets: List<CountdownCard> = ordered.filter { it.reference == null || it.reference !in fixedReferences }
     val displayed: CountdownCard? = ordered.firstOrNull()?.takeIf { it.reference == null || it.reference !in fixedReferences }
 }

@@ -237,6 +237,10 @@ class ApplicationData(
         widgetUpdate = scope.launch(Dispatchers.Main) {
             delay(500)
             widgetUpdateScheduled = false
+            if (readyForCurrentPeriod && !preparing && preferences.timetableSelectedClasses.value.isEmpty()) {
+                WidgetSnapshotStore.remove()
+                return@launch
+            }
             if (!canPublishWidgetSnapshot) return@launch
             if (personalEvents.showsInWidgets) personalEvents.prepareWidgetEvents(WidgetSnapshotBuilder.weeks(homeClock.currentDate))
             if (!canPublishWidgetSnapshot) return@launch
