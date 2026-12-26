@@ -7,15 +7,19 @@ import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.withSpecialScheduleRules
 import kotlin.math.abs
 
 internal fun recoveryBox(box: PDFBox) = RecoveryBox(box.left, box.top, box.right - box.left, box.bottom - box.top)
 
 /** One page while it is read: the characters already used and its headings. */
-internal class RecoverySheet(val page: PDFPageLayout, val number: Int, kind: RecoveryDocumentKind, check: () -> Unit) {
+internal class RecoverySheet(page: PDFPageLayout, val number: Int, kind: RecoveryDocumentKind, check: () -> Unit) {
     class Axis(val value: String, val ids: List<String>, val region: RecoveryHeaderRegion, val position: Double, val row: PDFBox? = null)
 
-    val grid = RecoveryGrid(page, check, number.takeIf { kind == RecoveryDocumentKind.exam })
+    val page = if (kind == RecoveryDocumentKind.timetable) page else page.withSpecialScheduleRules()
+    val grid = RecoveryGrid(
+        this.page, check, number.takeIf { kind != RecoveryDocumentKind.timetable }, isReturn = kind == RecoveryDocumentKind.`return`,
+    )
     val used = mutableSetOf<Int>()
     val index = page.glyphs.indices.groupBy { identity(page.glyphs[it]) }
     var periods = emptyList<PDFGlyph>()

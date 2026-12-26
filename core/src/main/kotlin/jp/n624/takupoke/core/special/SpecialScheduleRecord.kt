@@ -21,6 +21,7 @@ data class SpecialScheduleRecord(
     val digest: String,
     @Serializable(with = InstantSerializer::class) val acquiredAt: Instant,
     val analysis: SpecialScheduleAnalysis,
+    val failedUpgradeVersion: Int? = null,
 )
 
 @Serializable

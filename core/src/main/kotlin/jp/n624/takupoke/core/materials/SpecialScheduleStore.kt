@@ -155,7 +155,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         if (records[analysis.kind] != saved || analysis.sourceDigest != saved.digest || analysis.sourceName != saved.originalName ||
             analysis.version != SpecialScheduleAnalysis.parserVersion || !valid(analysis)
         ) throw invalidState()
-        update(saved.kind) { it.copy(record = saved.copy(analysis = analysis)) }
+        update(saved.kind) { it.copy(record = saved.copy(analysis = analysis, failedUpgradeVersion = null)) }
     }
 
     private fun saveAnalysis(analysis: SpecialScheduleAnalysis, prior: SpecialScheduleRecord?) {
@@ -188,18 +188,27 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         }
     }
 
-    fun recordFailure(failure: PDFParseError, kind: SpecialScheduleKind) {
+    fun recordFailure(failure: PDFParseError, kind: SpecialScheduleKind, previousCopy: Boolean = false) {
         val source = sources[kind] ?: throw invalidState()
         val version = SpecialScheduleAnalysis.parserVersion
+        val record = records[kind]
+        val retained = if (failure.isTerminal && record != null && record.analysis.version < version &&
+            (previousCopy || record.digest == source.digest)
+        ) record.copy(failedUpgradeVersion = version) else record
+        if (previousCopy) {
+            update(kind) { it.copy(record = retained) }
+            return
+        }
         val keepsPendingJob = failure.code == PDFParseError.Code.cancelled &&
             source.recoveryJob?.state == RecoveryJobState.pending && RecoveryPolicy.mayRecover(
                 source.digest, kind.recoveryKind, version, source.digest, source.attemptParserVersion, source.failure, source.recoveryJob,
             )
         if (keepsPendingJob) return
-        val saved = records[kind]?.analysis
+        val saved = record?.analysis
         val accepted = saved?.version == version && RecoveryValidator.previouslyAccepted(saved.recovery, source.digest)
         val job = if (accepted) null else RecoveryPolicy.pendingJob(failure, source.digest, kind.recoveryKind, Instant.now())
-        update(kind) { it.copy(source = source.copy(failure = failure, attemptParserVersion = version, recoveryJob = job)) }
+        val failed = source.copy(failure = failure, attemptParserVersion = version, recoveryJob = job)
+        update(kind) { it.copy(source = failed, record = retained) }
     }
 
     // Pipeline

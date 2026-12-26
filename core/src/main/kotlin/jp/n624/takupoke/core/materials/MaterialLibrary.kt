@@ -233,10 +233,18 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
         return true
     }
 
-    fun recordPDFFailure(error: PDFParseError, kind: MaterialKind) {
+    fun recordPDFFailure(error: PDFParseError, kind: MaterialKind, previousCopy: Boolean = false) {
         val key = kind.rawValue
         val parserVersion = PDFAnalysis.currentVersion(kind)
         val source = state.record(kind)
+        val analysis = state.pdfAnalyses[key]
+        val analyses = if (error.isTerminal && analysis != null && analysis.version < parserVersion &&
+            (previousCopy || analysis.sourceDigest == source?.digest)
+        ) state.pdfAnalyses + (key to analysis.copy(failedUpgradeVersion = parserVersion)) else state.pdfAnalyses
+        if (previousCopy) {
+            persist(state.copy(pdfAnalyses = analyses))
+            return
+        }
         val previous = state.pdfParseAttempts[key]
         val keepsPendingJob = error.code == PDFParseError.Code.cancelled && source != null && previous != null &&
             previous.recoveryJob?.state == RecoveryJobState.pending &&
@@ -246,12 +254,11 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
             )
         if (keepsPendingJob) return
         val now = Instant.now()
-        val analysis = state.pdfAnalyses[key]
         val job = source?.takeUnless {
             analysis?.version == parserVersion && RecoveryValidator.previouslyAccepted(analysis.recovery, it.digest)
         }?.let { RecoveryPolicy.pendingJob(error, it.digest, RecoveryDocumentKind.timetable, now) }
         val attempt = PDFParseAttempt(now, source?.digest, error, job, parserVersion)
-        persist(state.copy(pdfParseAttempts = state.pdfParseAttempts + (key to attempt)))
+        persist(state.copy(pdfAnalyses = analyses, pdfParseAttempts = state.pdfParseAttempts + (key to attempt)))
     }
 
     fun clearWeekdayConsent() {

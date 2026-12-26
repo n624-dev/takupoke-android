@@ -6,12 +6,17 @@ import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
-import jp.n624.takupoke.core.special.ExamDividers
+import jp.n624.takupoke.core.special.SpecialDividers
 import kotlin.math.abs
 
 /** The ruled table of one page: PDFGrid of iOS, which only the recovery uses there too. Normal parsing never reads through it. */
-internal class RecoveryGrid(private val page: PDFPageLayout, private val check: () -> Unit, examPage: Int? = null) {
-    private val dividers = examPage?.let { ExamDividers(page, it) }
+internal class RecoveryGrid(
+    private val page: PDFPageLayout,
+    private val check: () -> Unit,
+    specialPage: Int? = null,
+    isReturn: Boolean = false,
+) {
+    private val dividers = specialPage?.let { SpecialDividers(page, it, isReturn) }
     private var visits = 0
     private val byHeight: List<Int> by lazy {
         visit(page.glyphs.size)

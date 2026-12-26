@@ -74,11 +74,13 @@ internal class ChangeRowResolver(
 
         val resolved = item.scope.targets(item.years, schoolYear, editions)
         val targets = resolved.confirmed
+        val fingerprint = workbook?.originalRowFingerprint(item.number)
         if (resolved.pending != null) {
             reserve(raw.utf8Size + readable.utf8Size)
             unresolved += ChangeUnresolvedTargets(
                 sourceRow = item.number, date = date, period = period, scope = resolved.pending, confirmed = targets,
                 catalogVersion = resolved.catalogVersion, original = raw, readableOriginal = readable,
+                originalRowFingerprint = fingerprint,
             )
         }
         val expansion = if (item.scope is ChangeNormalizer.ClassScope.All && resolved.catalogVersion != null) {
@@ -95,7 +97,7 @@ internal class ChangeRowResolver(
             teacher = teacher, room = room, note = note, rawText = raw, canonicalText = "", changeKind = content,
             readableOriginal = if (workbook != null || readable != raw) readable else null,
             sourceRow = if (workbook != null || targets.size > 1 || expansion != null) item.number else null,
-            originalRowFingerprint = workbook?.originalRowFingerprint(item.number),
+            originalRowFingerprint = fingerprint,
             allTargets = expansion,
             explicitTargets = if (expansion == null && targets.size > 1) targets else null,
             notificationOccurrence = occurrence.takeIf { it > 1 },

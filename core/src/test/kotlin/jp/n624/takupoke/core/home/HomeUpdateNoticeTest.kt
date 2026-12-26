@@ -18,8 +18,10 @@ class HomeUpdateNoticeTest {
     }
 
     @Test
-    fun `the first download is offered only for lesson times`() {
+    fun `first downloads are not updates on home or in the status list`() {
         val notice = homeUpdateNotice(notDownloaded, notDownloaded, notDownloaded, notDownloaded)
-        assertEquals("授業時刻に更新があります", notice)
+        assertNull(notice)
+        assertEquals("未取得", notDownloaded.acquisitionStatus.title)
+        assertEquals("一覧に更新があります", homeUpdateNotice(newer, notDownloaded, notDownloaded, notDownloaded))
     }
 }

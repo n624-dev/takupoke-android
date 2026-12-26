@@ -1,28 +1,46 @@
 package jp.n624.takupoke.android.changes
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import java.time.Instant
+import jp.n624.takupoke.android.events.SchoolEventsSettingsView
+import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
+import jp.n624.takupoke.android.shell.LocalNavigator
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.TakupokeTheme
+import jp.n624.takupoke.android.testing.AppContent
+import jp.n624.takupoke.android.testing.TestData
+import jp.n624.takupoke.android.testing.TestFile
+import jp.n624.takupoke.android.testing.syntheticWorkbook
+import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.ChangePresentation
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.pdf.PDFParseError
@@ -31,6 +49,8 @@ import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.SpecialScheduleSource
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.status.StatusPresentation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -44,7 +64,111 @@ class AnalysisContentTest {
     private fun reveal(text: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasText(text)) }
     private fun revealTag(tag: String) { compose.onNodeWithTag("detail-list").performScrollToNode(hasTestTag(tag)) }
 
-    @Test fun schoolYearFollowsTheSharedSettingAndForwardsIncompleteInput() {
+    @Test fun workbookYearKeepsIncompleteInputOutOfFileSelection() = checkYearDraft(events = false)
+
+    @Test fun eventsYearKeepsIncompleteInputOutOfSettings() = checkYearDraft(events = true)
+
+    private fun checkYearDraft(events: Boolean) = TestData().use { test ->
+        val data = test.data
+        val preference = if (events) data.preferences.eventsSelectedSchoolYear else data.preferences.changeDefaultSchoolYear
+        val visible = mutableStateOf(true)
+        val navigator = Navigator()
+        lateinit var focus: FocusManager
+        val restoration = StateRestorationTester(compose)
+        preference.value = "2032"
+        restoration.setContent {
+            AppContent(data) {
+                focus = LocalFocusManager.current
+                CompositionLocalProvider(LocalNavigator provides navigator, LocalMaterialDocumentPicker provides {}) {
+                    if (visible.value) {
+                        if (events) SchoolEventsSettingsView(data.schoolEvents) else ChangeAnalysisView(data.materials, data.mappings)
+                    }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag(if (events) "events-year" else "change-school-year")
+        field.performTextReplacement("203")
+        compose.runOnIdle {
+            assertEquals("2032", preference.value)
+            if (!events) assertEquals(2032, data.materials.automaticChangeSchoolYear)
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        field.assertTextContains("203")
+        field.performTextReplacement("2033")
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle {
+            assertEquals("2033", preference.value)
+            visible.value = true
+        }
+        field.assertTextContains("2033")
+        field.performClick().performTextReplacement("")
+        compose.runOnIdle {
+            assertEquals("2033", preference.value)
+            if (!events) assertEquals(2033, data.materials.automaticChangeSchoolYear)
+        }
+        field.performTextReplacement("2034")
+        compose.runOnIdle { assertEquals("2034", preference.value) }
+        field.performTextReplacement("").performImeAction()
+        compose.runOnIdle { assertEquals("", preference.value) }
+        field.performClick().performTextReplacement("2035")
+        field.performTextReplacement("")
+        compose.runOnIdle {
+            assertEquals("2035", preference.value)
+            focus.clearFocus()
+        }
+        compose.runOnIdle { assertEquals("", preference.value) }
+        field.performTextReplacement("2036")
+        field.performTextReplacement("")
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle { assertEquals("", preference.value) }
+    }
+
+    @Test fun restoredWorkbookTabAnalyzesWithTheYearShown() = TestData().use { test ->
+        val data = test.data
+        val model = data.materials
+        val tab = mutableStateOf("timetable")
+        val navigator = Navigator()
+        val file = TestFile("year.xlsx", syntheticWorkbook(listOf(
+            listOf("学 年", "学科・クラス", "月日", "時限", "変更後"),
+            listOf("3", "IT", "6/4", "1", "架空科目A"),
+        )))
+        data.preferences.changeDefaultSchoolYear.value = "2032"
+        runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+        compose.setContent {
+            AppContent(data) {
+                val holder = rememberSaveableStateHolder()
+                CompositionLocalProvider(LocalNavigator provides navigator, LocalMaterialDocumentPicker provides {}) {
+                    holder.SaveableStateProvider(tab.value) { ChangeAnalysisView(model, data.mappings) }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("change-school-year")
+        field.performTextReplacement("")
+        compose.runOnIdle {
+            data.selectDocument(Source.changes, ScopedMaterialSelection(file.uri.toString()), SchoolDataPeriod.current())
+        }
+        waitUntil("the workbook is analyzed") { !model.state.value.busy && model.state.value.library.changeAnalysis != null }
+        assertEquals(2032, model.state.value.library.changeAnalysis?.defaultYear)
+        field.performTextReplacement("2032")
+        compose.runOnIdle { tab.value = "settings" }
+        field.performTextReplacement("2033")
+        compose.runOnIdle { tab.value = "timetable" }
+        field.assertTextContains("2033")
+        compose.onNodeWithTag("material-analyze").performClick()
+        waitUntil("the new school year is used") {
+            !model.state.value.busy && model.state.value.library.changeAnalysis?.defaultYear == 2033
+        }
+        assertEquals("2033-06-04", model.state.value.library.changeAnalysis?.records?.single()?.changeDate)
+        field.performTextReplacement("")
+        compose.runOnIdle { assertEquals(2033, model.automaticChangeSchoolYear) }
+        compose.onNodeWithTag("material-analyze").performClick()
+        compose.runOnIdle { assertEquals("", data.preferences.changeDefaultSchoolYear.value) }
+        waitUntil("the automatic school year is used") {
+            !model.state.value.busy && model.state.value.library.changeAnalysis?.defaultYear == model.automaticChangeSchoolYear
+        }
+    }
+
+    @Test fun schoolYearFieldShowsTheDraftAndForwardsIncompleteInput() {
         val year = mutableStateOf("2032")
         show {
             val state = ChangeAnalysisState(
