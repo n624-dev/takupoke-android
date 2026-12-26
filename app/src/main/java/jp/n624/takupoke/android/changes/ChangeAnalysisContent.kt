@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.shell.DisclosureGroup
 import jp.n624.takupoke.android.shell.LabeledContent
+import jp.n624.takupoke.android.shell.SchoolYearField
 import jp.n624.takupoke.android.status.StatusRow
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeParseError
@@ -46,6 +47,7 @@ internal class ChangeAnalysisActions(
     val chooseFile: () -> Unit = {},
     val cancel: () -> Unit = {},
     val setYear: (String) -> Unit = {},
+    val commitYear: () -> Boolean = { true },
     val selectClass: (String) -> Unit = {},
 )
 
@@ -106,11 +108,12 @@ internal fun ChangeAnalysisContent(
 private fun StateRows(state: ChangeAnalysisState, actions: ChangeAnalysisActions) {
     val source = state.library.record(MaterialKind.changes)
     val attempt = state.library.attempts[MaterialKind.changes.rawValue]
-    FieldRow(
+    SchoolYearField(
         tr("補完年度（自動：%@年度）", state.currentSchoolYear.toString()),
         state.yearText,
         Modifier.testTag("change-school-year"),
-        numeric = true,
+        isError = state.defaultYear == null,
+        commit = actions.commitYear,
         enabled = !state.operation.busy,
         onChange = actions.setYear,
     )

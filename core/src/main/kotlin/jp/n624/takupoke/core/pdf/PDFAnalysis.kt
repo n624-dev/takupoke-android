@@ -123,9 +123,10 @@ data class PDFAnalysis(
     val recovery: RecoveryAdopted? = null,
     /** Every cell the strict parser read, including blank ones; null when the full scope is not proven. */
     val strictTimetableSlots: List<PDFTimetableSlot>? = null,
+    val failedUpgradeVersion: Int? = null,
 ) {
     companion object {
-        const val parserVersion = 35
+        const val parserVersion = 36
 
         // Timetable fixes must not ask users to reparse an unchanged calendar.
         fun currentVersion(kind: MaterialKind): Int = if (kind == MaterialKind.events) 4 else parserVersion

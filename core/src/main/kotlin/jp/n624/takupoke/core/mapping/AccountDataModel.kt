@@ -65,7 +65,9 @@ class AccountDataModel(
         // Observe the status before each service translates it into its own authentication error.
         val downloads = object : HttpNetwork {
             override suspend fun read(request: HttpRequest, maximum: Int) = network.read(request, maximum).also {
-                if (it.statusCode == 401 && request.headers["Authorization"] == "Bearer $token") oidc.reject(token)
+                if ((it.statusCode == 401 || it.statusCode == 403) && request.headers["Authorization"] == "Bearer $token") {
+                    oidc.reject(token)
+                }
             }
         }
         for (update in updates) reporting(update.source) { update.source.download(token, update.revision, downloads) }

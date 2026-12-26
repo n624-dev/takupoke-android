@@ -36,6 +36,8 @@ fun MaterialLibrary.needsStoredChangeAnalysis(defaultYear: Int?): Boolean {
     if (!hasOldChangeAnalysis) return false
     val record = state.record(MaterialKind.changes) ?: return false
     val attempt = state.changeParseAttempt
+    // Reopening the same workbook cannot supply the missing confirmation.
+    if (attempt?.matches(record.digest, defaultYear) == true && attempt.failure?.code == Code.staleConfirmation) return false
     return ChangeParseAttempt.needsAnalysis(
         digest = record.digest, defaultYear = defaultYear, analysis = state.changeAnalysis, attempt = attempt,
         weekdayConsent = record.source.weekdayConsent, rowSkipConsent = record.source.rowSkipConsent,

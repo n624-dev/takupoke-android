@@ -11,7 +11,7 @@ object SchoolClassCatalog {
     val selectable: List<String> = firstYearHomerooms + departmentClasses.flatten() + advancedClasses
 
     /** Increase this whenever a confirmed edition changes. */
-    const val xlsxParserVersion = 18
+    const val xlsxParserVersion = 19
 
     data class Edition(val version: Int, val targetsByGrade: Map<String, List<String>>)
 

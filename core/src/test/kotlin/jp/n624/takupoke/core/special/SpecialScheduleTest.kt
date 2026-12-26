@@ -316,6 +316,135 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun anOpenNotesBoxDoesNotExtendTheExamDateColumn() {
+        val page = examPage(1)
+        val border = page.lines.single { it.vertical && it.x1 == 100.0 }
+        val expected = parse(page)
+        val left = page.lines.filter { it.vertical }.minOf { it.x1 }
+        val frame = PDFRule(left, 310.0, left, 350.0)
+        for (end in listOf(309.75, 310.0, 310.25)) for (outer in listOf(emptyList(), listOf(frame))) {
+            val input = page.copy(lines = page.lines - border + outer + listOf(
+                border.copy(y2 = end), PDFRule(100.0, 312.5, 100.0, 350.0),
+                PDFRule(200.0, 312.5, 200.0, 350.0), PDFRule(100.0, 350.0, 200.0, 350.0),
+            ))
+            val result = parse(input)
+            assertEquals(expected.coveredDates, result.coveredDates)
+            assertEquals(expected.lessons, result.lessons)
+            assertEquals(input, RecoverySheet(input, 1, RecoveryDocumentKind.exam) {}.page)
+        }
+    }
+
+    @Test
+    fun severalSmallGapsInOneExamDividerKeepThePeriodsSeparate() {
+        val page = examPage(1)
+        val rule = page.lines.single { it.vertical && it.x1 == 140.0 }
+        fun recovered(layout: PDFPageLayout) =
+            RecoverySheet(layout, 1, RecoveryDocumentKind.exam) {}.grid.lessonBox(120.0, 130.0)
+        for (middle in listOf(
+            listOf(131.25 to 140.0), listOf(131.25 to 135.0, 135.0 to 140.0), listOf(131.25 to 136.0, 134.0 to 140.0),
+        )) {
+            val input = page.copy(
+                lines = page.lines - rule + rule.copy(y1 = 142.5) +
+                    middle.map { (top, bottom) -> rule.copy(y1 = top, y2 = bottom) } + rule.copy(y2 = 128.75),
+            )
+            assertEquals(parse(page).lessons, parse(input).lessons)
+            assertEquals(recovered(page), recovered(input))
+        }
+    }
+
+    @Test
+    fun specialRulesCloseGapsThroughThreePointsAtCrossingsAndInsideCells() {
+        for (kind in listOf(exam, examReturn)) {
+            val page = if (kind == exam) examPage(1) else returnPageWithSplitCell().adding("架空甲", 148.0, 128.0)
+            val recovery = if (kind == exam) RecoveryDocumentKind.exam else RecoveryDocumentKind.`return`
+            val expected = parse(page, kind)
+            val x = if (kind == exam) 120.0 else 152.0
+            val y = if (kind == exam) 130.0 else 132.5
+            val cell = PDF239Grid(page).box(x, y)
+            for (vertical in listOf(true, false)) {
+                val rule = page.lines.single {
+                    if (vertical) it.vertical && it.x1 == cell.right else it.horizontal && it.y1 == cell.top
+                }
+                for (crossing in listOf(false, true)) {
+                    val center = when {
+                        vertical -> if (crossing) cell.bottom else y
+                        crossing -> cell.right
+                        else -> x
+                    }
+                    for (gap in listOf(2.5, 3.0, 3.5)) {
+                        val before = center - gap / 2
+                        val after = center + gap / 2
+                        val parts = if (vertical) {
+                            listOf(rule.copy(y2 = before), rule.copy(y1 = after))
+                        } else {
+                            listOf(rule.copy(x2 = before), rule.copy(x1 = after))
+                        }
+                        val input = page.copy(lines = page.lines - rule + parts.reversed())
+                        val sheet = RecoverySheet(input, 1, recovery) {}
+                        val label = "$kind vertical=$vertical crossing=$crossing gap=$gap"
+                        assertEquals(gap <= 3, rule in sheet.page.lines, label)
+                        // Clipped at a crossing, a return divider still passes through the middle of both cells.
+                        if (gap <= 3 || vertical && crossing && kind == examReturn) {
+                            assertEquals(expected.lessons, parse(input, kind).lessons, label)
+                            assertEquals(cell, sheet.grid.lessonBox(x, y), label)
+                        } else if (vertical) {
+                            val error = failure(input, kind, label)
+                            assertEquals(Code.ambiguous to Stage.gridCell, error.code to error.stage, label)
+                            assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { sheet.grid.lessonBox(x, y) }.stage)
+                        } else if (crossing) {
+                            if (kind == exam) assertEquals(expected.lessons, parse(input).lessons, label)
+                            else assertEquals(Stage.classLabel, failure(input, kind, label).stage)
+                        } else {
+                            assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { sheet.grid.box(x, y) }.stage)
+                            val stage = if (kind == exam) Stage.calendarDates else Stage.gridCell
+                            assertEquals(stage, failure(input, kind, label).stage, label)
+                        }
+                        assertEquals(input, RecoverySheet(input, 1, RecoveryDocumentKind.timetable) {}.page)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun specialRulesKeepSeparateBordersDashesAndOffsetStrokesApart() {
+        val page = examPage(1)
+        val strokes = listOf(
+            PDFRule(100.0, 120.0, 119.0, 120.0), PDFRule(121.0, 120.0, 140.0, 120.0),
+            PDFRule(119.0, 110.0, 119.0, 130.0), PDFRule(121.0, 110.0, 121.0, 130.0),
+            PDFRule(100.0, 125.0, 120.0, 125.0), PDFRule(122.0, 125.5, 140.0, 125.5),
+            PDFRule(100.0, 135.0, 103.0, 135.0), PDFRule(105.0, 135.0, 108.0, 135.0),
+            PDFRule(110.0, 135.0, 113.0, 135.0),
+            PDFRule(112.0, 140.0, 119.0, 140.0), PDFRule(121.0, 140.0, 128.0, 140.0),
+        )
+        val input = page.copy(lines = page.lines + strokes)
+        assertEquals(input, input.withSpecialScheduleRules())
+    }
+
+    @Test
+    fun returnDividersCountDistinctInkAndIgnoreShortMarksInJointLessons() {
+        val page = returnPageWithSplitCell()
+        val expected = parse(page, examReturn)
+        val joint = expected.lesson("1_1", "2026-04-01", 5)
+        assertEquals(5 to 6, joint.spanStart to joint.spanEnd)
+        fun stroke(top: Double, bottom: Double) = PDFRule(340.0, top, 340.0, bottom)
+        fun recovered(input: PDFPageLayout) =
+            RecoverySheet(input, 1, RecoveryDocumentKind.`return`) {}.grid.lessonBox(312.0, 132.5)
+        val stray = page.copy(lines = page.lines + stroke(129.0, 136.0) + stroke(129.0, 136.0))
+        assertEquals(expected.lessons, parse(stray, examReturn).lessons)
+        assertEquals(recovered(page), recovered(stray))
+        for (pieces in listOf(
+            listOf(stroke(120.0, 126.0), stroke(138.5, 145.0)),
+            listOf(stroke(120.0, 127.0), stroke(138.0, 145.0)),
+        )) {
+            val input = page.copy(lines = page.lines + pieces)
+            val error = failure(input, examReturn)
+            assertEquals(Code.ambiguous to Stage.gridCell, error.code to error.stage)
+            assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { recovered(input) }.stage)
+        }
+    }
+
+    @Test
     fun separateExamCellsUseOnlyThePrintedContinuousClock() {
         val times = listOf("8:10~8:55", "9:20~10:00", "10:15~10:55", "11:50~12:35", "13:20~14:05", "14:20~15:05")
         val pages = examPages(times = times, separateContinuousExam = true)
@@ -384,6 +513,15 @@ class SpecialScheduleTest {
             assertTrue(headings.size > 40)
             assertTrue(snapshot.cells.flatMap { it.adoptedRows }.flatten().none { it in headings })
         }
+    }
+
+    @Test
+    fun aSeparatorDrawnInTouchingPartsStillEndsTheHeadings() {
+        val original = parse(returnPageWithMergedClassHeader(includeHeadings = false), examReturn)
+        val page = returnPageWithMergedClassHeader()
+        val separator = page.lines.single { it.horizontal && it.y1 == 120.0 }
+        val parts = (0 until 5).map { separator.copy(x1 = 140.0 + it * 320, x2 = 460.0 + it * 320) }
+        assertEquals(original.lessons, parse(page.copy(lines = page.lines - separator + parts.reversed()), examReturn).lessons)
     }
 
     @Test
@@ -491,6 +629,7 @@ class SpecialScheduleTest {
         )
         assertTrue(needed(analysisVersion = 34, attemptVersion = 35))
         assertTrue(needed(analysisVersion = 36, attemptVersion = null))
+        assertTrue(needed(analysisVersion = 40, attemptVersion = null))
         assertFalse(needed(analysisVersion = 34, attemptVersion = current))
         assertFalse(needed(analysisVersion = current, attemptVersion = null))
     }

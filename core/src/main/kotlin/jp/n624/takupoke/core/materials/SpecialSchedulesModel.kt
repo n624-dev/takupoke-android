@@ -130,6 +130,7 @@ class SpecialSchedulesModel(
     override fun outdatedAnalyses(worker: SpecialScheduleStore): Map<Source, SpecialScheduleKind> =
         worker.records.filter { (kind, record) ->
             record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
+                record.failedUpgradeVersion != SpecialScheduleAnalysis.parserVersion &&
                 (record.digest != worker.sources[kind]?.digest || needsAnalysis(worker, kind))
         }.keys.associateBy { it.source }
 
@@ -287,6 +288,7 @@ class SpecialSchedulesModel(
                 ticket.check()
                 val inner = AcquisitionControl(control.provider, period = control.period, pipelineTicket = ticket)
                 val failure = files.recordedFailure(ticket, reason) { operation(isolated, inner) }
+                if (previous && failure is PDFParseError) isolated.recordFailure(failure, kind, previousCopy = true)
                 if (failure != null && !previous) record(failure, isolated, kind)
                 Outcome(isolated, failure, inner.acquiredProviderSources)
             },

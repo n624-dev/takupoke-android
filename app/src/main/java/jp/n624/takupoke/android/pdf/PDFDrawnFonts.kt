@@ -12,6 +12,7 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType3Font
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.BitSet
 import jp.n624.takupoke.core.pdf.PDF239TextFont
 import jp.n624.takupoke.core.pdf.PDF239UnicodeMap
 import jp.n624.takupoke.core.pdf.PDFDrawnCode
@@ -56,7 +57,7 @@ internal class StrictFontReader(private val font: COSDictionary, private val bud
         return PDF239TextFont(
             unicode = mapping.values,
             codeBytes = mapping.bytes,
-            widths = if (composite) compositeWidths(metrics) else simpleWidths(mapping),
+            widths = if (composite) compositeWidths(metrics, mapping.values.keys) else simpleWidths(mapping),
             defaultWidth = if (composite) metrics.number("DW", 1000.0) else 0.0,
             ascent = descriptor.number("Ascent"),
             descent = descriptor.number("Descent"),
@@ -89,11 +90,14 @@ internal class StrictFontReader(private val font: COSDictionary, private val bud
         return single?.takeIf { valid } ?: throw unsupportedText(Branch.b290)
     }
 
-    private fun compositeWidths(metrics: COSDictionary): Map<Int, Double> {
+    /** Checks the width of every code but keeps only the [mapped] ones: a drawn code without a character is rejected. */
+    private fun compositeWidths(metrics: COSDictionary, mapped: Set<Int>): Map<Int, Double> {
         val array = metrics.value("W") ?: return emptyMap()
         if (array !is COSArray) throw unsupportedText(Branch.b299)
         if (array.size() > 200_000) throw PDFParseError(Code.limit, branch = Branch.b303)
         val widths = mutableMapOf<Int, Double>()
+        val seen = BitSet()
+        var count = 0
         var index = 0
 
         fun integer(): Int {
@@ -105,9 +109,11 @@ internal class StrictFontReader(private val font: COSDictionary, private val bud
         }
 
         fun put(code: Int, width: Double) {
-            if (widths.size % 128 == 0) check()
+            if (count++ % 128 == 0) check()
             val valid = code in 0..65_535 && width.isFinite() && width >= 0
-            if (!valid || widths.put(code, width) != null) throw unsupportedText(Branch.b294)
+            if (!valid || seen.get(code)) throw unsupportedText(Branch.b294)
+            seen.set(code)
+            if (code in mapped) widths[code] = width
         }
 
         while (index < array.size()) {

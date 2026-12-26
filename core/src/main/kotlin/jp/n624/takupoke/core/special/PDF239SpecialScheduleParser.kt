@@ -70,9 +70,9 @@ object PDF239SpecialScheduleParser {
             }
             periodTimes = pageTimes
             val parsed = if (exam) {
-                parseExamPage(page, pageYear, number, pageTimes, check)
+                parseExamPage(page.withSpecialScheduleRules(), pageYear, number, pageTimes, check)
             } else {
-                parseReturnPage(page, pageYear, pageTimes, geometry, check)
+                parseReturnPage(page.withSpecialScheduleRules(), pageYear, pageTimes, geometry, check)
             }
             // The first printed column, before the dates are sorted.
             if (!exam) dedicatedTimeDate = parsed.dates.first()

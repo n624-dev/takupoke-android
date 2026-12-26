@@ -551,6 +551,45 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun failedUpgradesOfPreviousPdfsAreRememberedSeparatelyFromTheSelection() {
+        val first = open()
+        first.selectTimetable()
+        for (kind in SpecialScheduleKind.entries) first.selectExam(kind = kind)
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        first.selectTimetable("B")
+        for (kind in SpecialScheduleKind.entries) first.selectExam("B", kind)
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val before = library.state
+        library.persist(before.copy(pdfAnalyses = before.pdfAnalyses.mapValues { it.value.copy(version = 34) }))
+        val sources = SpecialScheduleKind.entries.associateWith { assertNotNull(saveOldSpecial(it).source) }
+
+        val regular = AtomicInteger()
+        val special = AtomicInteger()
+        analyzer.beforeTimetable = { regular.incrementAndGet() }
+        analyzer.beforeSpecial = { special.incrementAndGet() }
+        analyzer.failure = PDFParseError(PDFParseError.Code.storage)
+        open()
+        analyzer.failure = PDFParseError(PDFParseError.Code.ambiguous)
+        open()
+        assertEquals(2, regular.get())
+        assertEquals(4, special.get())
+
+        analyzer.failure = null
+        val next = open()
+        assertEquals(2, regular.get())
+        assertEquals(4, special.get())
+        assertEquals(before.pdfParseAttempts, next.materials.state.value.library.pdfParseAttempts)
+        assertEquals(sources, next.specials.state.value.sources)
+        onMain { next.materials.analyzePDF(MaterialKind.timetable) }
+        next.settle()
+        onMain { next.specials.analyzePDF(SpecialScheduleKind.exam) }
+        next.settle()
+        next.selectExam("C", SpecialScheduleKind.examReturn)
+        assertEquals(3, regular.get())
+        assertEquals(6, special.get())
+    }
+
+    @Test
     fun checksTellUnchangedFromChangedFiles() {
         val models = open()
         models.selectTimetable()
@@ -732,6 +771,7 @@ class SelectedFilesTest {
         assertEquals(ChangeParseError(ChangeParseError.Code.staleConfirmation), recovered.changeParseAttempt?.failure)
         assertEquals(accepted, recovered.changeAnalysis)
         assertEquals(legacy, recovered.record(MaterialKind.changes)?.source?.personalChanges)
+        assertEquals(recovered.changeParseAttempt, open().materials.state.value.library.changeParseAttempt)
         val reopened = MaterialLibrary(File(root, FileServices.MATERIALS)).changeEditor(year)
         assertTrue(reopened.requiresLayoutConfirmation)
         assertEquals(edits, reopened.edits)
@@ -1228,6 +1268,36 @@ class SelectedFilesTest {
         assertFalse(copy.exists())
         waitFor("exam grant released") { provider.used == emptySet<String>() }
         assertTrue(open().specials.state.value.sources.isEmpty())
+    }
+
+    @Test
+    fun cancellingASingleFileCheckFinishesBeforeTheProviderReturns() {
+        val models = open()
+        models.selectTimetable()
+        val source = Source.timetable
+        val model = models.materials
+        val before = assertNotNull(model.state.value.record(MaterialKind.timetable))
+        provider.documents[TIMETABLE] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.beforeRead = { gate.await() }
+        fun run() = models.center.state.value.singleFiles.getValue(source)
+        try {
+            onMain { models.center.check(source) }
+            waitFor("running check") { provider.reads.get() == 2 && run().outcome(source) is FileCheckRun.Outcome.Running }
+            onMain { model.cancelCurrentOperation() }
+            waitFor("cancelled check") { run().isFinished && !model.state.value.busy }
+
+            assertEquals(FileCheckRun.Outcome.Cancelled, run().outcome(source))
+            val state = model.state.value
+            val canRead = state.ready && !state.busy && state.record(MaterialKind.timetable) != null
+            assertTrue(canRead && run().isFinished)
+            assertTrue(source in models.files.pipeline.activeSources)
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertEquals(before.digest, model.state.value.record(MaterialKind.timetable)?.digest)
+        assertEquals(before.digest, open().materials.state.value.record(MaterialKind.timetable)?.digest)
     }
 
     @Test
