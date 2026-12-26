@@ -102,6 +102,20 @@ class PDFKitReaderTest {
     }
 
     @Test
+    fun recoveryNamesEveryUnsupportedDashAndReplacementText() {
+        val drawn = grid + letters
+        for ((content, branch) in listOf(
+            "1 0 d $drawn" to Branch.b070, "[1] -1 d $drawn" to Branch.b011, "[1 /A] 0 d $drawn" to Branch.b012,
+            "[1 -1] 0 d $drawn" to Branch.b012, "[0 0] 0 d $drawn" to Branch.b013, "[3 3] 0 d $drawn" to Branch.b121,
+            "$grid[3 3] 0 d BT 1 Tr ET $letters" to Branch.b208,
+        )) failure(branch, Stage.paintVisibility) { recovery(content) }
+        failure(Branch.b065, Stage.paintVisibility) {
+            withPDF("/G1 gs $drawn", editObject = { it.replace("/LW 4", "/D [[3 3]]") }) { PDFKitReader.readForRecovery(it, true) {} }
+        }
+        failure(Branch.b028, Stage.contentTags) { recovery("$grid/Span << /ActualText (C) >> BDC $letters EMC") }
+    }
+
+    @Test
     fun mixedTypeSizesKeepTheThreeSourceLines() {
         val page = timetable(grid + "BT /F1 12 Tf 20 75 Td (AB) Tj /F1 8 Tf (C) Tj " +
             "/F1 12 Tf 0 -25 Td (BA) Tj 0 -25 Td (AC) Tj ET")
