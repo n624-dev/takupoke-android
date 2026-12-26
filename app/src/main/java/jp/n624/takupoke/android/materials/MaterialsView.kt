@@ -7,10 +7,13 @@ import androidx.compose.runtime.getValue
 import jp.n624.takupoke.android.events.SchoolEventsSettingsView
 import jp.n624.takupoke.android.settings.UsageHelpTopic
 import jp.n624.takupoke.android.settings.UsageHelpTopicView
+import jp.n624.takupoke.android.shell.InlineWarning
+import jp.n624.takupoke.android.shell.ListRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.openMaterial
 import jp.n624.takupoke.android.shell.openSpecial
+import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.FileOperationState
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.source
@@ -34,10 +37,7 @@ fun MaterialsView(setupMode: Boolean = false) {
         specials.loadIfNeeded()
         data.schoolEvents.loadIfNeeded()
     }
-    val choose = rememberMaterialDocumentPicker { source, selection ->
-        regularKinds.firstOrNull { it.source == source }?.let { materials.selectFile(selection, it) }
-        SpecialScheduleKind.entries.firstOrNull { it.source == source }?.let { specials.importPDF(selection, it) }
-    }
+    val choose = LocalMaterialDocumentPicker.current
     val files = regularKinds.map { kind ->
         val record = regular.record(kind)
         MaterialFile(
@@ -74,6 +74,9 @@ fun MaterialsView(setupMode: Boolean = false) {
         refreshControls = {
             FileRefreshControls(materials, specials)
             FileMonitorWarning(rememberFailedFileMonitors(materials, specials))
+            files.filter { !it.isSelected && data.needsReselection(it.source) }.forEach {
+                ListRow { InlineWarning(tr("以前のファイルの場所を読み取れませんでした。%@を選び直してください。", it.source.title)) }
+            }
         },
     )
 }

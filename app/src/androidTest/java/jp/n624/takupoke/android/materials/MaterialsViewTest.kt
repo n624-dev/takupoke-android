@@ -26,6 +26,7 @@ import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.materials.AcquisitionAttempt
 import jp.n624.takupoke.core.materials.FileCheckRun
 import jp.n624.takupoke.core.materials.FileOperationState
+import jp.n624.takupoke.core.materials.FilePipeline
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.status.StatusPresentation
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
@@ -34,6 +35,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.time.Instant
+import java.util.UUID
 
 /** Made-up file names and states; no saved file and no picker is used. */
 class MaterialsViewTest {
@@ -177,5 +179,26 @@ class MaterialsViewTest {
             }
         }
         compose.onNodeWithText("失敗しました", substring = true).assertExists()
+    }
+
+    @Test fun localReviewKeepsTheLastCheckButReacquisitionReplacesIt() {
+        val date = Instant.parse("2033-04-01T00:00:00Z")
+        val local = FilePipeline.Status(
+            UUID.randomUUID(), UUID.randomUUID(), FilePipeline.Reason.review, FilePipeline.Stage.succeeded,
+            startedAt = date, finishedAt = date.plusSeconds(60), requestFinishedAt = date.plusSeconds(60),
+        )
+        var status by mutableStateOf(local)
+        show {
+            MaterialsContent(MaterialsState(files()), MaterialsActions()) {
+                LatestFileAttemptRow(status, AcquisitionAttempt(date))
+            }
+        }
+        compose.onNodeWithText("確認しました", substring = true).assertExists()
+        compose.runOnIdle { status = local.copy(reason = FilePipeline.Reason.manual) }
+        compose.onNodeWithText("確認しました", substring = true).assertExists()
+        compose.runOnIdle { status = local.copy(stage = FilePipeline.Stage.failed, attemptedAcquisition = true) }
+        compose.onNodeWithText("失敗しました", substring = true).assertExists()
+        compose.runOnIdle { status = local.copy(acquiredThisAttempt = true) }
+        compose.onNodeWithText("更新しました", substring = true).assertExists()
     }
 }

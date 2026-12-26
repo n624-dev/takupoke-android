@@ -11,10 +11,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import jp.n624.takupoke.android.materials.FileMonitorWarning
 import jp.n624.takupoke.android.materials.FileSelectionRequest
 import jp.n624.takupoke.android.materials.LatestFileAttemptRow
+import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
 import jp.n624.takupoke.android.materials.SingleFileCheckSection
 import jp.n624.takupoke.android.materials.fileStatus
 import jp.n624.takupoke.android.materials.rememberFailedFileMonitors
-import jp.n624.takupoke.android.materials.rememberMaterialDocumentPicker
 import jp.n624.takupoke.android.pdf.PDFLessonDetail
 import jp.n624.takupoke.android.pdf.SavedPDFView
 import jp.n624.takupoke.android.recovery.PDFRecoveryView
@@ -65,7 +65,7 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val observation by application.files.pipeline.observations.collectAsState()
     val year by preferences.changeDefaultSchoolYear.flow.collectAsState()
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
-    val choose = rememberMaterialDocumentPicker { _, selection -> model.selectFile(selection, MaterialKind.changes) }
+    val choose = LocalMaterialDocumentPicker.current
     val today = SchoolDate.today()
     ChangeAnalysisContent(
         ChangeAnalysisState(
@@ -128,7 +128,7 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
     val observation by application.files.pipeline.observations.collectAsState()
     val selectedClass by preferences.pdfAnalysisSelectedClass.flow.collectAsState()
     val selectedWeekday by preferences.pdfAnalysisSelectedWeekday.flow.collectAsState()
-    val choose = rememberMaterialDocumentPicker { _, selection -> model.selectFile(selection, kind) }
+    val choose = LocalMaterialDocumentPicker.current
     val showPDF = rememberPDFOpener(kind.title, application.scope, model.state.map { it.ready })
     PDFAnalysisContent(
         PDFAnalysisState(
@@ -170,7 +170,7 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
-    val choose = rememberMaterialDocumentPicker { _, selection -> model.importPDF(selection, kind) }
+    val choose = LocalMaterialDocumentPicker.current
     val showPDF = rememberPDFOpener(
         kind.title, application.scope, model.state.map { it.ready && (kind in it.sources || kind in it.records) },
     )

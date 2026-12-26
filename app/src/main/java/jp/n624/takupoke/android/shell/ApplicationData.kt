@@ -10,6 +10,7 @@ import jp.n624.takupoke.android.countdown.countdownReminders
 import jp.n624.takupoke.android.events.legacySchoolEvents
 import jp.n624.takupoke.android.materials.FileCheckRunView
 import jp.n624.takupoke.android.materials.MaterialsView
+import jp.n624.takupoke.android.materials.PickedDocuments
 import jp.n624.takupoke.android.materials.createFileServices
 import jp.n624.takupoke.android.notifications.BackgroundRefresh
 import jp.n624.takupoke.android.notifications.NotificationCenter
@@ -30,8 +31,10 @@ import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.AccountDataModel
 import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.materials.FileCheckCenter
+import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileServices
 import jp.n624.takupoke.core.materials.MaterialsModel
+import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics
 import jp.n624.takupoke.core.notifications.NotificationBaselineStore
@@ -110,7 +113,10 @@ class ApplicationData(
         main = Dispatchers.Main.immediate, background = Dispatchers.IO,
     )
 
-    val files: FileServices = createFileServices(context).also { it.reservedGrants = legacy::documentAddresses }
+    private val picked = PickedDocuments(context)
+    val files: FileServices = createFileServices(context, preferences).also {
+        it.reservedGrants = { legacy.documentAddresses() + picked.addresses() }
+    }
     val materials = MaterialsModel(files) { preferences.changeDefaultSchoolYear.value.ifEmpty { null } }
     val specialSchedules = SpecialSchedulesModel(files) { kind -> notifications.removeSpecialSchedule(kind) }
     val fileCheckCenter = FileCheckCenter(files, materials, specialSchedules)
@@ -139,6 +145,18 @@ class ApplicationData(
 
     /** Documents of version 0.1.1 are still being read. */
     val importsDocuments: Boolean get() = legacy.documentAddresses().isNotEmpty()
+
+    internal fun needsReselection(source: Source) = legacy.needsReselection(source)
+
+    internal fun selectDocument(source: Source, selection: ScopedMaterialSelection) {
+        picked.reserve(source, selection)
+        deliverDocuments()
+    }
+
+    private fun deliverDocuments() {
+        val period = state.value.loadedPeriod ?: return
+        if (readyForCurrentPeriod) picked.deliver(period, materials, specialSchedules)
+    }
 
     /** An activity is visible. */
     private var foreground = false
@@ -197,9 +215,10 @@ class ApplicationData(
                 .collect { scheduleWidgetSnapshot() }
         }
         scope.launch {
-            combine(materials.state, specialSchedules.state) { _, _ -> }.collect {
+            combine(materials.state, specialSchedules.state, state.map { it.ready }.distinctUntilChanged()) { _, _, _ -> }.collect {
                 recovery.invalidateIfSourceChanged()
                 if (readyForCurrentPeriod) legacy.importDocuments(materials, specialSchedules, scope)
+                deliverDocuments()
             }
         }
     }
@@ -297,7 +316,7 @@ class ApplicationData(
     }
 
     private suspend fun openPeriod(period: SchoolDataPeriod) {
-        val retention = SchoolDataRetention(context.noBackupFilesDir)
+        val retention = SchoolDataRetention(context.noBackupFilesDir) { picked.releaseExpired(period, files) }
         var invalid = false
         val installed = withContext(Dispatchers.IO) {
             try {

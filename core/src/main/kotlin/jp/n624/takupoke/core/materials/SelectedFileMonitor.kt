@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 /** One registration for a document's change notifications. */
 interface SelectedFileObserving {
-    fun start(requestInitialRefresh: Boolean)
+    fun start()
     fun stop()
 
     /** An operation ended, with or without reading this document. */
@@ -124,7 +124,7 @@ class SelectedFileMonitor(
         for (source in selected) {
             val state = states.value[source.id]
             if (previous[source.id] != source) {
-                start(source)
+                start(source, initialRefresh = source.id !in retryFailedFor)
             } else if (source.id in retryFailedFor && (state == Registration.failed || state == Registration.timedOut)) {
                 stop(source.id)
                 start(source, initialRefresh = false)
@@ -153,6 +153,8 @@ class SelectedFileMonitor(
                 scope.launch {
                     if (foreground && !suspended && generations[id] == generation) {
                         setState(id, if (success) Registration.registered else Registration.failed)
+                        // Size and modification time can stay the same while the app is away.
+                        if (initialRefresh) schedule(id, generation)
                     }
                 }
             },
@@ -172,7 +174,7 @@ class SelectedFileMonitor(
             diagnostics.record(Step.registrationTimedOut, id, generation)
             registrationChanged()
         }
-        observation.start(initialRefresh)
+        observation.start()
     }
 
     private fun registrationFinished(id: Source, generation: UUID) {

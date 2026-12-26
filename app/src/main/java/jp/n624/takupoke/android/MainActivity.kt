@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import jp.n624.takupoke.android.materials.MaterialDocumentPickerHost
 import jp.n624.takupoke.android.notifications.NotificationPermissionHost
 import jp.n624.takupoke.android.notifications.handle
 import jp.n624.takupoke.android.shell.AppNavigation
@@ -78,7 +79,7 @@ class MainActivity : ComponentActivity() {
                         NotificationPermissionHost(data.notificationCenter)
                         Column {
                             SaveWarning(data.preferences)
-                            ContentView(navigation)
+                            MaterialDocumentPickerHost(selected = data::selectDocument) { ContentView(navigation) }
                         }
                     }
                 }
