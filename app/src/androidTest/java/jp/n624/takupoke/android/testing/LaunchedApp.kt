@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import jp.n624.takupoke.android.AppStartup
 import jp.n624.takupoke.android.MainActivity
 import jp.n624.takupoke.android.TakupokeApplication
 
@@ -27,17 +28,17 @@ val targetContext: Context get() = InstrumentationRegistry.getInstrumentation().
 /** The real activity on the data of [test]; the application gets its own data back afterwards. */
 class LaunchedApp(test: TestData, intent: Intent? = null) : AutoCloseable {
     private val application = targetContext.applicationContext as TakupokeApplication
-    private val previous = application.data
+    private val previous = application.startup
     val scenario: ActivityScenario<MainActivity>
 
     init {
-        application.data = test.data
+        onMain { application.startup = AppStartup(test.data.scope, { test.data.preferences }) { test.data } }
         scenario = ActivityScenario.launch(intent ?: Intent(targetContext, MainActivity::class.java))
     }
 
     override fun close() {
         scenario.close()
-        application.data = previous
+        onMain { application.startup = previous }
     }
 }
 

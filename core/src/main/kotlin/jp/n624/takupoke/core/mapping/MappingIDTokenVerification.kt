@@ -120,6 +120,8 @@ class MappingIDTokenVerification(
 }
 
 class MappingAccessTokenCache(private val value: String, private val scopes: Set<String>, private val expiresAt: Instant) {
+    internal fun matches(token: String) = value == token
+
     fun usableToken(required: Set<String>, now: Instant): String? =
         value.takeIf { expiresAt > now.plusSeconds(30) && scopes.containsAll(required) }
 }

@@ -327,7 +327,7 @@ object SampleData {
                             put("sortOrder", index)
                             putJsonArray("buttons") {
                                 val first = index * 3 + 1
-                                link("sample-$first", id, "架空リンク$first", first)
+                                link(if (index == 0) "status" else "sample-$first", id, "架空リンク$first", first)
                                 link("sample-${first + 1}", id, "架空リンク${first + 1}", first + 1)
                                 if (index == 0) link("sample-3", id, "とても長い名前を持つ架空の学習支援サービスの入口", 3)
                                 else link("sample-hidden", id, "架空の非表示リンク", 6)

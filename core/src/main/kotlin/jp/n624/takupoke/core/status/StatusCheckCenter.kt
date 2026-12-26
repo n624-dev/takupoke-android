@@ -161,7 +161,7 @@ class StatusCheckCenter(
     private fun eventsLine(year: Int): StatusFileChecks.Result {
         val format = events.saved[year]?.payload?.format?.name ?: "v2"
         val source = services.state.value.eventsPresentation(year, format, events.sourcePresentation(year), now())
-        return StatusCheckResult.events(events.failed, events.isChecking(year), source)
+        return StatusCheckResult.events(events.didFailCheck(year), events.isChecking(year), source)
     }
 
     private companion object {
@@ -184,7 +184,7 @@ internal data class StatusCheckResult(val headline: String, val details: List<St
                 attention = files.needsAttention
             }
             if (distributed != null) {
-                val updates = distributed.all.filter { it.second.updateAvailable }.map { it.first }
+                val updates = distributed.all.filter { it.second.current != null && it.second.updateAvailable }.map { it.first }
                 val failures = distributed.all.filter { it.second.failed }.map { it.first }
                 val separator = tr("、")
                 if (updates.isNotEmpty()) {

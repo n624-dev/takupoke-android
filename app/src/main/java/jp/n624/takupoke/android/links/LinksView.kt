@@ -186,7 +186,7 @@ private fun LazyListScope.note(text: String) = item {
 
 /** Links with an optional subtitle in equal columns; only a single column can be swiped. */
 private fun LazyListScope.rows(links: List<Pair<LinkItem, String?>>, columns: Int, model: LinksModel) =
-    items(links.chunked(columns), key = { it.first().first.id }, contentType = { "links" }) { row ->
+    items(links.chunked(columns), key = { "link:${it.first().first.id}" }, contentType = { "links" }) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             row.forEach { (item, subtitle) ->
                 LinkRow(item, model, Modifier.weight(1f), subtitle, swipeEnabled = columns == 1)

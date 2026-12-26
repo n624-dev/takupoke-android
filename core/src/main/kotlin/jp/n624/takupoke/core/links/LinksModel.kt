@@ -53,12 +53,11 @@ class LinksModel(
     network: HttpNetwork,
     storage: CoroutineDispatcher = Dispatchers.IO,
     private val baseURL: String = API_BASE_URL,
+    private val searchDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : DistributedDataModel<SavedLinks>(documents, scope, network, "links", SavedLinks.serializer(), storage) {
     private val preferencesStore = LinkPreferencesStore(preferences)
     private val mutablePreferences = MutableStateFlow(LinkPreferencesState())
     val preferences: StateFlow<LinkPreferencesState> = mutablePreferences.asStateFlow()
-
-    private var index: Pair<SavedLinks, LinkSearch.Index>? = null
 
     init {
         reloadPreferences()
@@ -128,14 +127,14 @@ class LinksModel(
     suspend fun search(normalizedQuery: String, excluding: Set<String>): List<LinkSearch.Hit>? {
         val saved = current ?: return null
         if (normalizedQuery.isEmpty()) return null
-        val prepared = index?.takeIf { it.first === saved }?.second
-        return withContext(Dispatchers.Default) {
+        val prepared = saved.searchIndex
+        val (search, hits) = withContext(searchDispatcher) {
             val search = prepared ?: LinkSearch.Index(saved.payload.categories) { ensureActive() }
             search to search.search(normalizedQuery, excluding) { ensureActive() }
-        }.let { (search, hits) ->
-            index = saved to search
-            hits
         }
+        if (current !== saved) return null
+        saved.searchIndex = search
+        return hits
     }
 
     fun reloadPreferences() {

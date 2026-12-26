@@ -4,9 +4,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextInput
 import java.util.UUID
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
@@ -33,6 +35,7 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.widget.WidgetKind
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -58,6 +61,40 @@ class AppFlowTest {
     private fun testData() = TestData(SampleData.network()).also { open += it }
     private fun launch(test: TestData, destination: WidgetKind? = null) =
         LaunchedApp(test, destination?.let { WidgetDestination.intent(targetContext, it) }).also { open += it }
+
+    @Test fun linkNamedStatusAppearsInTheListAndSearch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        compose.tap("tab-links")
+        compose.await(shows("架空リンク1"))
+        compose.onNode(hasSetTextAction()).performTextInput("sample1")
+        compose.await(shows(tr("検索結果")))
+        compose.await(shows("架空リンク1"))
+    }
+
+    @Test fun publicEventsCanBeDownloadedWhileThePeriodMarkerIsUnreadable() {
+        val test = testData()
+        val data = test.data
+        check(File(test.context.noBackupFilesDir, "school-data-period.json").mkdir())
+        onMain { data.enterForeground() }
+        waitUntil("private data stays closed") { data.state.value.retentionFailure }
+        val events = data.schoolEvents
+        onMain { events.loadIfNeeded() }
+        waitUntil("public events open") { events.ready }
+        val year = SampleData.today.schoolYear
+        val request = onMain {
+            events.setNetworkReachable(true)
+            checkNotNull(events.fetch(year))
+        }
+        runBlocking { request.join() }
+        assertEquals(year, events.saved[year]?.payload?.schoolYear)
+        assertNull(data.state.value.loadedPeriod)
+        onMain {
+            data.enterBackground()
+            assertNull(events.fetch(year))
+        }
+    }
 
     @Test fun firstLaunchOffersTheSetupOnce() {
         val test = testData()

@@ -7,6 +7,7 @@ import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation.Evidence
+import jp.n624.takupoke.core.events.selectedEventsYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.DistributedDataState
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
@@ -72,7 +73,7 @@ class AppStatusEvidence(
                 return StatusPresentation(tr("更新待ち"), Tone.attention, source.warningMessage, DataUpdateState.updateWaiting)
             }
             return StatusPresentation.schoolEvents(
-                ready = events.ready, failed = events.failed, checking = events.busy || events.isChecking(year),
+                ready = events.ready, failed = events.didFailCheck(year), checking = events.isChecking(year),
                 cacheFailed = year in events.failedCacheYears, acquired = events.saved[year] != null, source = source,
             )
         }
@@ -126,7 +127,7 @@ class AppStatusEvidence(
             if (!events.ready) return if (events.failed) DataUpdateState.unavailable else DataUpdateState.checking
             val year = device.loadedSchoolYear ?: SchoolDate.today().schoolYear
             if (year in events.failedCacheYears) return DataUpdateState.unavailable
-            val checkFailed = events.didFailBodyCheck(year) || events.sourceErrors[year] != null
+            val checkFailed = events.didFailCheck(year)
             val saved = events.saved[year]
                 ?: return DataUpdateState.withoutLocalData(checking = events.isChecking(year), failed = checkFailed)
             val source = source(year)
@@ -169,11 +170,6 @@ class AppStatusEvidence(
 
     companion object {
         /** The school year of the events setting. Empty means the current one; null means that it is not a year. */
-        fun selectedYear(value: String, today: LocalDate): Int? {
-            val text = value.trim()
-            if (text.isEmpty()) return today.schoolYear
-            if (text.length != 4) return null
-            return text.toIntOrNull()?.takeIf { it in 1900..9998 }
-        }
+        fun selectedYear(value: String, today: LocalDate): Int? = selectedEventsYear(value, today.schoolYear)
     }
 }

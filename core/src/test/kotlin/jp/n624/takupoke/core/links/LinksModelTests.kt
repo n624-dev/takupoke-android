@@ -10,7 +10,9 @@ import jp.n624.takupoke.core.mapping.MappingError
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import jp.n624.takupoke.core.syllabus.SyllabusError
 import jp.n624.takupoke.core.syllabus.SyllabusModel
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -118,6 +120,28 @@ class LinksModelTests {
         network.answer = { list(second, body("c")) }
         model.download("fictional-token", second, network)
         assertEquals(listOf("c"), model.search(LinkSearch.normalize("かくう"), emptySet())?.map { it.id })
+    }
+
+    @Test fun retentionDropsTheIndexedListAndDoesNotPublishAnOutstandingSearch() = runTest {
+        val network = FakeNetwork { list(first, body("a")) }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val model = LinksModel(
+            MemoryDocumentStore(), MemoryPreferences(), backgroundScope, network, dispatcher, searchDispatcher = dispatcher,
+        )
+        model.loadIfNeeded()
+        model.waitForLoad()
+        model.download("fictional-token", first, network)
+        assertNotNull(model.search("a", emptySet()))
+        assertNotNull(model.current?.searchIndex)
+        network.answer = { list(second, body("b")) }
+        model.download("fictional-token", second, network)
+        val replacement = assertNotNull(model.current)
+        assertNull(replacement.searchIndex)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { model.search("b", emptySet()) }
+        model.resetForRetention()
+        assertNull(pending.await())
+        assertNull(replacement.searchIndex)
+        assertNull(model.current)
     }
 
     @Test fun preferencesAreAppliedAndSurviveRetention() = runTest {

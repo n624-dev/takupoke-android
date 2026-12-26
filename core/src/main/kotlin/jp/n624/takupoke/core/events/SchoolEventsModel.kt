@@ -38,6 +38,7 @@ data class SchoolEventsState(
     val busy: Boolean = false,
     val failed: Boolean = false,
     val message: String? = null,
+    val operationYear: Int? = null,
     val lastOperationWasCancelled: Boolean = false,
     val failedCacheYears: Set<Int> = emptySet(),
     val sourceStatuses: Map<Int, SavedSchoolEventsSourceStatus> = emptyMap(),
@@ -48,7 +49,10 @@ data class SchoolEventsState(
     val analysis: PDFAnalysis? = null,
     /** Changes only together with the content of [analysis]. */
     val scheduleGeneration: UUID = UUID.randomUUID(),
-)
+) {
+    /** A failure to open storage has no year and applies to every selection. */
+    fun messageFor(year: Int?): String? = message?.takeIf { operationYear == null || operationYear == year }
+}
 
 /**
  * Saved school events, their hourly conditional check, and the state of the school's original PDF as the API
@@ -159,6 +163,8 @@ class SchoolEventsModel(
 
     fun didFailBodyCheck(year: Int): Boolean = year in failedBodyYears || states[year]?.body?.firstFailureAt != null
 
+    fun didFailCheck(year: Int): Boolean = if (ready) didFailBodyCheck(year) || year in sourceErrors else failed
+
     private fun runningRequest(year: Int): Request? = requests[year]?.takeUnless { it.isCancelled }
 
     /** Reads the saved years once; does nothing when they are ready or already being read. */
@@ -256,7 +262,7 @@ class SchoolEventsModel(
     fun fetch(year: Int): Job? {
         beginLoading()
         if (!ready || manualYear != null || year !in 1900..9998) return null
-        update { it.copy(failed = false, message = null, lastOperationWasCancelled = false) }
+        update { it.copy(operationYear = year, failed = false, message = null, lastOperationWasCancelled = false) }
         val request = start(year, Demand.manual)
         if (request == null) {
             failedBodyYears.add(year)
