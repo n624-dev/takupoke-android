@@ -40,13 +40,13 @@ open class TakupokeApplication : Application(), BackgroundRefreshHost {
         applyAppLanguage(this)
         notificationCenter.createChannels()
         PDFBoxResourceLoader.init(this)
-        WidgetSnapshotStore.initialize(this)
         val settings = AppPreferences.Loader { noBackupFilesDir }
         startup = AppStartup(scope, settings::load, {
             countdownReminders(this, database.personal, notificationCenter)
         }) { preferences, reminders ->
             ApplicationData(this, createNetwork(), preferences, database, backgroundRefresh, notificationCenter, reminders)
         }
+        WidgetSnapshotStore.initialize(this)
         scope.launch { backgroundRefresh.schedule() }
     }
 

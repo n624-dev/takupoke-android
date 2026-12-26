@@ -381,14 +381,14 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             pendingPipelineRequest = FilePipeline.Request(requestID, pipelineSources, end.success)
             applyPipelineResult(files.pipeline.observation)
         } else {
-            report(end, succeeded)
+            report(end, cancelled, succeeded)
             completion?.invoke(end.error == null)
         }
         applyPipelineObservation(finishing = true)
         files.releaseUnusedGrants()
     }
 
-    private fun report(end: Finished<Projection>, succeeded: (Projection) -> Unit) {
+    private fun report(end: Finished<Projection>, cancelled: Boolean, succeeded: (Projection) -> Unit) {
         val error = end.error
         if (error == null) {
             operation = operation.copy(message = end.success)
@@ -397,7 +397,9 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         }
         val stopped = FileOperationOutcome.isCancellation(error)
         val message = if (stopped) MaterialError.Code.cancelled.localizedDescription else failureMessage(error)
-        operation = operation.copy(lastOperationWasCancelled = stopped, failed = !stopped, message = message)
+        // Foreground activation retries its own interruption. An explicit stop needs a retry action.
+        val retryOpening = cancelled && !operation.ready
+        operation = operation.copy(lastOperationWasCancelled = stopped, failed = !stopped || retryOpening, message = message)
     }
 
     /** @param userInitiated false when the app stops the work itself, because of a period change. */
@@ -418,7 +420,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         } else {
             pendingPipelineRequest = null
             operation.copy(
-                cancellationRequested = false, lastOperationWasCancelled = true, failed = false,
+                cancellationRequested = false, lastOperationWasCancelled = true, failed = !operation.ready,
                 message = MaterialError.Code.cancelled.localizedDescription,
             )
         }

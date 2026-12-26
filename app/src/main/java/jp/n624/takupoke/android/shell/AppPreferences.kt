@@ -32,19 +32,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+
+internal fun clearedWidgetClass(directory: File) = File(directory, "widget-class-cleared")
 
 /**
  * The app's settings with the iOS keys. A change is visible at once and written in the background.
  * Other areas can read further keys with `preferences.string("key")`.
  */
-class AppPreferences private constructor(private val store: DataStore<JsonObject>, initial: JsonObject) : PreferenceStore() {
+class AppPreferences private constructor(
+    private val store: DataStore<JsonObject>, initial: JsonObject, private val clearedClass: File,
+) : PreferenceStore() {
     /** A retry must use the same DataStore, even if migration failed. */
     class Loader(directory: () -> File) {
-        private val store by lazy { dataStore(directory()) }
+        private val root by lazy(directory)
+        private val store by lazy { dataStore(root) }
 
         suspend fun load(): AppPreferences = withContext(Dispatchers.IO) {
-            AppPreferences(store, store.data.first())
+            AppPreferences(store, store.data.first(), clearedWidgetClass(root))
         }
     }
 
@@ -100,7 +106,18 @@ class AppPreferences private constructor(private val store: DataStore<JsonObject
     suspend fun flush() = writer.withLock {
         // Serialize the outcome too, so an older failure cannot hide a successful retry.
         try {
-            store.updateData { synchronized(this) { JsonObject(values) } }
+            val key = timetableSelectedClasses.key
+            var selected = false
+            store.updateData { previous ->
+                val next = synchronized(this) { JsonObject(values) }
+                if (next[key] != previous[key]) {
+                    // Until settings load, a widget must know about a clear even if deletion was still queued at exit.
+                    selected = !(next[key] as? JsonPrimitive)?.content.isNullOrEmpty()
+                    if (!selected) clearedClass.createNewFile()
+                }
+                next
+            }
+            if (selected) clearedClass.delete()
             mutableSaveFailed.value = false
         } catch (error: CancellationException) {
             throw error

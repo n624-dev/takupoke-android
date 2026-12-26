@@ -14,6 +14,7 @@ import jp.n624.takupoke.core.widget.WidgetSnapshot
 import jp.n624.takupoke.core.widget.nextWidgetChange
 import java.time.Duration
 import java.time.Instant
+import kotlinx.coroutines.Job
 
 /**
  * Draws the widgets again when a lesson or an event starts or ends and at midnight. One alarm that never wakes the
@@ -52,6 +53,10 @@ internal object WidgetUpdates {
 class WidgetClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val result = goAsync()
-        WidgetSnapshotStore.refresh(context.applicationContext).invokeOnCompletion { result.finish() }
+        deliver(context.applicationContext, result::finish)
+    }
+
+    internal fun deliver(context: Context, finish: () -> Unit, refresh: (Context) -> Job = WidgetSnapshotStore::refresh) {
+        refresh(context).invokeOnCompletion { finish() }
     }
 }

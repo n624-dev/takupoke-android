@@ -525,6 +525,24 @@ class WidgetSnapshotTest {
     }
 
     @Test
+    fun unconfirmedCalendarSettingsHideEventsWithoutWithdrawingThem() = withDirectory { directory ->
+        val file = File(directory, "fictional.json")
+        val value = snapshot().changingDay(0) { eventDay(event("架空の面談")) }
+        val bytes = WidgetAppGroup.encode(value)
+        file.writeBytes(bytes)
+        val store = WidgetSnapshotPublication<Int>()
+        store.load(file) { null }
+        assertEquals(value.withoutPersonalEvents(), store.shown.value.snapshot)
+        assertContentEquals(bytes, file.readBytes())
+        store.load(file) { true }
+        assertEquals(value, store.shown.value.snapshot)
+
+        store.hidePersonalEvents()
+        store.load(file) { null }
+        assertEquals(value.withoutPersonalEvents(), WidgetAppGroup.decode(file.readBytes()))
+    }
+
+    @Test
     fun deniedCalendarAccessStripsOnlyEventsOnAnIndependentRead() = withDirectory { directory ->
         val file = File(directory, "fictional.json")
         val value = snapshot().changingDay(0) { eventDay(event("架空の面談", 600, 660)) }
@@ -565,14 +583,14 @@ class WidgetSnapshotTest {
             .copy(personalSelection = PersonalEventSettings.widgetSelection(settings.chosen))
         file.writeBytes(WidgetAppGroup.encode(value))
         val original = WidgetSnapshotPublication<Int>()
-        original.load(file, settings::allowsWidgetSelection)
+        original.load(file, calendarAllowed = settings::allowsWidgetSelection)
         assertEquals(value, original.shown.value.snapshot)
         original.hidePersonalEvents()
         assertEquals(value, WidgetAppGroup.decode(file.readBytes()))
         for (changed in listOf(settings.copy(showsInWidgets = false), settings.copy(chosen = setOf("b")), settings.copy(enabled = false))) {
             file.writeBytes(WidgetAppGroup.encode(value))
             val restarted = WidgetSnapshotPublication<Int>()
-            assertTrue(restarted.load(file, changed::allowsWidgetSelection))
+            assertTrue(restarted.load(file, calendarAllowed = changed::allowsWidgetSelection))
             assertEquals(value.withoutPersonalEvents(), restarted.shown.value.snapshot)
             assertEquals(value.withoutPersonalEvents(), WidgetAppGroup.decode(file.readBytes()))
         }

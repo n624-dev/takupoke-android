@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
 import androidx.test.core.app.ActivityScenario
+import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.fill
@@ -33,10 +34,13 @@ class WidgetScenes {
         screenshots.begin("widgets")
         TestData(SampleData.network()).use { test ->
             SampleData.fill(test)
-            waitUntil("the widgets get their data") {
-                WidgetSnapshotStore.shown.value.snapshot.let { it != null && it.countdowns.size == 2 && it.days.any { day -> day.lessons.isNotEmpty() } }
+            val shown = LaunchedApp(test).use {
+                waitUntil("the widgets get their data") {
+                    val snapshot = WidgetSnapshotStore.shown.value.snapshot
+                    snapshot != null && snapshot.countdowns.size == 2 && snapshot.days.any { day -> day.lessons.isNotEmpty() }
+                }
+                WidgetSnapshotStore.shown.value
             }
-            val shown = WidgetSnapshotStore.shown.value
             val pages = listOf(
                 listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable),
                 listOf(WidgetKind.weekTimetable),
