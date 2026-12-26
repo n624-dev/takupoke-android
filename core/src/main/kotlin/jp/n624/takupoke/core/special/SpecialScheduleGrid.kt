@@ -58,12 +58,17 @@ internal fun PDFPageLayout.withSpecialScheduleRules(): PDFPageLayout {
                     val last = requireNotNull(repaired[chain.last()])
                     if (rule.end() <= last.end()) continue
                     val gap = rule.start() - last.end()
-                    val atBottom = alongY && crossings.containsKey(last.end()) &&
+                    fun crossed(from: Double, to: Double) = crossings.subMap(from, true, to, true).isNotEmpty()
+                    val atBottom = alongY && crossed(last.end() - 0.8, last.end() + 0.8) &&
                         (reach.lowerEntry(last.end())?.value ?: last.end()) < rule.start()
-                    // One crossing may interrupt the ink. Two borders enclose a separate cell.
-                    if (gap <= 0 || gap > 3 || atBottom ||
-                        crossings.subMap(last.end(), true, rule.start(), true).keys.take(2).size > 1
-                    ) chain.clear()
+                    val separate = if (gap <= 0) {
+                        // Strokes that touch between two crossings are one line drawn in parts.
+                        crossed(rule.start() - 0.8, last.end() + 0.8)
+                    } else {
+                        // One crossing may interrupt the ink. Two borders enclose a separate cell.
+                        gap > 3 || atBottom || crossings.subMap(last.end(), true, rule.start(), true).keys.take(2).size > 1
+                    }
+                    if (separate) chain.clear()
                 }
                 if (chain.isEmpty() && !anchored(rule)) continue
                 chain += index

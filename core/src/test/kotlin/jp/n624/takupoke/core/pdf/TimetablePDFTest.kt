@@ -365,6 +365,55 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun notesBesideASlightlyShorterPeriodStayOutsideTheLastClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+            PDFRule(10.0, 280.0, 100.0, 280.0), PDFRule(100.0, 300.0, 180.0, 300.0),
+            PDFRule(180.0, 282.0, 220.0, 282.0), PDFRule(220.0, 300.0, 900.0, 300.0),
+            PDFRule(180.0, 320.0, 220.0, 320.0), v(180.0, 280.0, 320.0), v(220.0, 280.0, 320.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("NOTE", 184.0, 292.0)))
+        assertEquals(boundaryLessons(), result.lessons)
+    }
+
+    @Test
+    fun aMergedLowerSubdivisionBelongsToTheLastClass() {
+        val page = boundaryTable().shiftBoundary(220.0, 10, 180.0, 220.0)
+        val divided = page.copy(
+            lines = page.lines + listOf(v(200.0, 160.0, 252.0), PDFRule(180.0, 252.0, 220.0, 252.0)),
+            glyphs = page.glyphs + text("R", 184.0, 190.0),
+        )
+        val upper = mondayPair("2_YY", "R").take(1)
+        assertMondayPair(parse(divided), upper)
+        val occupied = divided.copy(glyphs = divided.glyphs + text("Q", 184.0, 266.0))
+        assertMondayPair(parse(occupied), upper + mondayPair("AI_3", "Q"))
+    }
+
+    @Test
+    fun aBlankFinalSubdivisionKeepsTheJointLessonInTheLastClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(220.0) } + listOf(
+            PDFRule(10.0, 220.0, 180.0, 220.0), PDFRule(180.0, 236.0, 220.0, 236.0),
+            PDFRule(220.0, 220.0, 1100.0, 220.0), PDFRule(180.0, 252.0, 220.0, 252.0),
+        )
+        val glyphs = page.glyphs + text("J", 184.0, 190.0) + text("P", 184.0, 244.0)
+        val last = (mondayPair("AI_3", "J") + mondayPair("AI_3", "P")).sortedBy { it.period }
+        assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("2_YY", "J") + last)
+    }
+
+    @Test
+    fun aSplitLessonKeepsItsLowestPartWhenOtherPeriodsEndHigher() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+            PDFRule(10.0, 280.0, 100.0, 280.0), PDFRule(100.0, 272.0, 180.0, 272.0),
+            PDFRule(180.0, 280.0, 220.0, 280.0), PDFRule(220.0, 272.0, 900.0, 272.0),
+            PDFRule(180.0, 240.0, 220.0, 240.0), PDFRule(180.0, 260.0, 220.0, 260.0),
+        )
+        val result = parse(page.copy(lines = lines, glyphs = page.glyphs + text("Q", 184.0, 274.0)))
+        assertMondayPair(result, mondayPair("AI_3", "Q"))
+    }
+
+    @Test
     fun aLowerTableDoesNotExtendTheClassColumn() {
         val page = boundaryTable()
         for (top in listOf(280.0, 290.0)) {
@@ -412,7 +461,7 @@ class TimetablePDFTest {
         assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), split)
 
         val free = parse(page.copy(lines = lines, glyphs = page.glyphs.filterNot { it.text == "C" }))
-        assertEquals(boundaryLessons().filterNot { it.sourceText == "C" }, free.lessons)
+        assertEquals(boundaryLessons().filterNot { it.sourceText in setOf("C", "CC") }, free.lessons)
     }
 
     @Test
