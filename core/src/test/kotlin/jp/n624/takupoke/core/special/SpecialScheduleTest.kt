@@ -1,5 +1,7 @@
 package jp.n624.takupoke.core.special
 
+import java.time.LocalDate
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.pdf.PDF239DisplayTransform
 import jp.n624.takupoke.core.pdf.PDF239Grid
 import jp.n624.takupoke.core.pdf.PDF239PathReader
@@ -13,9 +15,13 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.pdf.PDFRule
+import jp.n624.takupoke.core.recovery.RecoveryConversion
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
+import jp.n624.takupoke.core.recovery.RecoveryEngine
+import jp.n624.takupoke.core.recovery.RecoveryFixtures
 import jp.n624.takupoke.core.recovery.RecoveryManualComparison
 import jp.n624.takupoke.core.recovery.RecoverySheet
+import jp.n624.takupoke.core.recovery.recoveryKind
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.examPage
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.examPages
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.flexibleExamPage
@@ -140,6 +146,117 @@ class SpecialScheduleTest {
         assertEquals(listOf("2026-04-01", "2026-04-02"), result.coveredDates)
         assertEquals(2, result.lessons.size)
         failure(segmented.withoutGlyphs { 170 < it.cy && it.cy < 215 })
+    }
+
+    private fun recover(page: PDFPageLayout, kind: SpecialScheduleKind): SpecialScheduleAnalysis {
+        val (document, result) = RecoveryEngine.recover(listOf(page), kind.recoveryKind, RecoveryFixtures.digest)
+        val period = SchoolDataPeriod(LocalDate.of(2026, 4, 6))
+        return RecoveryConversion.special(RecoveryFixtures.preview(document, result, period))
+    }
+
+    private fun assertSameSchedule(expected: SpecialScheduleAnalysis, actual: SpecialScheduleAnalysis) {
+        // Reading time and recovery evidence include details specific to the new input.
+        assertEquals(expected.copy(parsedAt = actual.parsedAt, recovery = actual.recovery), actual)
+        assertEquals(expected.recovery?.document?.requiredSlots, actual.recovery?.document?.requiredSlots)
+    }
+
+    @Test
+    fun examSpacerPreservesEverySlotInBothReaders() {
+        val base = RecoveryFixtures.pages("exam-plain").single()
+        val spaced = base.copy(
+            glyphs = base.glyphs.map { if (it.y in 170.0..260.0) it.copy(y = it.y + 10) else it },
+            lines = base.lines.map { it.copy(y1 = it.y1 + 10, y2 = it.y2 + 10) } + PDFRule(0.0, 170.0, 330.0, 170.0),
+        )
+        for (read in listOf<(PDFPageLayout) -> SpecialScheduleAnalysis>({ parse(it) }, { recover(it, exam) })) {
+            val expected = read(base)
+            assertEquals((1..6).toSet(), expected.periodTimes.keys)
+            assertEquals(listOf("3_IT"), expected.coveredClasses)
+            assertEquals(listOf("2026-04-01", "2026-04-02"), expected.coveredDates)
+            assertEquals(expected.coveredDates.map { it to 1 }, expected.lessons.map { it.date to it.period })
+            assertSameSchedule(expected, read(spaced))
+            for (input in listOf(
+                spaced.adding("未", 15.0, 172.0),
+                spaced.adding("未", 310.0, 172.0),
+                spaced.withoutGlyphs { it.cy in 180.0..225.0 },
+                spaced.withoutGlyphs { it.cy in 225.0..270.0 },
+                base.withoutGlyphs { it.cy in 170.0..215.0 },
+                base.withoutGlyphs { it.cy in 215.0..260.0 },
+            )) assertFailsWith<PDFParseError> { read(input) }
+        }
+    }
+
+    @Test
+    fun returnDatesBelongToOneHeadingRowAcrossFiveGroups() {
+        fun checkPage(base: PDFPageLayout, lessons: Int, read: (PDFPageLayout) -> SpecialScheduleAnalysis) {
+            val expected = read(base)
+            assertEquals((1..8).toSet(), expected.periodTimes.keys)
+            assertEquals((1..5).map { "2026-04-0$it" }, expected.coveredDates)
+            assertEquals(17, expected.coveredClasses.size)
+            assertEquals(lessons, expected.lessons.size)
+            for (gap in listOf(45, 50, 55, 130)) {
+                val shift = if (gap == 130) 100 else 0
+                val spaced = base.copy(
+                    glyphs = base.glyphs.map {
+                        when {
+                            it.y == 70.0 -> it.copy(y = 100.0 + shift - gap)
+                            it.y in 100.0..545.0 -> it.copy(y = it.y + shift)
+                            else -> it
+                        }
+                    },
+                    lines = base.lines.map { it.copy(y1 = it.y1 + shift, y2 = it.y2 + shift) },
+                )
+                assertSameSchedule(expected, read(spaced))
+                assertSameSchedule(expected, read(spaced.adding("補足", 250.0, 85.0 + shift)))
+                if (gap == 130) {
+                    val higher = spaced.adding("4/6", 790.0, 40.0)
+                    assertSameSchedule(expected, read(higher))
+                    val secondLine = higher.adding("4/1", 150.0, 40.0).adding("4/2", 470.0, 40.0)
+                        .adding("4/4", 1110.0, 40.0).adding("4/5", 1430.0, 40.0)
+                    assertSameSchedule(expected, read(secondLine))
+                    assertFailsWith<PDFParseError> { read(spaced.adding("4/6", 790.0, 85.0)) }
+                }
+            }
+            val crossingRule = base.copy(lines = base.lines + PDFRule(795.0, 65.0, 795.0, 80.0))
+            val uneven = base.copy(glyphs = base.glyphs.map {
+                if (it.y == 70.0 && it.x in 790.0..810.0) it.copy(y = 71.5) else it
+            })
+            for (input in listOf(
+                base.adding("学年", 30.0, 70.0),
+                base.adding("クラス", 110.0, 70.0),
+                base.adding("水", 180.0, 70.0),
+                base.adding("備考", 1750.0, 70.0),
+                base.adding("備考", 740.0, 70.0),
+                base.adding("補足", 250.0, 85.0),
+                uneven, crossingRule,
+            )) assertSameSchedule(expected, read(input))
+
+            val missing = base.withoutGlyphs { it.y == 70.0 && it.x in 790.0..810.0 }
+            // A date 60 points above the periods falls inside only recovery's original band.
+            val higherDate = base.adding("4/6", 790.0, 40.0)
+            val withNote = missing.adding("備考", 740.0, 70.0).adding("4/6", 790.0, 70.0)
+            if (expected.recovery == null) {
+                assertSameSchedule(expected, read(higherDate))
+                val dates = listOf(1, 2, 4, 5, 6).map { "2026-04-0$it" }
+                val scopes = expected.scopes!!.map { it.copy(dates = dates) }
+                assertSameSchedule(expected.copy(coveredDates = dates, scopes = scopes), read(withNote))
+            } else {
+                assertFailsWith<PDFParseError> { read(higherDate) }
+                // Recovery checks the printed end of the normal-time range against the latest date.
+                assertFailsWith<PDFParseError> { read(withNote) }
+            }
+            for (input in listOf(
+                missing,
+                base.adding("4/6", 790.0, 60.0),
+                base.adding("4/6", 850.0, 70.0),
+                base.adding("4/6", 790.0, 85.0),
+                missing.adding("4/6", 790.0, 85.0),
+                missing.adding("4/6", 500.0, 70.0),
+                missing.adding("4/3", 765.0, 70.0),
+                missing.adding("4/3", 790.0, 40.0),
+            )) assertFailsWith<PDFParseError> { read(input) }
+        }
+        checkPage(returnPageWithSplitCell(), 7) { parse(it, examReturn) }
+        checkPage(RecoveryFixtures.pages("return-merged").single(), 5) { recover(it, examReturn) }
     }
 
     @Test

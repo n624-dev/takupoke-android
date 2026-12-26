@@ -9,6 +9,7 @@ import jp.n624.takupoke.core.common.schoolDate
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.notifications.NotificationDelivery
 import jp.n624.takupoke.core.status.StatusPresentation
+import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,7 +33,7 @@ data class CountdownState(
     val classProgressUnavailable: Boolean = false,
     /** Every card that can have reminders; null before the first update. */
     val notificationCards: Map<CountdownNoticeTarget, CountdownCard>? = null,
-    /** Includes exams hidden by fixed registrations, which still determine the next automatic exam. */
+    /** Widget coverage includes earlier days and exams hidden by fixed registrations. */
     val automaticCandidates: List<CountdownCard> = emptyList(),
 ) {
     @Suppress("EnumEntryName")
@@ -312,6 +313,11 @@ class CountdownModel(
         val displayed = evaluated.cards.displayed
         if (library.canMigrateProgress(displayed?.availability) && migrate(library, displayed, classProgress)) return evaluate(at)
 
+        val first = WidgetSnapshotBuilder.firstDay(today)
+        val earlier = evaluation.earlierExams(automatic, first)
+        // An ongoing exam may have started before one that already ended.
+        val candidates = if (earlier.isEmpty()) evaluated.cards.ordered
+            else CountdownCard.sorted(earlier + evaluated.cards.ordered, first)
         val targets = fixed + evaluated.cards.notificationTargets
         val previousIndex = current.notificationCards
         val cards = previousIndex?.takeIf { CountdownNotice.matchesIndex(it, targets) } ?: targets.associateBy { it.noticeTarget }
@@ -326,7 +332,7 @@ class CountdownModel(
         change {
             it.copy(
                 cards = CountdownCard.sorted(fixed + listOfNotNull(displayed), today),
-                automaticCandidates = evaluated.cards.ordered,
+                automaticCandidates = candidates,
                 day = today,
                 publicEvents = index.events,
                 automaticSchoolExams = evaluated.schoolExams,

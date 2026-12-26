@@ -6,35 +6,155 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import kotlin.math.abs
 
 /** Table cells of a page, with the conditions of the live parser. Recovery has its own grid. */
-class PDF239Grid(val page: PDFPageLayout) {
-    private fun verticals(y: Double) = page.lines.filter { it.vertical && it.y1 - 0.8 <= y && y <= it.y2 + 0.8 }.map { it.x1 }
-    private fun horizontals(x: Double) = page.lines.filter { it.horizontal && it.x1 - 0.8 <= x && x <= it.x2 + 0.8 }.map { it.y1 }
-    private fun List<Double>.before(value: Double) = filter { it < value - 0.5 }.maxOrNull()
-    private fun List<Double>.after(value: Double) = filter { it > value + 0.5 }.minOrNull()
+class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
+    private var work = 0
 
-    fun column(x: Double, y: Double): PDFBox {
-        val edges = verticals(y)
-        val left = edges.before(x)
-        val right = edges.after(x)
-        if (left == null || right == null) throw PDFParseError(Code.unsupported, stage = Stage.gridColumn, branch = Branch.b360)
+    internal fun inspect() {
+        if (++work % 256 == 0) {
+            check()
+            if (work > 32_000_000) throw PDFParseError(Code.limit, branch = Branch.b368)
+        }
+    }
+
+    private inline fun <T> List<T>.lowerBound(value: Double, coordinate: (T) -> Double): Int {
+        var low = 0
+        var high = size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (coordinate(get(mid)) < value) low = mid + 1 else high = mid
+        }
+        return low
+    }
+
+    // For each x, store the furthest endpoint of any stroke starting at or
+    // before a given y. Even thousands of fragments on one edge need one lookup.
+    private inner class Border(lines: List<PDFRule>) {
+        private val starts = lines.sortedWith { a, b ->
+            inspect()
+            a.y1.compareTo(b.y1)
+        }
+        private val ends = DoubleArray(starts.size)
+
+        init {
+            var end = Double.NEGATIVE_INFINITY
+            for ((index, line) in starts.withIndex()) {
+                inspect()
+                end = maxOf(end, line.y2)
+                ends[index] = end
+            }
+        }
+
+        fun reach(top: Double): Double {
+            inspect()
+            val count = starts.lowerBound(Math.nextUp(top), PDFRule::y1)
+            return if (count == 0) Double.NEGATIVE_INFINITY else ends[count - 1]
+        }
+    }
+
+    private val vertical by lazy {
+        val lines = sortedMapOf<Double, MutableList<PDFRule>>()
+        for (line in page.lines) {
+            inspect()
+            if (line.vertical) lines.getOrPut(line.x1) { mutableListOf() }.add(line)
+        }
+        lines.map { (x, strokes) -> x to Border(strokes) }
+    }
+    private val horizontal by lazy {
+        val lines = mutableSetOf<PDFRule>()
+        for (line in page.lines) {
+            inspect()
+            if (line.horizontal) lines += line
+        }
+        lines.sortedWith { a, b ->
+            inspect()
+            a.y1.compareTo(b.y1)
+        }
+    }
+    private val byHeight by lazy {
+        page.glyphs.sortedWith { a, b ->
+            inspect()
+            a.cy.compareTo(b.cy)
+        }
+    }
+
+    internal fun rules(top: Double, bottom: Double): List<PDFRule> {
+        val start = horizontal.lowerBound(top, PDFRule::y1)
+        val end = horizontal.lowerBound(Math.nextUp(bottom), PDFRule::y1)
+        return horizontal.subList(start, end)
+    }
+
+    private fun reach(x: Double, top: Double): Double {
+        var end = Double.NEGATIVE_INFINITY
+        var index = vertical.lowerBound(x - 0.8) { it.first }
+        while (index < vertical.size && vertical[index].first <= x + 0.8) {
+            end = maxOf(end, vertical[index++].second.reach(top))
+        }
+        return end
+    }
+
+    internal fun border(x: Double, top: Double, bottom: Double) = reach(x, top) >= bottom
+
+    /** Follow independently painted fragments without moving away from the original edge. */
+    internal fun connectedBorder(x: Double, top: Double, bottom: Double): Boolean {
+        var end = top
+        while (end < bottom) {
+            val next = reach(x, end + 3)
+            if (next <= end) return false
+            end = next
+        }
+        return true
+    }
+
+    private fun edge(x: Double, y: Double, left: Boolean): Double? {
+        var index = if (left) vertical.lowerBound(x - 0.5) { it.first } - 1
+            else vertical.lowerBound(Math.nextUp(x + 0.5)) { it.first }
+        while (index in vertical.indices) {
+            val (position, border) = vertical[index]
+            if (border.reach(y + 0.8) >= y - 0.8) return position
+            index += if (left) -1 else 1
+        }
+        return null
+    }
+
+    private fun divider(x: Double, y: Double, above: Boolean): Double? {
+        var index = if (above) horizontal.lowerBound(y - 0.5, PDFRule::y1) - 1
+            else horizontal.lowerBound(Math.nextUp(y + 0.5), PDFRule::y1)
+        while (index in horizontal.indices) {
+            inspect()
+            val rule = horizontal[index]
+            if (rule.x1 - 0.8 <= x && x <= rule.x2 + 0.8) return rule.y1
+            index += if (above) -1 else 1
+        }
+        return null
+    }
+
+    internal fun columnOrNull(x: Double, y: Double): PDFBox? {
+        val left = edge(x, y, true) ?: return null
+        val right = edge(x, y, false) ?: return null
         return PDFBox(left, 0.0, right, page.height)
     }
 
+    fun column(x: Double, y: Double): PDFBox = columnOrNull(x, y)
+        ?: throw PDFParseError(Code.unsupported, stage = Stage.gridColumn, branch = Branch.b360)
+
     fun box(x: Double, y: Double): PDFBox {
-        val columns = verticals(y)
-        val rows = horizontals(x)
-        val left = columns.before(x)
-        val right = columns.after(x)
-        val top = rows.before(y)
-        val bottom = rows.after(y)
-        if (left == null || right == null || top == null || bottom == null) {
+        val columns = columnOrNull(x, y)
+        val top = divider(x, y, true)
+        val bottom = divider(x, y, false)
+        if (columns == null || top == null || bottom == null) {
             throw PDFParseError(Code.unsupported, stage = Stage.gridCell, branch = Branch.b358)
         }
-        return PDFBox(left, top, right, bottom)
+        return columns.copy(top = top, bottom = bottom)
     }
 
-    fun glyphs(box: PDFBox): List<PDFGlyph> = page.glyphs.filter {
-        box.left + 0.3 < it.cx && it.cx < box.right - 0.3 && box.top + 0.3 < it.cy && it.cy < box.bottom - 0.3
+    fun glyphs(box: PDFBox): List<PDFGlyph> {
+        val start = byHeight.lowerBound(box.top + 0.3, PDFGlyph::cy)
+        val end = byHeight.lowerBound(box.bottom - 0.3, PDFGlyph::cy)
+        if (start >= end) return emptyList()
+        return byHeight.subList(start, end).filter {
+            inspect()
+            box.left + 0.3 < it.cx && it.cx < box.right - 0.3 && box.top + 0.3 < it.cy
+        }
     }
 
     fun text(box: PDFBox): List<String> = contentRows(glyphs(box)).map { it.text() }

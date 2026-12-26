@@ -55,6 +55,18 @@ internal fun returnGrades(grades: List<Run>, classes: List<Run>, page: PDFPageLa
     return owners.takeIf { it.size == classes.size }
 }
 
+/**
+ * A complete line uses every group, so even one date below it would duplicate a group.
+ * Only the nearest line can qualify. Keep the reader's original search band free of
+ * competing dates even when they are above that line.
+ */
+internal fun <T> returnDateHeadings(candidates: List<T>, bandTop: Double, cy: (T) -> Double): List<T> {
+    val nearest = candidates.maxOfOrNull(cy) ?: return emptyList()
+    val line = candidates.filter { nearest - cy(it) <= 2 }
+    if (candidates.any { cy(it) > bandTop && nearest - cy(it) > 2 }) return emptyList()
+    return line
+}
+
 fun PDF239SpecialScheduleParser.parseReturnPage(
     page: PDFPageLayout,
     schoolYear: Int,
@@ -71,10 +83,15 @@ fun PDF239SpecialScheduleParser.parseReturnPage(
     val headerY = periods[0].cy
     val step = periods[1].cx - periods[0].cx
     if (step <= 5) throw unsupported(Stage.periodHeading, Branch.b402)
-    val dates = runs(page.glyphs.filter { it.cy < headerY && it.cy > headerY - page.height / 20 })
+    val candidates = runs(page.glyphs.filter { it.cy < headerY })
         .mapNotNull { run -> date(run.text, schoolYear, slash = true)?.let { SpecialDateLabel(run, it) } }
-        .sortedBy { it.run.cx }
+    val dates = returnDateHeadings(candidates, headerY - page.height / 20) { it.run.cy }.sortedBy { it.run.cx }
     if (dates.size != 5 || dates.distinctBy { it.day }.size != 5) throw unsupported(Stage.calendarDates, Branch.b401)
+    for ((label, group) in dates.zip(periods.chunked(8))) {
+        val left = group.first().cx - (group[1].cx - group.first().cx) / 2
+        val right = group.last().cx + (group.last().cx - group[6].cx) / 2
+        if (label.run.box.left < left || label.run.box.right > right) throw unsupported(Stage.calendarDates, Branch.b401)
+    }
     if (!namesDedicatedDay(page, dates.map { it.day })) throw unsupported(Stage.periodHeading, Branch.b400)
     val ordinaryTimes = Times(
         single = TimetableSchedule.normalPeriodTimes.withIndex().associate { (index, time) -> index + 1 to time },

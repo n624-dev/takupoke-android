@@ -1,13 +1,20 @@
 package jp.n624.takupoke.core.pdf
 
+import java.time.LocalDate
+import jp.n624.takupoke.core.home.HomeSchedule
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.recovery.RecoveryManualComparison
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.timetable.TimetableDaySchedule
+import jp.n624.takupoke.core.timetable.TimetablePresentation
+import jp.n624.takupoke.core.timetable.TimetableSchedule
+import jp.n624.takupoke.core.timetable.lessonSelection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -70,6 +77,46 @@ class TimetablePDFTest {
         assertEquals(listOf("", "架空室Y", "", "架空室Y"), parallel.map { it.names.room })
         assertEquals(listOf("架空X", "架空Y", "架空X", "架空Y"), parallel.map { it.names.subject })
         assertEquals(listOf(2, 2), result.lessons.filter { it.className == "AI_3" }.map { it.weekday })
+    }
+
+    @Test
+    fun continuingParallelLessonKeepsEachOriginalCellOnHomeAndTimetable() {
+        val day = LocalDate.of(2032, 4, 5)
+        val classes = listOf("2_YY")
+        val first = listOf("数学・英語", "教員A・教員B", "101・102")
+        for (second in listOf(listOf("数学・物理", "教員A・教員C", "101・103"), first)) {
+            fun cell(fields: List<String>, x: Double) = fields.flatMapIndexed { i, value -> text(value, x, 172 + i * 18.0, 2.0) }
+            val page = timetable().replacing(160.0, 220.0, cell(first, 102.0) + cell(second, 122.0))
+            val parsed = parse(page.copy(lines = page.lines + v(120.0, 160.0, 220.0)))
+            assertEquals(8, parsed.lessons.size)
+            val parallel = parsed.lessons.filter { it.className == classes.single() }
+            assertEquals(
+                listOf(1 to "数学", 1 to "英語", 2 to "数学", 2 to if (second == first) "英語" else "物理"),
+                parallel.map { it.period to it.names.subject },
+            )
+            val schedule = TimetableDaySchedule(parsed, null, null, emptyList(), includesChanges = true)
+            val home = HomeSchedule(TimetablePresentation(schedule, null), day, classes, international = false)
+            val blocks = home.groups.single().blocks
+            val cards = TimetableSchedule.dayLayout(day, classes, parsed, null, true, null, emptyList(), false).placements.map { it.card }
+            val expected = if (second == first) listOf("数学" to 1..2, "英語" to 1..2)
+                else listOf("数学" to 1..2, "英語" to 1..1, "物理" to 2..2)
+            fun subject(block: TimetableSchedule.GridBlock) = assertIs<TimetableSchedule.GridBlock.Content.Normal>(block.content)
+                .lesson.names.subject
+            for (shown in listOf(blocks, cards.map { it.block })) {
+                val actual = shown.map { subject(it) to it.startPeriod..it.endPeriod }
+                assertEquals(expected.sortedBy { it.first }, actual.sortedBy { it.first })
+            }
+            val block = blocks.single { subject(it) == "数学" }
+            val fromHome = assertIs<HomeSchedule.Selection.Lesson>(home.selection(block, classes.single())).selection
+            val fromTimetable = cards.single { subject(it.block) == "数学" }.lessonSelection(day)
+            val originals = if (first == second) mapOf(first.joinToString("\n") to listOf(1, 2))
+                else mapOf(first.joinToString("\n") to listOf(1), second.joinToString("\n") to listOf(2))
+            for (detail in listOf(fromHome, fromTimetable)) {
+                assertEquals(1 to 2, detail.startPeriod to detail.endPeriod)
+                assertEquals(second != first, detail.showsOriginalCells)
+                assertEquals(originals, detail.originalCells)
+            }
+        }
     }
 
     @Test
@@ -607,6 +654,292 @@ class TimetablePDFTest {
         val first = result.lessons.filter { it.className == "1_ZZ" && it.period == 1 }
         assertEquals(listOf("架空上段", "架空下段"), first.map { it.names.subject })
         assertNotNull(result.strictTimetableSlots)
+    }
+
+    private fun horizontal(left: Double, y: Double, right: Double) = PDFRule(left, y, right, y)
+
+    private fun assertTable(page: PDFPageLayout, extra: List<PDFLesson>, check: () -> Unit = {}) {
+        val expected = (boundaryLessons() + extra).sortedWith(compareBy({ it.className }, { it.weekday }, { it.period }))
+        assertEquals(expected, parse(page, check).lessons)
+    }
+
+    private fun lowerPair(common: Double, left: Double, right: Double, gap: Double, short: Double = 0.0): PDFPageLayout {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(280.0) }.map {
+            if (it.vertical && it.x1 in listOf(180.0, 220.0) && it.y2 == 280.0) it.copy(y2 = 260.0) else it
+        } + listOf(
+            horizontal(10.0, 280.0, 100.0), horizontal(100.0, common, 180.0), horizontal(220.0, common, 900.0),
+            horizontal(180.0, 260.0, 220.0), horizontal(180.0, 280.0, 220.0),
+            v(180.0 + left, 260.0 + gap, 280.0 - short), v(220.0 + right, 260.0, 280.0 - short),
+        )
+        return page.copy(lines = lines, glyphs = page.glyphs + text("Q", 184.0, 274.0))
+    }
+
+    @Test
+    fun lowerLessonsFollowOutsideBordersAcrossMergesOffsetsAndBreaks() {
+        val expected = mondayPair("AI_3", "Q")
+        for (common in listOf(270.0, 280.0)) {
+            for (left in listOf(-0.6, 0.0, 0.6)) for (right in listOf(-0.6, 0.0, 0.6)) {
+                val page = lowerPair(common, left, right, 0.0)
+                assertTable(page, expected)
+                assertTable(page.copy(lines = page.lines + v(200.0, 220.0, 260.0)), expected)
+            }
+            for (gap in listOf(0.2, 0.8, 1.0, 1.6, 2.0, 3.0)) {
+                val page = lowerPair(common, 0.0, 0.0, gap)
+                assertTable(page, expected)
+                val separate = page.lines.map {
+                    if (it == v(220.0, 260.0, 280.0)) it.copy(y1 = 260.0 + gap) else it
+                } + horizontal(180.0, 260.0 + gap, 220.0)
+                assertTable(page.copy(lines = separate), emptyList())
+            }
+        }
+        for (inset in listOf(0.0, 0.95, 1.0, 1.05)) for (short in listOf(0.95, 1.0, 1.05)) {
+            val page = lowerPair(260.0, 0.0, 0.0, 0.0, short)
+            val lines = page.lines.map {
+                if (it == horizontal(180.0, 280.0, 220.0)) it.copy(x1 = 180 + inset, x2 = 220 - inset) else it
+            }
+            assertTable(page.copy(lines = lines), expected)
+        }
+    }
+
+    @Test
+    fun shortLabelsKeepConnectedSubdivisionsAndExcludeFooters() {
+        val page = boundaryTable()
+        for (offset in listOf(0.0, 1.0, 1.5, 2.0, 3.0)) {
+            val end = 248.5 + offset
+            val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+                horizontal(10.0, end, 100.0), horizontal(100.0, 248.5, 900.0), horizontal(100.0, 260.0, 900.0),
+            )
+            val glyphs = page.glyphs.map { if (it.cy == 250.0) it.copy(y = 232.0) else it } + text("Q", 184.0, 254.0)
+            assertTable(page.copy(lines = lines, glyphs = glyphs), mondayPair("AI_3", "Q"))
+            val footer = lines.map {
+                if (it.vertical && it.x1 > 100 && it.x1 < 900 && it.y2 == 280.0) it.copy(y2 = 248.5) else it
+            }
+            assertTable(page.copy(lines = footer, glyphs = glyphs), emptyList())
+        }
+    }
+
+    @Test
+    fun tallRowsReachTheClosingBorderAcrossBlankSubdivisions() {
+        val page = boundaryTable()
+        for (height in listOf(60.0, 90.0, 120.0)) {
+            fun at(offset: Double) = 220 + height * offset / 120
+            val lines = page.lines.filterNot { it == h(280.0) }.map {
+                if (it.vertical && it.y2 == 280.0) it.copy(y2 = at(135.0)) else it
+            } + listOf(
+                horizontal(10.0, at(120.0), 100.0), horizontal(100.0, at(100.0), 180.0),
+                horizontal(220.0, at(100.0), 900.0),
+            ) + listOf(80.0, 110.0, 135.0).map { horizontal(180.0, at(it), 220.0) }
+            val glyphs = page.glyphs.map {
+                if (it.cx < 100 && it.cy == 250.0) it.copy(y = at(60.0) - 3) else it
+            } + text("P", 184.0, at(40.0)) + text("Q", 184.0, at(126.0))
+            assertTable(page.copy(lines = lines, glyphs = glyphs), mondayPair("AI_3", "P") + mondayPair("AI_3", "Q"))
+        }
+    }
+
+    @Test
+    fun aSpanningActivityDoesNotConnectToAnotherBoxByProximity() {
+        val page = boundaryTable()
+        val base = page.lines.filterNot { it == h(280.0) }.map {
+            if (it.vertical && it.x1 > 100 && it.y2 == 280.0) it.copy(y2 = 220.0) else it
+        } + listOf(horizontal(10.0, 280.0, 100.0), horizontal(100.0, 260.0, 900.0), horizontal(100.0, 280.0, 900.0))
+        val glyphs = page.glyphs.filterNot { it.cx > 100 && it.cy > 220 } + text("P", 184.0, 240.0) + text("NOTE", 184.0, 271.0)
+        val expected = boundaryLessons().filterNot { it.className == "AI_3" } + (0 until 40).map {
+            PDFLesson("AI_3", it / 8 + 1, it % 8 + 1, TimetableLessonNames("P"), "P", 1)
+        }
+        for (gap in listOf(0.0, 0.2, 0.6, 0.8, 1.0, 1.5, 1.6, 2.0)) {
+            for (overhang in listOf(0.0, 0.2, 0.6)) {
+                val lines = base + horizontal(100.0, 260.0 + gap, 900.0) + listOf(100.0, 900.0).flatMap {
+                    listOf(v(it, 220.0, 260.0 + overhang), v(it, 260.0 + gap, 280.0))
+                }
+                assertEquals(expected, parse(page.copy(lines = lines, glyphs = glyphs)).lessons)
+            }
+            val merged = lowerPair(270.0, 0.0, 0.0, gap)
+            assertTable(merged.copy(lines = merged.lines + v(200.0, 220.0, 260.0)), mondayPair("AI_3", "Q"))
+        }
+    }
+
+    @Test
+    fun gapsAtTheSamePeriodCentreDoNotAdmitTheBoxBelow() {
+        val page = boundaryTable()
+        for (table in listOf(false, true)) for (note in listOf(false, true)) {
+            fun rule(y: Double, broken: Boolean) = if (broken) listOf(horizontal(10.0, y, 188.0), horizontal(192.0, y, 900.0))
+                else listOf(h(y))
+            val lines = page.lines - h(280.0) + rule(280.0, table) + rule(282.0, note) +
+                listOf(h(310.0), v(100.0, 282.0, 310.0), v(900.0, 282.0, 310.0))
+            assertTable(page.copy(lines = lines, glyphs = page.glyphs + text("NOTE", 188.0, 295.0)), emptyList())
+        }
+    }
+
+    private fun jointPage(height: Double, dividers: List<PDFRule>): PDFPageLayout {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(160.0) || it == h(220.0) } + listOf(
+            horizontal(10.0, 160.0, 180.0), horizontal(220.0, 160.0, 1100.0), h(160 + height),
+        ) + dividers
+        val glyphs = page.glyphs.map {
+            if (it.cy == 190.0) it.copy(y = 157 + height / 2) else it
+        } + text("J", 184.0, 140.0)
+        return page.copy(lines = lines, glyphs = glyphs)
+    }
+
+    @Test
+    fun jointMembershipFollowsTheEntireDividerUpToAnIndependentBorder() {
+        val upper = mondayPair("1_ZZ", "J")
+        val middle = mondayPair("2_YY", "J")
+        for (height in listOf(32.0, 36.0, 40.0, 60.0)) {
+            val short = if (height == 60.0) 177.4 else 170.0
+            val long = if (height == 60.0) 178.4 else 171.25
+            for ((left, right) in listOf(short to long, long to short)) {
+                for (join in listOf(185.0, 189.75, 190.25, 200.0, 209.75, 210.25, 215.0)) {
+                    val page = jointPage(height, listOf(horizontal(180.0, left, join), horizontal(join, right, 220.0)))
+                    assertTable(page, if (height == 40.0) upper else upper + middle)
+                }
+                val separate = jointPage(height, listOf(
+                    horizontal(180.0, left, 200.0), horizontal(200.0, right, 220.0), v(200.0, 100.0, 160 + height),
+                ))
+                val expected = when (height) {
+                    32.0 -> middle
+                    40.0 -> emptyList()
+                    else -> listOf(if (left == long) middle.first() else middle.last())
+                }
+                assertTable(separate.copy(glyphs = separate.glyphs + text("J", 204.0, 140.0)), upper + expected)
+            }
+        }
+    }
+
+    @Test
+    fun theLastClassLabelAndALowerBoxCannotChangeJointMembership() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(220.0) || it == h(280.0) } +
+            listOf(220.0, 280.0).flatMap { listOf(horizontal(10.0, it, 180.0), horizontal(220.0, it, 1100.0)) } +
+            listOf(238.0, 272.0, 300.0).map { horizontal(180.0, it, 220.0) } +
+            listOf(v(180.0, 272.0, 300.0), v(220.0, 272.0, 300.0))
+        for (centre in listOf(230.0, 250.0, 275.0)) {
+            val glyphs = page.glyphs.map {
+                if (it.cx < 100 && it.cy == 250.0) it.copy(y = centre - 3) else it
+            } + text("J", 184.0, 190.0) + text("P", 184.0, 250.0)
+            assertTable(page.copy(lines = lines, glyphs = glyphs),
+                mondayPair("2_YY", "J") + mondayPair("AI_3", "J") + mondayPair("AI_3", "P"))
+        }
+    }
+
+    @Test
+    fun threeQuarterOverlapIsStableWithFractionalCoordinates() {
+        val upper = mondayPair("1_ZZ", "J")
+        for (unit in listOf(4.0, 4.2, 4.5)) for (shift in listOf(0.0, 0.35)) {
+            for (loss in listOf(0.0, 1.0)) {
+                val first = 160 + 3 * unit - loss
+                val page = jointPage(60.0, listOf(horizontal(180.0, first, 220.0), horizontal(180.0, first + 4 * unit, 220.0)))
+                val moved = page.copy(
+                    glyphs = page.glyphs.map { it.copy(y = it.y + shift) },
+                    lines = page.lines.map { it.copy(y1 = it.y1 + shift, y2 = it.y2 + shift) },
+                )
+                assertTable(moved, if (loss == 0.0) upper + mondayPair("2_YY", "J") else upper)
+            }
+        }
+    }
+
+    @Test
+    fun displacedHeadingSegmentsLeaveTheUpperLessonAndJointPeriodsIntact() {
+        val page = boundaryTable()
+        val base = page.lines.filterNot { it == h(100.0) || it == h(160.0) }.map {
+            if (it.vertical && it.y1 == 100.0) it.copy(y1 = 80.0) else it
+        } + listOf(
+            horizontal(10.0, 160.0, 180.0), horizontal(180.0, 140.0, 220.0), horizontal(220.0, 160.0, 1100.0),
+            horizontal(100.0, 120.0, 140.0),
+        )
+        val glyphs = page.glyphs + text("1コマ", 104.0, 90.0) + text("1コマ目", 264.0, 90.0) +
+            text("P", 184.0, 120.0) + text("J", 184.0, 180.0) + text("T", 104.0, 110.0)
+        val extra = mondayPair("1_ZZ", "P") + mondayPair("1_ZZ", "J") + mondayPair("2_YY", "J")
+        val expected = boundaryLessons().toMutableList().apply {
+            add(1, PDFLesson("1_ZZ", 1, 2, TimetableLessonNames("T"), "T", 1))
+            add(0, PDFLesson("1_ZZ", 1, 1, TimetableLessonNames("T"), "T", 1))
+        }
+        for (offset in listOf(-1.25, 1.25)) for (gap in listOf(110.0, 270.0, 420.0)) {
+            val left = horizontal(100.0, 100.0, gap - 2)
+            val right = horizontal(gap + 2, 100 + offset, 900.0)
+            val variants = if (gap == 420.0) listOf(listOf(left), listOf(right), listOf(left, right)) else listOf(listOf(left, right))
+            for (rules in variants) {
+                val actual = parse(page.copy(lines = base + rules, glyphs = glyphs)).lessons
+                assertEquals((expected + extra).sortedWith(compareBy({ it.className }, { it.weekday }, { it.period })), actual)
+            }
+        }
+    }
+
+    @Test
+    fun partialAndDisplacedLessonDividersDoNotDefineAHeadingBand() {
+        val page = boundaryTable()
+        for (start in listOf(100.0, 120.0)) {
+            val lines = page.lines + horizontal(start, 125.0, 419.0) + horizontal(421.0, 126.25, 900.0)
+            val glyphs = page.glyphs + text("T", 184.0, 112.0) + text("P", 184.0, 142.0)
+            assertTable(page.copy(lines = lines, glyphs = glyphs), mondayPair("1_ZZ", "T") + mondayPair("1_ZZ", "P"))
+        }
+    }
+
+    /** Count source inspections so a quadratic regression fails before exhausting the test timeout. */
+    private class CountedRules(private val source: List<PDFRule>) : AbstractList<PDFRule>() {
+        override val size get() = source.size
+        var reads = 0
+            private set
+
+        override fun get(index: Int): PDFRule {
+            check(++reads <= size * 8) { "Repeated page scan" }
+            return source[index]
+        }
+    }
+
+    @Test
+    fun repeatedAndCloselySpacedRulesNeedOnlyBoundedPageScans() {
+        val page = boundaryTable()
+        val glyphs = page.glyphs.map { if (it.cy == 250.0) it.copy(y = 237.0) else it }
+        for (count in listOf(1000, 10000, 90000, 100_000 - page.lines.size - 1)) for (distinct in listOf(false, true)) {
+            val extra = List(count) { horizontal(100.0, 260.0 + if (distinct) it / 10000.0 else 0.0, 900.0) }
+            val rules = CountedRules(extra + horizontal(100.0, 250.0, 900.0) + page.lines)
+            assertTable(page.copy(lines = rules, glyphs = glyphs), emptyList())
+            assertTrue(rules.reads <= 8 * rules.size)
+        }
+    }
+
+    private fun subdividedTable(count: Int, padding: Int): PDFPageLayout {
+        val page = boundaryTable()
+        val end = 270.0 + count * 3
+        val lines = List(padding) { horizontal(100.0, 250.0, 900.0) } +
+            List(count) { horizontal(100.0, 260.0 + it * 3, 900.0) } +
+            page.lines.filterNot { it == h(280.0) }.map {
+                if (it.vertical && it.y2 == 280.0) it.copy(y2 = end) else it
+            } + listOf(
+                v(200.0, 220.0, end - 13), h(end), horizontal(100.0, end + 2, 900.0),
+                v(100.0, end + 2, end + 20), v(900.0, end + 2, end + 20), horizontal(100.0, end + 20, 900.0),
+            )
+        val glyphs = page.glyphs.map { if (it.cy == 250.0) it.copy(y = 237.0) else it } +
+            text("Q", 184.0, end - 6) + text("NOTE", 184.0, end + 10)
+        return page.copy(height = 4000.0, lines = lines, glyphs = glyphs)
+    }
+
+    @Test
+    fun manySubdivisionsReachTheMergedLessonAndStopBeforeTheNote() {
+        for (count in listOf(300, 1000)) {
+            val page = subdividedTable(count, 98000)
+            val rules = CountedRules(page.lines)
+            assertTable(page.copy(lines = rules), mondayPair("AI_3", "Q"))
+            assertTrue(rules.reads <= 8 * rules.size)
+        }
+    }
+
+    @Test
+    fun cancellationEscapesBothIndexConstructionAndTheLastRowWalk() {
+        val page = subdividedTable(1000, 0)
+        // The first period alone has 1,000 connected subdivisions.
+        for (stop in listOf(10, 1700)) {
+            var checks = 0
+            val error = assertFailsWith<PDFParseError> {
+                parse(page) {
+                    if (++checks == stop) throw PDFParseError(PDFParseError.Code.cancelled)
+                }
+            }
+            assertEquals(PDFParseError.Code.cancelled, error.code)
+            assertEquals(stop, checks)
+        }
     }
 
     @Test

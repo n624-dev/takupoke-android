@@ -126,7 +126,7 @@ data class PDFAnalysis(
     val failedUpgradeVersion: Int? = null,
 ) {
     companion object {
-        const val parserVersion = 37
+        const val parserVersion = 38
 
         // Timetable fixes must not ask users to reparse an unchanged calendar.
         fun currentVersion(kind: MaterialKind): Int = if (kind == MaterialKind.events) 4 else parserVersion
