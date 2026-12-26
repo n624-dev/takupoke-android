@@ -32,6 +32,8 @@ data class CountdownState(
     val classProgressUnavailable: Boolean = false,
     /** Every card that can have reminders; null before the first update. */
     val notificationCards: Map<CountdownNoticeTarget, CountdownCard>? = null,
+    /** Includes exams hidden by fixed registrations, which still determine the next automatic exam. */
+    val automaticCandidates: List<CountdownCard> = emptyList(),
 ) {
     @Suppress("EnumEntryName")
     enum class StorageState { unloaded, ready, unavailable, corrupt }
@@ -291,6 +293,7 @@ class CountdownModel(
         change {
             it.copy(
                 cards = CountdownCard.sorted(fixed + listOfNotNull(displayed), today),
+                automaticCandidates = evaluated.cards.ordered,
                 day = today,
                 publicEvents = index.events,
                 automaticSchoolExams = evaluated.schoolExams,
@@ -372,6 +375,7 @@ class CountdownModel(
         change { state ->
             state.copy(
                 cards = state.cards.filter { !it.isPrivate },
+                automaticCandidates = state.automaticCandidates.filter { !it.isPrivate },
                 automaticProgress = state.automaticProgress?.takeIf { !it.key.isPrivate },
                 notificationCards = state.notificationCards?.filterValues { !it.isPrivate },
             )

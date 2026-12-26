@@ -1,22 +1,19 @@
 package jp.n624.takupoke.android.widget
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import jp.n624.takupoke.core.widget.WidgetAppGroup
-import jp.n624.takupoke.core.widget.WidgetSnapshot
 import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
 import jp.n624.takupoke.core.widget.WidgetSnapshotPublication
 import java.io.File
-import java.io.IOException
-import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,14 +22,10 @@ import kotlinx.coroutines.withContext
 /** The file the widgets read. Only the app writes it, and it is never backed up. */
 @SuppressLint("StaticFieldLeak") // Only the application context is kept.
 object WidgetSnapshotStore {
-    /** What the widgets draw; a running Glance session follows it. */
-    internal data class Shown(val snapshot: WidgetSnapshot?, val at: Instant)
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val publication = WidgetSnapshotPublication<WidgetSnapshotBuilder.Input>()
     private val drawing = Mutex()
-    private val mutable = MutableStateFlow(Shown(null, Instant.EPOCH))
-    internal val shown: StateFlow<Shown> = mutable
+    internal val shown = publication.shown
     private var context: Context? = null
 
     /** Call it in Application.onCreate, after the language is set. */
@@ -41,6 +34,9 @@ object WidgetSnapshotStore {
         if (this.context != null) return
         val application = context.applicationContext
         this.context = application
+        scope.launch(Dispatchers.IO) {
+            if (publication.hasPendingRemoval(file(application))) refresh(application)
+        }
         var night = night(application.resources.configuration)
         application.registerComponentCallbacks(object : ComponentCallbacks {
             // Before Android 12 a widget's text keeps the colors it was drawn with.
@@ -59,6 +55,9 @@ object WidgetSnapshotStore {
 
     private fun file(context: Context) = File(context.noBackupFilesDir, WidgetAppGroup.fileName)
 
+    private fun calendarAllowed(context: Context) =
+        context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
     /** Drops a build that is still running, because its data changed. `forgetRevision` makes the next one write again. */
     fun invalidate(forgetRevision: Boolean = false) {
         publication.invalidate(forgetRevision)
@@ -75,10 +74,13 @@ object WidgetSnapshotStore {
             WidgetSnapshotBuilder.Outcome.NoClass -> remove()
             is WidgetSnapshotBuilder.Outcome.Ready -> {
                 val generation = publication.invalidate()
-                val changed = withContext(Dispatchers.Default) {
+                val changed = withContext(Dispatchers.IO) {
                     val file = file(context)
-                    val data = publication.prepare(outcome.input, file, generation) { outcome.input.build() }
-                    data != null && stillCurrent() && publication.publish(data, outcome.input, file, generation)
+                    val input = if (outcome.input.personal != null && !calendarAllowed(context)) {
+                        outcome.input.copy(personal = null)
+                    } else outcome.input
+                    val data = publication.prepare(input, file, generation) { input.build() } ?: return@withContext false
+                    withContext(Dispatchers.Main.immediate) { stillCurrent() } && publication.publish(data, input, file, generation)
                 }
                 if (changed) refresh(context)
             }
@@ -96,10 +98,8 @@ object WidgetSnapshotStore {
     /** Takes only the calendar events out, at once: the user turned them off or withdrew the access. */
     fun removePersonalEvents() {
         val context = context ?: return
-        val changed = publication.rewrite(file(context)) { data ->
-            WidgetAppGroup.decode(data)?.withoutPersonalEvents()?.let(WidgetAppGroup::encode)
-        }
-        if (changed) refresh(context)
+        publication.hidePersonalEvents(file(context))
+        refresh(context)
     }
 
     /** Reads the file again and draws every widget for the present time. */
@@ -107,16 +107,11 @@ object WidgetSnapshotStore {
         drawing.withLock {
             load(context)
             WidgetUpdates.redraw(context)
-            WidgetUpdates.schedule(context, mutable.value.snapshot)
+            WidgetUpdates.schedule(context, shown.value.snapshot)
         }
     }
 
     internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
-        val data = try {
-            file(context).readBytes()
-        } catch (_: IOException) {
-            null
-        }
-        mutable.value = Shown(data?.let(WidgetAppGroup::decode), Instant.now())
+        publication.load(file(context)) { calendarAllowed(context) }
     }
 }
