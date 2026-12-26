@@ -194,10 +194,14 @@ internal fun returnClassRows(
     val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
     val rules = page.lines.filter { it.horizontal }
 
-    // Checked at the periods, because exports interrupt a row border at the thick lines between the days.
+    // Exports interrupt a row border at the thick lines between the days, so each day is followed on its own.
     fun endsRow(y: Double): Boolean {
-        val border = rules.filter { abs(it.y1 - y) <= 0.5 }
-        return periods.all { period -> border.any { it.x1 - 2 <= period.cx && period.cx <= it.x2 + 2 } }
+        val border = rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }
+        return periods.chunked(8).all { day ->
+            var reached = day.first().cx
+            for (rule in border) if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+            reached >= day.last().cx
+        }
     }
 
     fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
