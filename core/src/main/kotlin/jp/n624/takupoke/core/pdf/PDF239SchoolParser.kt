@@ -196,7 +196,9 @@ object PDF239SchoolParser {
         val bottoms = header.map { rules(it.cx).minOrNull() ?: row.bottom }
         val common = bottoms.sorted()[bottoms.size / 2]
         return bottoms.mapIndexed { column, first ->
-            if (first >= common || first == row.bottom) return@mapIndexed row.copy(bottom = first)
+            // Below the common rule, only a lesson beside the class label still belongs to the row.
+            val beyond = first >= common
+            if (first == row.bottom || beyond && first > row.bottom - 2) return@mapIndexed row.copy(bottom = first)
             val x = header[column].cx
             // Keep blank subdivisions down to the shared rule, even with separately drawn cell borders.
             val shared = rules(x).any { abs(it - common) <= 0.8 }
@@ -216,13 +218,14 @@ object PDF239SchoolParser {
                 grid.page.lines.any { it.vertical && it.x1 == edge && it.y1 < bottom && it.y2 >= bottom - 1 }
             }
             // Neighbouring columns can end higher, but anything clearly below them and the class label is a separate box.
-            val limit = if (shared) row.bottom + 0.8 else maxOf(common + 10, row.bottom + 0.8)
+            val limit = if (shared || beyond) row.bottom + 0.8 else maxOf(common + 10, row.bottom + 0.8)
             val candidates = rules(x).filter { it > first && it <= limit && reaches(it) }.sorted().toList()
             val lowest = candidates.lastOrNull()
                 ?.let { end -> grid.glyphs(period.copy(top = first, bottom = end)).maxOfOrNull { it.cy } }
             val bottom = candidates.firstOrNull { lowest != null && it > lowest }
-            if (shared && reaches(common)) return@mapIndexed row.copy(bottom = maxOf(common, bottom ?: common))
+            if (shared && reaches(common)) return@mapIndexed row.copy(bottom = maxOf(common, bottom ?: first))
             if (bottom != null) return@mapIndexed row.copy(bottom = bottom)
+            if (beyond) return@mapIndexed row.copy(bottom = first)
             // A lesson cell can start above the end of the class label and close below it.
             val straddling = if (row.bottom - first < 2) null else try {
                 grid.box(x, (first + row.bottom) / 2).takeIf { grid.glyphs(it).isNotEmpty() }
