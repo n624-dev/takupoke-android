@@ -76,7 +76,6 @@ private class TakenBack(
         } else {
             val key = record.originalRowFingerprint ?: record.rawText
             if (sourceRows[key]?.singleOrNull() == null) return false
-            if (record.originalRowFingerprint == null && record.hasEmbeddedSeparator()) return false
             uniqueOriginalRows[key] ?: return false
         }
         val sameSelection = analysis.sourceSelectionIdentity != null &&
@@ -92,9 +91,6 @@ private class TakenBack(
         else current.originalRowFingerprint == record.originalRowFingerprint
         return matches && (current.changeDate != record.changeDate || current.period != record.period)
     }
-
-    private fun ScheduleChange.hasEmbeddedSeparator() =
-        listOf(beforeSubject, afterSubject, teacher, room, note, period, changeKind.orEmpty()).any { " | " in it }
 }
 
 /** An older edition only fills periods that no newer edition has filled. */

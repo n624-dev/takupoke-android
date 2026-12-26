@@ -389,11 +389,13 @@ class ChangeLibraryTest {
 
     @Test
     fun legacyResetFollowsOnlyUniqueRowsFromTheSameSelectionAndYear() = library { root, library ->
+        // An unused heading and a corrected value may contain the characters that join the older text.
+        val headings = header + "予備:欄"
         val pending = listOf("3", "全", "2032/6/4", "1", "架空科目A")
         fun lesson(subject: String) = listOf("3", "ZZ", "2032/6/4", "2", subject)
         val lessons = listOf("架空科目B", "架空科目C", "架空科目D", "架空科目E", "架空科目F").map(::lesson)
-        library.acquire(workbook(listOf(header, pending) + lessons), "first")
-        library.save(library.changeEditor(year), (3..7).associateWith { values(3 to "1") })
+        library.acquire(workbook(listOf(headings, pending) + lessons), "first")
+        library.save(library.changeEditor(year), (3..7).associateWith { values(3 to "1") } + (3 to values(3 to "1", 4 to "架空 | 科目B")))
         val prior = assertNotNull(library.state.changeAnalysis)
         val edition = RetainedChangeEdition(
             prior.sourceDigest, prior.sourceName, 17, year, prior.parsedAt, personalSourceIdentity = prior.personalSourceIdentity,
@@ -404,7 +406,7 @@ class ChangeLibraryTest {
             edition.copy(personalSourceIdentity = "another", records = listOf(prior.records[4])),
         )
         library.save(library.changeEditor(year), emptyMap())
-        val next = listOf(header) + lessons + listOf(lessons[1], pending.dropLast(1) + "架空科目G")
+        val next = listOf(headings) + lessons + listOf(lessons[1], pending.dropLast(1) + "架空科目G")
         library.acquire(workbook(next), "second")
         library.save(library.changeEditor(year), emptyMap(), manual = false)
         val legacy = assertNotNull(library.state.changeAnalysis).copy(

@@ -111,13 +111,14 @@ object PDF239SchoolParser {
             for ((column, heading) in header.withIndex()) {
                 check()
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
-                for (box in cells(grid, row, heading.cx)) {
+                val boxes = cells(grid, row, heading.cx)
+                for (box in boxes) {
                     regions += box
                     val entries = lessons(grid, box, name, slot)
                     if (entries.isEmpty()) continue
                     lessonCount += entries.size
                     if (lessonCount > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
-                    output += LessonCell(column, box, row, entries)
+                    output += LessonCell(column, box, row, boxes, entries)
                 }
             }
             fullScopeProven = fullScopeProven && rightEdge != null && provenSlots.size <= maximumRecords - header.size &&
@@ -130,16 +131,19 @@ object PDF239SchoolParser {
         return lessons to provenSlots.takeIf { fullScopeProven }
     }
 
-    private class LessonCell(val column: Int, val box: PDFBox, val row: PDFBox, val entries: List<PDFLesson>) {
+    private class LessonCell(
+        val column: Int, val box: PDFBox, val row: PDFBox, boxes: List<PDFBox>, val entries: List<PDFLesson>,
+    ) {
+        private val height = row.bottom - row.top
         private val overlap = minOf(row.bottom, box.bottom) - maxOf(row.top, box.top)
+        private val coversHalf = overlap * 2 >= height || overlap * 2 >= box.bottom - box.top
 
-        private val coversHalf = overlap * 2 >= row.bottom - row.top || overlap * 2 >= box.bottom - box.top
+        /** Whether this is about as high as the other parts of a divided row, so that a joint lesson can belong here. */
+        private val isPart: Boolean = boxes.filter { it != box && it.top >= row.top - 1 && it.bottom <= row.bottom + 1 }
+            .let { parts -> parts.size > 1 && overlap * 4 >= parts.minOf { it.bottom - it.top } * 3 }
 
-        /**
-         * Reaches slightly in from an adjacent class that keeps the lesson. A joint lesson takes at least one part of a
-         * divided row, so a larger share stays with both classes.
-         */
-        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && overlap * 4 < row.bottom - row.top && claims.any {
+        /** Reaches in only because the class and lesson lines differ, while the adjacent class keeps the lesson. */
+        fun isSpillover(claims: List<LessonCell>): Boolean = !coversHalf && !isPart && overlap * 3 < height && claims.any {
             it.coversHalf && (row.bottom == it.row.top || row.top == it.row.bottom)
         }
     }

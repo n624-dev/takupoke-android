@@ -179,6 +179,21 @@ class TimetablePDFTest {
         }
     }
 
+    @Test
+    fun aShiftedLineBesideAShortRowKeepsItsFreePeriod() {
+        val page = boundaryTable()
+        // The middle row is 40 high. Its class label and lessons move with it.
+        val short = page.copy(
+            lines = page.lines.map { if (it == h(220.0)) h(200.0) else it },
+            glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 5) else it },
+        )
+        for (offset in listOf(-11, 11)) {
+            val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
+            assertNull(result.strictTimetableSlots)
+            assertEquals(boundaryLessons(), result.lessons)
+        }
+    }
+
     @TestFactory
     fun textBetweenTheTwoLinesBelongsToItsPrintedCell(): List<DynamicTest> =
         listOf("A" to 8, "B" to -8).map { (subject, offset) ->
@@ -278,6 +293,17 @@ class TimetablePDFTest {
         ))
         val split = (mondayPair("2_YY", "P") + mondayPair("2_YY", "Q")).sortedBy { it.period }
         assertMondayPair(result, split)
+    }
+
+    @Test
+    fun aLineShiftedIntoASplitRowDoesNotAddTheUpperLesson() {
+        val page = boundaryTable().shiftBoundary(160.0, 11, 100.0, 220.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 194.0, 220.0, 194.0),
+            glyphs = page.glyphs + text("P", 184.0, 182.0) + text("Q", 184.0, 207.0) + text("R", 184.0, 130.0),
+        ))
+        val split = (mondayPair("2_YY", "P") + mondayPair("2_YY", "Q")).sortedBy { it.period }
+        assertMondayPair(result, mondayPair("1_ZZ", "R") + split)
     }
 
     @Test

@@ -156,16 +156,11 @@ private class TargetDecisions(
             previous.retainedRecords.any { edition -> edition.records.any { it.originalRowFingerprint == null } }
         if (!legacy) return originals
 
-        // Old records only have labelled text. A repeated label or literal separator loses the cell boundaries.
-        val labels = originalHeaders ?: headers
-        val titles = labels.indices.map { ChangeNormalizer.columnTitle(labels, it) }
-        if (titles.distinct().size != titles.size || titles.any { " | " in it || ':' in it }) return originals
+        // Older records only have the joined text.
         val byText = rowIDs.groupBy {
             check()
-            ChangeNormalizer.originalText(rows[it - 1], labels)
-        }.filterValues { matches ->
-            matches.size == 1 && rows[matches.single() - 1].none { " | " in it }
-        }.mapValues { it.value.single() }
+            ChangeNormalizer.originalText(rows[it - 1], originalHeaders ?: headers)
+        }.filterValues { it.size == 1 }.mapValues { it.value.single() }
         return originals + byText
     }
 
