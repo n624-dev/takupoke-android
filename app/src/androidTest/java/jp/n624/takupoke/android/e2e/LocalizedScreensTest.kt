@@ -100,7 +100,7 @@ class LocalizedScreensTest {
 
     private fun tab(id: String) = compose.onNodeWithTag("tab-$id").performClick().assertIsSelected()
     private fun back() = compose.onNodeWithContentDescription(tr("戻る")).performClick()
-    private fun select(key: String) = compose.onNode(hasText(tr(key)) and hasClickAction() and !isToggleable())
+    private fun select(key: String) = compose.onNode(hasText(tr(key)) and hasClickAction() and !isToggleable() and !isSelectable())
         .performScrollTo().performClick()
     private fun title(key: String) = compose.onNode(hasText(tr(key)) and heading, true).assertIsDisplayed()
     private fun option(value: String) = compose.onNode(hasText(value) and hasAnyAncestor(isPopup())).performScrollTo().performClick()
@@ -251,7 +251,8 @@ class LocalizedScreensTest {
             when (step) {
                 1 -> title("データを取得")
                 2 -> compose.onNodeWithTag("material-row-changes").assertIsEnabled()
-                3 -> compose.onNodeWithTag("class-primary").assert(hasText("2-CN"))
+                3 -> compose.onNodeWithTag("class-primary")
+                    .assert(hasText(tr("%@（保存済み・現在の資料に該当なし）", "2-CN")))
                 4 -> title("通知")
             }
             compose.onNodeWithText(if (step < 4) "Next" else "Set Up Later").performClick()

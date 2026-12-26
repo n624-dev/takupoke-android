@@ -198,7 +198,7 @@ class SavedFilesFlowTest {
                     compose.tap(hasText("架空返却1"))
                     detail(hasTestTag("return-positions-get"))
                     compose.tap("return-positions-get")
-                    compose.await(hasText(tr("PDFを読み取れませんでした。")))
+                    compose.await(hasText(tr("PDFを読み取れませんでした。"), substring = true) and hasText("R421", substring = true))
                     compose.onNodeWithTag("return-positions-copy").assertDoesNotExist()
                     back()
                 }

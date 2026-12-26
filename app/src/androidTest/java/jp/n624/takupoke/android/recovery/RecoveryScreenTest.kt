@@ -2,6 +2,7 @@ package jp.n624.takupoke.android.recovery
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.MessageDigest
@@ -223,7 +224,11 @@ class RecoveryScreenTest {
         visible("2026年4月1日 · 1・2限")
         visible("架空科目甲")
         visible("教員: 架空教員乙 / 教室: 架空教室丙")
-        visible("08:00〜09:20")
+        // The empty cells of the other days show the same clock.
+        val clock = compose.onAllNodesWithText("08:00〜09:20").onFirst().performScrollTo().assertIsDisplayed()
+        val teacher = compose.onNodeWithText("教員: 架空教員乙 / 教室: 架空教室丙").getUnclippedBoundsInRoot()
+        assertTrue(clock.getUnclippedBoundsInRoot().top >= teacher.bottom)
+        assertTrue(clock.getUnclippedBoundsInRoot().top - teacher.bottom < 16.dp)
         accept()
         assertEquals(listOf(1, 2), special!!.lessons.map { it.period })
         special!!.lessons.forEach {

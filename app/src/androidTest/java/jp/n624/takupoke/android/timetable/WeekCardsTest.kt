@@ -61,7 +61,7 @@ class WeekCardsTest {
     private fun lesson(period: Int, subject: String, weekday: Int = 1) =
         PDFLesson("3_IT", weekday, period, TimetableLessonNames(subject, "架空担当", "架空室"), "", 1)
     private fun event(index: Int, tag: String, weekday: Int? = null) = PDFSchoolEvent(
-        day(index).toString(), "全クラス", "架空$tag$index", 1, apiTag = tag,
+        day(index).toString(), "全クラス", "架空${tag.substringBefore('（')}$index", 1, apiTag = tag,
         classification = when {
             weekday != null -> PDFEventClassification(PDFEventClassification.EventType.weekdayOverride, weekday)
             tag == "行事（授業なし）" -> PDFEventClassification(PDFEventClassification.EventType.noClass)
@@ -126,7 +126,12 @@ class WeekCardsTest {
     private fun card(subject: String) = compose.onNode(cards and hasContentDescription("科目、$subject、", substring = true))
     // The labels are intentionally silent in the merged tree. Measure each line before clipping.
     private fun checkLines(subject: String) {
-        val match = cards and hasContentDescription("科目、$subject、", substring = true)
+        // The neighbouring weeks are hidden only in the merged tree.
+        val inWeek = SemanticsMatcher("card of the shown week") { node ->
+            val tag = node.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
+            (0..6).any { tag.startsWith("timetable-card-${state.week.plusDays(it.toLong())}-") }
+        }
+        val match = inWeek and hasContentDescription("科目、$subject、", substring = true)
         val box = compose.onNode(match, useUnmergedTree = true).fetchSemanticsNode()
         val inset = with(compose.density) { 2.dp.toPx() } - 1
         assertTrue(subject, box.children.isNotEmpty())
@@ -168,7 +173,7 @@ class WeekCardsTest {
                 node("timetable-card-${day(index)}-2").assertDoesNotExist()
             }
             node("timetable-day-${day(6)}").performScrollTo().assertIsDisplayed()
-            node("timetable-event-架空行事（授業なし）6").assertContentDescriptionEquals("架空行事（授業なし）6")
+            node("timetable-event-架空行事6").assertContentDescriptionEquals("架空行事6")
         }
         for ((index, subject) in subjects) {
             compose.tap(cards and hasContentDescription("科目、$subject、", substring = true))
@@ -253,14 +258,14 @@ class WeekCardsTest {
                 for (index in 0..4) {
                     assertEquals(base * factor, header(index).size.width.toFloat(), 1.5f)
                     assertEquals(header(0).positionInRoot.y, header(index).positionInRoot.y, 1f)
-                    val body = if (holiday) node("timetable-event-架空行事（授業なし）$index")
+                    val body = if (holiday) node("timetable-event-架空行事$index")
                         else if (index == 0) card("架空1") else node("timetable-empty-${day(index)}-1")
                     val top = body.fetchSemanticsNode().positionInRoot.y
-                    val first = if (holiday) node("timetable-event-架空行事（授業なし）0") else node("timetable-period-1")
+                    val first = if (holiday) node("timetable-event-架空行事0") else node("timetable-period-1")
                     assertEquals(first.fetchSemanticsNode().positionInRoot.y, top, 1f)
                     assertTrue(header(index).positionInRoot.y + header(index).size.height <= top)
                     if (holiday) {
-                        val size = node("timetable-event-架空行事（授業なし）$index").fetchSemanticsNode().size
+                        val size = node("timetable-event-架空行事$index").fetchSemanticsNode().size
                         assertEquals(header(index).size.width, size.width)
                         assertEquals(with(compose.density) { 72.dp.toPx() } * factor, size.height.toFloat(), 1f)
                     }

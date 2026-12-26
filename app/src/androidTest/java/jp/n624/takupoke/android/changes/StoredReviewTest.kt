@@ -80,7 +80,7 @@ class StoredReviewTest {
             AppContent(app.data) {
                 CompositionLocalProvider(LocalNavigator provides remember { Navigator() }) {
                     val legacy = page == "legacy" || page == "pdf"
-                    val pdf = PDFAnalysis(version = PDFAnalysis.parserVersion - if (legacy) 1 else 0,
+                    val pdf = PDFAnalysis(version = if (page == "pdf") 2 else PDFAnalysis.parserVersion - if (legacy) 1 else 0,
                         kind = MaterialKind.timetable, sourceDigest = "sample", sourceName = "sample.pdf",
                         parsedAt = Instant.EPOCH, schoolYear = 2032, term = if (legacy) null else "前期",
                         lessons = listOf(PDFLesson("3_IT", 1, 1, TimetableLessonNames("架空通常"), "", 1)),

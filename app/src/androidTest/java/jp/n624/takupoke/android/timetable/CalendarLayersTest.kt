@@ -173,10 +173,13 @@ class CalendarLayersTest {
             compose.onNodeWithContentDescription("閉じる").performClick()
         }
         val height = header.fetchSemanticsNode().size.height
+        compose.scrollList("timetable-list", hasTestTag("timetable-layer-personal"))
         compose.onNodeWithTag("timetable-layer-personal").performClick()
         week(0)
         assertTrue(header.fetchSemanticsNode().size.height > height)
+        compose.scrollList("timetable-list", hasTestTag("timetable-layer-changes"))
         compose.onNodeWithTag("timetable-layer-changes").assertIsSelected()
+        compose.scrollList("timetable-list", hasTestTag("timetable-layer-personal"))
         compose.onNodeWithTag("timetable-layer-personal").performClick()
         page.value = "home"
         compose.onNodeWithTag("personal-event-row").assertDoesNotExist()
