@@ -223,12 +223,12 @@ object PDF239SchoolParser {
             val bottom = candidates.firstOrNull { lowest != null && it > lowest }
             if (bottom != null) return@mapIndexed row.copy(bottom = bottom)
             // A lesson cell can start above the end of the class label and close below it.
-            val straddles = row.bottom - first >= 2 && try {
-                grid.glyphs(grid.box(x, (first + row.bottom) / 2)).isNotEmpty()
+            val straddling = if (row.bottom - first < 2) null else try {
+                grid.box(x, (first + row.bottom) / 2).takeIf { grid.glyphs(it).isNotEmpty() }
             } catch (_: PDFParseError) {
-                false
+                null
             }
-            if (straddles) row else row.copy(bottom = first)
+            row.copy(bottom = straddling?.let { minOf(it.bottom, row.bottom) } ?: first)
         }
     }
 
