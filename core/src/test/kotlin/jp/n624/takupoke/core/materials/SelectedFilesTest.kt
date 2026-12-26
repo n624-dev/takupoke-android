@@ -66,10 +66,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 
 /** Selecting, checking and removing files, from the provider to the saved state. All documents are invented. */
 class SelectedFilesTest {
@@ -1067,6 +1070,184 @@ class SelectedFilesTest {
         waitFor("new digest") { models.materials.state.value.record(MaterialKind.timetable)?.digest != before.digest }
         models.settle()
         assertEquals(2, provider.reads.get())
+    }
+
+    private fun Models.assertTimetable() {
+        val analysis = materials.state.value.library.pdfAnalyses.getValue("timetable")
+        assertEquals(assertNotNull(materials.state.value.record(MaterialKind.timetable)).digest, analysis.sourceDigest)
+        assertEquals(listOf(PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)), analysis.lessons)
+    }
+
+    @Test
+    fun cancellingBothModelsDropsTheManualRereadButRegistrationStillChecksOnce() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        models.selectExam()
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            onMain {
+                models.materials.setFileMonitoring(true)
+                models.materials.refresh(MaterialKind.timetable)
+                assertFalse(models.materials.state.value.busy)
+                models.specials.refresh(SpecialScheduleKind.exam)
+            }
+            waitFor("exam read") { provider.reads.get() == 3 }
+            onMain {
+                models.materials.cancelCurrentOperation()
+                models.specials.cancelCurrentOperation()
+                models.center.cancelRunning()
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertTrue(models.specials.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            registration.events.registered(true)
+            registration.events.registrationEnded()
+        }
+        waitFor("initial automatic check") {
+            models.files.pipeline.snapshot[Source.timetable]?.reason == FilePipeline.Reason.automatic
+        }
+        models.settle()
+        val timetable = models.files.diagnostics.snapshot.entries.filter {
+            it.source == Source.timetable && it.step == FileRefreshDiagnostics.Step.pipelineFinished
+        }
+        assertEquals(listOf(FilePipeline.Reason.selection, FilePipeline.Reason.automatic), timetable.map { it.reason })
+        assertEquals(4, provider.reads.get())
+        models.assertTimetable()
+        val exam = models.specials.state.value.records.getValue(SpecialScheduleKind.exam).analysis
+        assertEquals((1..6).toSet(), exam.periodTimes.keys)
+        assertEquals(listOf(SpecialScheduleLesson("2032-06-07", "3_1", 1, 1, 1, null, listOf("架空科目A"), 1)), exam.lessons)
+    }
+
+    @Test
+    fun cancellingWhileIdleDropsAnAutomaticReadBlockedByRegistration() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        onMain {
+            models.materials.setFileMonitoring(true)
+            registration.events.registered(true)
+        }
+        waitFor("automatic check queued") {
+            models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.delivered }
+        }
+        onMain {
+            assertFalse(models.materials.state.value.busy)
+            models.materials.cancelCurrentOperation()
+            registration.events.registrationEnded()
+        }
+        waitFor("registration ended") { !models.materials.fileMonitor.isRegistering(Source.timetable) }
+        models.settle()
+        assertEquals(1, provider.reads.get())
+        models.assertTimetable()
+    }
+
+    @Test
+    fun cancellingAnAutomaticReadRejectsOnlyTheOldProviderQuery() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        val model = models.materials
+        val before = assertNotNull(model.state.value.record(MaterialKind.timetable)).digest
+        provider.documents[TIMETABLE] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val metadata = CompletableDeferred<FileContentVersion?>()
+        val query = try {
+            onMain {
+                model.setFileMonitoring(true)
+                registration.events.registered(true)
+                registration.events.registrationEnded()
+            }
+            waitFor("automatic read") { provider.reads.get() == 2 }
+            onMain {
+                val change = registration.events.changed
+                val pending = models.files.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (FileContentChangeGate().shouldRefresh(metadata.await())) change()
+                }
+                model.cancelCurrentOperation()
+                pending
+            }
+        } finally {
+            gate.countDown()
+        }
+        models.settle()
+        assertTrue(model.state.value.operation.lastOperationWasCancelled)
+        onMain {
+            metadata.complete(null)
+            query.join()
+            delay(550)
+        }
+        assertEquals(2, provider.reads.get())
+        assertEquals(before, model.state.value.record(MaterialKind.timetable)?.digest)
+        assertEquals(1, models.files.diagnostics.snapshot.entries.count { it.step == FileRefreshDiagnostics.Step.scheduled })
+        onMain { registration.events.changed() }
+        waitFor("fresh notification") { model.state.value.record(MaterialKind.timetable)?.digest != before }
+        models.settle()
+        assertEquals(3, provider.reads.get())
+        assertEquals(FilePipeline.Reason.automatic, models.files.pipeline.snapshot[Source.timetable]?.reason)
+        models.assertTimetable()
+    }
+
+    @Test
+    fun cancellationDropsTheDebounceAndCallbacksStillWaitingForMain() = runTest {
+        val registration = Registration()
+        val delivered = mutableListOf<Source>()
+        val monitor = SelectedFileMonitor(this, FileRefreshDiagnostics(), { _, events ->
+            registration.also { it.events = events }
+        }) { delivered.add(it) }
+        monitor.update(listOf(SelectedFileSource(Source.timetable, TIMETABLE)))
+        monitor.setForeground(true)
+        registration.events.registered(true)
+        registration.events.registrationEnded()
+        monitor.discardPendingRefreshes()
+        testScheduler.advanceUntilIdle()
+        assertEquals(SelectedFileMonitor.Registration.registered, monitor.registrations.value[Source.timetable])
+        assertEquals(emptyList(), delivered)
+        registration.events.changed()
+        testScheduler.runCurrent()
+        registration.events.changed()
+        monitor.discardPendingRefreshes()
+        testScheduler.advanceUntilIdle()
+        assertEquals(emptyList(), delivered)
+        registration.events.changed()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(Source.timetable), delivered)
+    }
+
+    @Test
+    fun cancellationDropsTheCheckWaitingForATimedOutRegistrationToExit() = runTest {
+        val registration = Registration()
+        val delivered = mutableListOf<Source>()
+        val monitor = SelectedFileMonitor(this, FileRefreshDiagnostics(), { _, events ->
+            registration.also { it.events = events }
+        }) { delivered.add(it) }
+        monitor.update(listOf(SelectedFileSource(Source.timetable, TIMETABLE)))
+        monitor.setForeground(true)
+        testScheduler.advanceUntilIdle()
+        assertEquals(SelectedFileMonitor.Registration.timedOut, monitor.registrations.value[Source.timetable])
+        monitor.discardPendingRefreshes()
+        registration.events.registrationEnded()
+        testScheduler.advanceUntilIdle()
+        assertFalse(monitor.isRegistering(Source.timetable))
+        assertEquals(emptyList(), delivered)
+    }
+
+    @Test
+    fun discardingAnUnreadVersionAllowsANewNotificationWithoutForgettingTheSavedVersion() {
+        val gate = FileContentChangeGate()
+        val saved = FileContentVersion(1, 10)
+        val next = FileContentVersion(2, 10)
+        gate.record(saved)
+        assertTrue(gate.shouldRefresh(next))
+        gate.discardPendingRead()
+        assertFalse(gate.shouldRefresh(saved))
+        assertTrue(gate.shouldRefresh(next))
+        assertFalse(gate.shouldRefresh(next))
     }
 
     @Test

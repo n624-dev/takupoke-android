@@ -20,15 +20,43 @@ interface SelectedFileObserving {
 
     /** An operation ended, with or without reading this document. */
     fun refreshCompleted()
+
+    /** Release any version waiting for a read that was discarded. */
+    fun discardPendingChanges() {}
 }
 
 /** The three callbacks of an observation. They may come from any thread. */
 class ObservationEvents(
-    val changed: () -> Unit,
-    val registered: (Boolean) -> Unit,
+    private val scope: CoroutineScope,
+    private val onChange: () -> Unit,
+    private val onRegistered: (success: Boolean, current: Boolean) -> Unit,
     /** The registering call has really returned, also after a stop. */
     val registrationEnded: () -> Unit,
-)
+) {
+    /** Capture at notification arrival, before querying the provider. Retries keep the same callback. */
+    @Volatile
+    var changed = Change()
+        private set
+
+    inner class Change internal constructor() : () -> Unit {
+        override fun invoke() {
+            scope.launch {
+                if (changed === this@Change) onChange()
+            }
+        }
+    }
+
+    fun registered(success: Boolean) {
+        val captured = changed
+        scope.launch { onRegistered(success, captured === changed) }
+    }
+
+    @Synchronized
+    internal fun discardChanges(observer: SelectedFileObserving) {
+        changed = Change()
+        observer.discardPendingChanges()
+    }
+}
 
 typealias SelectedFileObservationFactory = (SelectedFileSource, ObservationEvents) -> SelectedFileObserving
 
@@ -45,10 +73,12 @@ class SelectedFileMonitor(
     @Suppress("EnumEntryName")
     enum class Registration { registering, registered, failed, timedOut, stopped }
 
+    private class Observation(val observer: SelectedFileObserving, val events: ObservationEvents)
+
     private var foreground = false
     private var suspended = false
     private var sources = mapOf<Source, SelectedFileSource>()
-    private val observations = mutableMapOf<Source, SelectedFileObserving>()
+    private val observations = mutableMapOf<Source, Observation>()
     private val notifications = mutableMapOf<Source, Job>()
     private val generations = mutableMapOf<Source, UUID>()
     private val registering = mutableMapOf<Source, UUID>()
@@ -107,12 +137,15 @@ class SelectedFileMonitor(
     }
 
     fun discardPendingRefreshes() {
+        observations.values.forEach { it.events.discardChanges(it.observer) }
+        checkAfterTimeout.clear()
+        restartAfterRegistration.replaceAll { _, _ -> false }
         notifications.values.forEach { it.cancel() }
         notifications.clear()
     }
 
     fun update(selected: List<SelectedFileSource>, retryFailedFor: Set<Source> = emptySet()) {
-        observations.values.forEach { it.refreshCompleted() }
+        observations.values.forEach { it.observer.refreshCompleted() }
         val previous = sources
         sources = selected.associateBy { it.id }
         for (id in previous.keys.filter { previous[it] != sources[it] }) {
@@ -148,20 +181,19 @@ class SelectedFileMonitor(
             return
         }
         val events = ObservationEvents(
-            changed = { scope.launch { schedule(id, generation) } },
-            registered = { success ->
-                scope.launch {
-                    if (foreground && !suspended && generations[id] == generation) {
-                        setState(id, if (success) Registration.registered else Registration.failed)
-                        // Size and modification time can stay the same while the app is away.
-                        if (initialRefresh) schedule(id, generation)
-                    }
+            scope = scope,
+            onChange = { schedule(id, generation) },
+            onRegistered = { success, current ->
+                if (foreground && !suspended && generations[id] == generation) {
+                    setState(id, if (success) Registration.registered else Registration.failed)
+                    // Size and modification time can stay the same while the app is away.
+                    if (initialRefresh && current) schedule(id, generation)
                 }
             },
             registrationEnded = { scope.launch { registrationFinished(id, generation) } },
         )
         val observation = factory(source, events)
-        observations[id] = observation
+        observations[id] = Observation(observation, events)
         registering[id] = generation
         deadlines[id] = scope.launch {
             waitForRegistration(id)
@@ -209,6 +241,6 @@ class SelectedFileMonitor(
         setState(id, state)
         deadlines.remove(id)?.cancel()
         notifications.remove(id)?.cancel()
-        observations.remove(id)?.stop()
+        observations.remove(id)?.observer?.stop()
     }
 }
