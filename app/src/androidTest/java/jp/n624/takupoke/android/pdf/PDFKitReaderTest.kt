@@ -112,7 +112,10 @@ class PDFKitReaderTest {
         failure(Branch.b065, Stage.paintVisibility) {
             withPDF("/G1 gs $drawn", editObject = { it.replace("/LW 4", "/D [[3 3]]") }) { PDFKitReader.readForRecovery(it, true) {} }
         }
-        failure(Branch.b028, Stage.contentTags) { recovery("$grid/Span << /ActualText (C) >> BDC $letters EMC") }
+        // The weekly timetable refuses every marked content, the other documents only replacement text.
+        val replaced = "$grid/Span << /ActualText (C) >> BDC $letters EMC"
+        failure(Branch.b282) { recovery(replaced) }
+        failure(Branch.b028, Stage.contentTags) { withPDF(replaced) { PDFKitReader.readForRecovery(it, false) {} } }
     }
 
     @Test
