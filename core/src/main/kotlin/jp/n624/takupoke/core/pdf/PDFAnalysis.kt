@@ -123,6 +123,7 @@ data class PDFAnalysis(
     val recovery: RecoveryAdopted? = null,
     /** Every cell the strict parser read, including blank ones; null when the full scope is not proven. */
     val strictTimetableSlots: List<PDFTimetableSlot>? = null,
+    val failedUpgradeVersion: Int? = null,
 ) {
     companion object {
         const val parserVersion = 35

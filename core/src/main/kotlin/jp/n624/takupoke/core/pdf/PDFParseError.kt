@@ -32,8 +32,7 @@ data class PDFParseAttempt(
             attemptVersion: Int?,
         ): Boolean {
             if (analysisDigest == digest && analysisVersion == parserVersion) return false
-            val final = failure != null && failure.code != PDFParseError.Code.cancelled && failure.code != PDFParseError.Code.storage
-            return !(final && attemptDigest == digest && attemptVersion == parserVersion)
+            return !(failure?.isTerminal == true && attemptDigest == digest && attemptVersion == parserVersion)
         }
     }
 }
@@ -137,6 +136,8 @@ data class PDFParseError(
             val title = if (trace == null) "TAKUPOKE-PDF-GEOMETRY-1" else "TAKUPOKE-PDF-TRACE-1"
             return title + "\n" + Json.encodeToString(serializer(), this)
         }
+
+    internal val isTerminal: Boolean get() = code != Code.cancelled && code != Code.storage
 
     val userMessage: String
         get() = tr(

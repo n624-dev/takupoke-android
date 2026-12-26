@@ -18,9 +18,12 @@ fun ChangeAnalysis.retainLastKnown(
     val undone = mutableSetOf<String>()
     if (previous.sourceDigest == sourceDigest) undone += previous.undonePersonalNoticeFingerprints.orEmpty()
     val unseen = UnseenPeriods(PendingChangeCoverage(pendingTargets))
+    val pendingRows = pendingTargets.mapTo(mutableSetOf()) { it.sourceRow }
+    val rejected = mutableSetOf<Change>()
     val current = records.map { Change.from(it) }.toSet()
 
     val retained = (listOf(previous.asEdition()) + previous.retainedRecords).mapNotNull { edition ->
+        val reinterpreted = edition.sourceDigest == sourceDigest && edition.parserVersion < version
         val sourceRows = decisions.sourceRows(edition, check)
         val kept = edition.records.mapNotNull { record ->
             check()
@@ -30,11 +33,20 @@ fun ChangeAnalysis.retainLastKnown(
                 undone += identity.fingerprint
                 return@mapNotNull null
             }
+            // Without a row number we cannot rule out the same obsolete assignment.
+            if (reinterpreted && record.personallyEdited != true && (record.sourceRow == null || record.sourceRow in pendingRows)) {
+                rejected += identity
+                return@mapNotNull null
+            }
             if (identity.fingerprint in undone || identity in current) null else unseen.take(record, identity)
         }
         if (kept.isEmpty()) null else edition.copy(records = kept)
     }
     if (retained.sumOf { it.records.size } > ChangeNormalizer.maximumRecords) throw ChangeParseError(ChangeParseError.Code.limit)
+    // Retire obsolete notification baselines only after giving other editions a chance to supply the same lesson.
+    for (identity in rejected) {
+        if (identity !in current && !unseen.hasKept(identity)) undone += identity.fingerprint
+    }
     return copy(
         retainedEditions = retained.ifEmpty { null },
         undonePersonalNoticeFingerprints = undone.sorted().ifEmpty { null },
@@ -106,6 +118,8 @@ private class UnseenPeriods(val coverage: PendingChangeCoverage) {
     // The identity keeps repeated rows apart and follows a row across file versions.
     private val periods = mutableMapOf<Change, MutableSet<Int>>()
     private val unreadable = mutableSetOf<Change>()
+
+    fun hasKept(identity: Change): Boolean = !periods[identity].isNullOrEmpty() || identity in unreadable
 
     fun take(record: ScheduleChange, identity: Change): ScheduleChange? {
         val affected = coverage.affectedTimetablePeriods(record)
