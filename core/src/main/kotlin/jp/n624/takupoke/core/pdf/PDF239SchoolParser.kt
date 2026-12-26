@@ -246,7 +246,8 @@ object PDF239SchoolParser {
      */
     private fun detachedBelow(grid: PDF239Grid, x: Double, cuts: List<Double>): Double? =
         cuts.zipWithNext().firstOrNull { (top, bottom) ->
-            if (bottom - top < 2) return@firstOrNull false
+            // The grid lets each border reach 0.8 points further than it is drawn.
+            if (bottom - top <= 1.6) return@firstOrNull false
             try {
                 val strip = grid.box(x, (top + bottom) / 2)
                 val lower = grid.box(x, bottom + 1)
@@ -254,7 +255,7 @@ object PDF239SchoolParser {
                 strip.left < lower.left - 0.5 && lower.right + 0.5 < strip.right &&
                     grid.glyphs(strip.copy(left = lower.left, right = lower.right)).isEmpty() &&
                     grid.page.lines.none { rule ->
-                        rule.horizontal && abs(rule.y1 - bottom) <= 0.5 && besides.any { rule.x1 <= it && it <= rule.x2 }
+                        rule.horizontal && abs(rule.y1 - bottom) <= 0.8 && besides.any { rule.x1 <= it && it <= rule.x2 }
                     }
             } catch (_: PDFParseError) {
                 false
