@@ -214,6 +214,9 @@ class TimetableComparisonTest {
         val totals = parsers.mapValues { linkedMapOf<String, Counts>() }
         val misses = mutableListOf<String>()
         val extras = mutableListOf<String>()
+        val both = parsers.mapValues { Counts() }
+        val rejections = mutableListOf<String>()
+        var lostFrom021 = 0
         var firstPlainFailure: Int? = null
         repeat(4000) { seed ->
             val sample = Sample(seed)
@@ -221,7 +224,8 @@ class TimetableComparisonTest {
             val results = parsers.mapValues { (version, parse) ->
                 val lessons = try {
                     parse(pages).lessons
-                } catch (_: PDFParseError) {
+                } catch (error: PDFParseError) {
+                    if (version == "present") rejections += "rejected seed=$seed ${sample.features} $error"
                     null
                 }
                 val result = Result(sample.truth, lessons)
@@ -232,12 +236,16 @@ class TimetableComparisonTest {
             }
             val current = results.getValue("present")
             val previous = results.getValue("v0.2.1")
+            if (!previous.rejected) {
+                for ((version, result) in results) both.getValue(version).add(result)
+                lostFrom021 += current.missing.count { it !in previous.missing }
+            }
             if (sample.features.isEmpty() && !current.exact && firstPlainFailure == null) firstPlainFailure = seed
             for (lesson in current.missing) {
                 if (misses.size == 12) break
                 if (lesson !in previous.missing) misses += sample.describe("missing", lesson)
             }
-            if (extras.size < 12) {
+            if (extras.size < 12 && !previous.rejected) {
                 val oldExtras = previous.extra.toMutableList()
                 for (lesson in current.extra) {
                     if (extras.size == 12) break
@@ -250,7 +258,9 @@ class TimetableComparisonTest {
             for ((version, buckets) in totals) {
                 for ((bucket, counts) in buckets) appendLine("COMPARE|$version|$bucket|$counts")
             }
-            for (example in (misses + extras).take(12)) appendLine("COMPARE|$example")
+            for ((version, counts) in both) appendLine("COMPARE|$version|READ_BY_021|$counts")
+            appendLine("COMPARE|lost from 0.2.1|$lostFrom021")
+            for (example in rejections + misses + extras) appendLine("COMPARE|$example")
         }
         File("build/compare.txt").writeText(report)
         print(report)
