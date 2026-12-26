@@ -328,7 +328,7 @@ class AppFlowTest {
 
     private fun probe(stage: String) {
         val nodes = compose.onAllNodes(hasTestTag("change-editor-field-0"), useUnmergedTree = true).fetchSemanticsNodes()
-        android.util.Log.i("DraftProbe", "$stage: ${nodes.map { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { "none" }.toString() + " focused=" + it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } + " " + it.boundsInRoot }}")
+        android.util.Log.i("DraftProbe", "$stage: ${nodes.map { it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { null }.toString() + " focused=" + it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } + " " + it.boundsInRoot }}")
     }
 
     private fun interruptedWorkbookDraft(): TestData {
