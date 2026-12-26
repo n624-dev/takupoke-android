@@ -334,6 +334,47 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun blankSubdivisionsDoNotShortenTheLastClassForOverlapChecks() {
+        val page = boundaryTable().shiftBoundary(220.0, 10, 180.0, 220.0)
+        val result = parse(page.copy(
+            lines = page.lines + PDFRule(180.0, 252.0, 220.0, 252.0),
+            glyphs = page.glyphs + text("R", 184.0, 190.0),
+        ))
+        assertMondayPair(result, mondayPair("2_YY", "R"))
+    }
+
+    @Test
+    fun notesBelowAShortPeriodStayOutsideTheLastClass() {
+        val page = boundaryTable()
+        val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+            PDFRule(10.0, 280.0, 100.0, 280.0), PDFRule(100.0, 290.0, 180.0, 290.0),
+            PDFRule(180.0, 280.0, 220.0, 280.0), PDFRule(220.0, 290.0, 900.0, 290.0),
+        )
+        val glyphs = page.glyphs + text("L", 224.0, 285.0) + text("NOTE", 184.0, 300.0)
+        val expected = (7..8).map { PDFLesson("AI_3", 1, it, TimetableLessonNames("L"), "L", 1) }
+        val base = PDFRule(180.0, 320.0, 220.0, 320.0)
+        for (notes in listOf(
+            emptyList(), listOf(base), listOf(base, v(180.0, 280.0, 320.0), v(220.0, 280.0, 320.0)),
+            listOf(base, PDFRule(180.0, 295.0, 220.0, 295.0), v(180.0, 295.0, 320.0), v(220.0, 295.0, 320.0)),
+        )) {
+            val result = parse(page.copy(lines = lines + notes, glyphs = glyphs))
+            val (extra, rest) = result.lessons.partition { it.weekday == 1 && it.period in 7..8 }
+            assertEquals(expected, extra)
+            assertEquals(boundaryLessons(), rest)
+        }
+    }
+
+    @Test
+    fun aLowerTableDoesNotExtendTheClassColumn() {
+        val page = boundaryTable()
+        for (top in listOf(280.0, 290.0)) {
+            val lines = page.lines + listOf(h(top), h(320.0), v(100.0, top, 320.0), v(900.0, top, 320.0))
+            val glyphs = page.glyphs + text("NOTE", 70.0, 300.0) + text("N", 184.0, 300.0)
+            assertEquals(boundaryLessons(), parse(page.copy(lines = lines, glyphs = glyphs)).lessons)
+        }
+    }
+
+    @Test
     fun aBlankBandBelowTheLastLessonsDoesNotCountAsAnotherPart() {
         val page = boundaryTable().shiftBoundary(220.0, 10, 100.0, 220.0)
         val lessons = page.copy(glyphs = page.glyphs + text("R", 184.0, 190.0))

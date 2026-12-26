@@ -18,7 +18,14 @@ fun ChangeAnalysis.retainLastKnown(
     val undone = mutableSetOf<String>()
     if (previous.sourceDigest == sourceDigest) undone += previous.undonePersonalNoticeFingerprints.orEmpty()
     val unseen = UnseenPeriods(PendingChangeCoverage(pendingTargets))
-    val pendingRows = pendingTargets.mapTo(mutableSetOf()) { it.sourceRow }
+    val pendingRows = pendingTargets.associateBy { it.sourceRow }
+    fun possiblyPending(record: ScheduleChange): Boolean {
+        val row = record.sourceRow ?: return true
+        val pending = pendingRows[row] ?: return false
+        // Older records cannot distinguish the same row number on different worksheets.
+        val fingerprint = record.originalRowFingerprint ?: return true
+        return pending.originalRowFingerprint == null || pending.originalRowFingerprint == fingerprint
+    }
     val rejected = mutableSetOf<Change>()
     val current = records.map { Change.from(it) }.toSet()
 
@@ -33,8 +40,7 @@ fun ChangeAnalysis.retainLastKnown(
                 undone += identity.fingerprint
                 return@mapNotNull null
             }
-            // Without a row number we cannot rule out the same obsolete assignment.
-            if (reinterpreted && record.personallyEdited != true && (record.sourceRow == null || record.sourceRow in pendingRows)) {
+            if (reinterpreted && record.personallyEdited != true && possiblyPending(record)) {
                 rejected += identity
                 return@mapNotNull null
             }

@@ -59,7 +59,7 @@ internal fun Caption(text: String, modifier: Modifier = Modifier) =
 
 /** One file's own check button with the check's progress or result. */
 @Composable
-fun SingleFileCheckSection(source: Source, disabled: Boolean) {
+fun SingleFileCheckSection(source: Source, disabled: Boolean, beforeCheck: () -> Boolean = { true }) {
     val center = LocalApplicationData.current.fileCheckCenter
     val state by center.state.collectAsState()
     val run = state.singleFiles[source]
@@ -67,7 +67,7 @@ fun SingleFileCheckSection(source: Source, disabled: Boolean) {
         tr("このファイルの更新を確認"),
         Modifier.testTag("file-check-single"),
         enabled = !disabled && run?.isFinished != false,
-    ) { center.check(source) }
+    ) { if (beforeCheck()) center.check(source) }
     if (run != null) FileCheckRunView(run)
 }
 

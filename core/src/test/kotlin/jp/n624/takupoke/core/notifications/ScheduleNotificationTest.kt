@@ -3,10 +3,13 @@ package jp.n624.takupoke.core.notifications
 import java.time.Instant
 import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeEditTable
 import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
 import jp.n624.takupoke.core.changes.ScheduleChange
+import jp.n624.takupoke.core.changes.SchoolClassCatalog
+import jp.n624.takupoke.core.changes.resolution
 import jp.n624.takupoke.core.changes.retainLastKnown
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.storageJson
@@ -73,6 +76,41 @@ class ScheduleNotificationTest {
             changeDocument = document, scope = ChangeScope(ChangeVisibility(changes, null), international = false),
             unresolved = result.unresolved.takeIf { it.isNotEmpty() }?.let { PendingChangeCoverage(it) },
         )
+    }
+
+    @Test fun anotherWorksheetsRetainedRowStillAnnouncesAConfirmedWithdrawal() {
+        val rows = listOf(header, listOf("3", "全", "2032/10/15", "1", "架空科目A"))
+        val table = ChangeEditTable("A", header, rows, headerRow = 1)
+        val defined = mapOf(2032 to SchoolClassCatalog.Edition(18, mapOf("3" to listOf("3_XY"))))
+        val first = ChangeAnalysis(
+            "same", "架空資料.xlsx", 2032, Instant.EPOCH, table.resolution(emptyMap(), 2032, editions = defined),
+        ).copy(version = 18)
+        fun pending(sheet: String) = ChangeAnalysis(
+            "same", "架空資料.xlsx", 2032, Instant.EPOCH, table.copy(sheet = sheet).resolution(emptyMap(), 2032),
+        )
+        val second = pending("B")
+        assertTrue(pending("A").retainLastKnown(first).hasOnlyUnresolvedTargets)
+        val legacy = first.copy(records = first.records.map { it.copy(originalRowFingerprint = null) })
+        assertTrue(second.retainLastKnown(legacy).hasOnlyUnresolvedTargets)
+        val old = second.copy(version = 18).retainLastKnown(first)
+        val saved = storageJson.encodeToString(ChangeAnalysis.serializer(), old)
+        val current = second.retainLastKnown(storageJson.decodeFromString<ChangeAnalysis>(saved))
+        assertEquals(first.records, current.retainedRecords.single().records)
+        assertNull(current.undonePersonalNoticeFingerprints)
+
+        val baseline = ScheduleNotificationSnapshot(
+            changes = PreparedChanges(first).changes, changeDocument = "same", changeParserVersion = old.version,
+        )
+        val upgraded = baseline.reconciling(
+            PreparedChanges(current).changes, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
+            changeDocument = "same", unresolved = PendingChangeCoverage(current.pendingTargets),
+            undonePersonalRows = current.undonePersonalNoticeFingerprints.orEmpty().toSet(),
+        )
+        assertNull(upgraded.changeNotice())
+        val withdrawn = upgraded.restored().reconciling(
+            emptySet(), emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false, changeDocument = "new",
+        )
+        assertEquals(1, withdrawn.changeNotice()?.count)
     }
 
     @Test fun rejectingAnObsoleteAssignmentDoesNotAnnounceALaterWithdrawal() {

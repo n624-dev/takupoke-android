@@ -87,8 +87,14 @@ object PDF239SchoolParser {
             null
         }
         val classBox = grid.box(first.left - 2, first.bottom + 20)
-        val bodyBottom = page.lines.filter { it.vertical && abs(it.x1 - classBox.right) < 0.3 }.maxOfOrNull { it.y2 }
-            ?: throw PDFParseError(Code.unsupported, page = 1, stage = Stage.gridColumn, branch = Branch.b379)
+        // A lower table can reuse the right border without a grade and class column beside it.
+        val verticals = page.lines.filter { it.vertical }
+        val bodyBottom = minOf(
+            verticals.filter { abs(it.x1 - classBox.right) < 0.3 }.maxOfOrNull { it.y2 }
+                ?: throw PDFParseError(Code.unsupported, page = 1, stage = Stage.gridColumn, branch = Branch.b379),
+            verticals.filter { classBox.left - 2 < it.x1 && it.x1 < classBox.right }.maxOf { it.y2 },
+            verticals.filter { it.x1 < classBox.left - 2 }.maxOfOrNull { it.y2 } ?: page.height,
+        )
         val classRows = PDF239Grid.rows(
             page.glyphs.filter { classBox.left < it.cx && it.cx < classBox.right && it.cy > first.bottom && it.cy < bodyBottom },
         )
@@ -108,16 +114,16 @@ object PDF239SchoolParser {
                 firstLessonRow(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y })
             } else classCell
             val last = classIndex == classRows.lastIndex
-            val lastRows = if (last && rightEdge != null) lastLessonRows(grid, row, header, rightEdge, y) else null
+            val lastRows = if (last) lastLessonRows(grid, row, header, y) else null
             val regions = mutableSetOf<PDFBox>()
             for ((column, heading) in header.withIndex()) {
                 check()
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
-                val regionsInPeriod = cells(grid, lastRows?.get(column) ?: row, heading.cx)
+                val periodRow = lastRows?.get(column) ?: row
+                val regionsInPeriod = cells(grid, periodRow, heading.cx)
                 regions += regionsInPeriod
                 // A shorter period can end above the common rule. Keep every occupied subdivision.
                 val boxes = if (last) regionsInPeriod.dropLastWhile { it.top > y && grid.glyphs(it).isEmpty() } else regionsInPeriod
-                val periodRow = if (last && boxes.isNotEmpty()) row.copy(bottom = boxes.last().bottom) else row
                 for (box in boxes) {
                     val entries = lessons(grid, box, name, slot)
                     if (entries.isEmpty()) continue
@@ -181,20 +187,31 @@ object PDF239SchoolParser {
         return if (days.distinct().size > 1) row.copy(top = bottom) else row
     }
 
-    private fun lastLessonRows(
-        grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelY: Double,
-    ): List<PDFBox>? {
-        // The class column can end either side of the lesson grid. A few periods may have internal dividers.
-        val limits = header.map { heading ->
-            val rules = grid.page.lines.filter { it.horizontal && it.x1 - 0.5 <= heading.cx && heading.cx <= it.x2 + 0.5 && it.y1 > labelY }
-            if (rules.isEmpty()) return null
-            rules.minOf { it.y1 } to rules.maxOf { it.y1 }
-        }
-        val common = limits.map { it.first }.sorted()[limits.size / 2]
-        val end = maxOf(common, row.bottom)
-        val lowest = grid.page.glyphs.filter { it.cx in row.right..right && it.cy in labelY..end }.maxOfOrNull { it.cy } ?: labelY
-        return limits.map { (first, last) ->
-            val bottom = if (first > lowest && common != row.bottom) first else minOf(last, end)
+    private fun lastLessonRows(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, labelY: Double): List<PDFBox> {
+        fun rules(x: Double) = grid.page.lines.asSequence()
+            .filter { it.horizontal && it.x1 - 0.5 <= x && x <= it.x2 + 0.5 && it.y1 > labelY }
+            .map { it.y1 }
+        val bottoms = header.map { rules(it.cx).minOrNull() ?: row.bottom }
+        val common = bottoms.sorted()[bottoms.size / 2]
+        return bottoms.mapIndexed { column, first ->
+            if (first >= common || first == row.bottom) return@mapIndexed row.copy(bottom = first)
+            val x = header[column].cx
+            // Keep blank subdivisions down to the shared rule, even with separately drawn cell borders.
+            val shared = rules(x).any { it == common }
+            val period = try {
+                grid.column(x, labelY)
+            } catch (_: PDFParseError) {
+                return@mapIndexed row.copy(bottom = first)
+            }
+            // A separate box may start exactly where this period ends.
+            fun continues(edge: Double) = grid.page.lines.any {
+                it.vertical && it.x1 == edge && (it.y1 < first || shared && it.y1 <= first + 0.8) && it.y2 > first
+            }
+            if (!continues(period.left) || !continues(period.right)) return@mapIndexed row.copy(bottom = first)
+            if (shared) return@mapIndexed row.copy(bottom = common)
+            val lowest = grid.glyphs(period.copy(top = first, bottom = common)).maxOfOrNull { it.cy }
+                ?: return@mapIndexed row.copy(bottom = first)
+            val bottom = rules(x).filter { it > lowest }.minOrNull() ?: first
             row.copy(bottom = bottom)
         }
     }

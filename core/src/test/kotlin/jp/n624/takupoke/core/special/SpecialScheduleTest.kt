@@ -316,6 +316,33 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun anOpenNotesBoxDoesNotExtendTheExamDateColumn() {
+        val page = examPage(1)
+        val input = page.copy(lines = page.lines + listOf(
+            PDFRule(100.0, 312.5, 100.0, 350.0), PDFRule(200.0, 312.5, 200.0, 350.0),
+            PDFRule(100.0, 350.0, 200.0, 350.0),
+        ))
+        val expected = parse(page)
+        val result = parse(input)
+        assertEquals(expected.coveredDates, result.coveredDates)
+        assertEquals(expected.lessons, result.lessons)
+        assertEquals(input, RecoverySheet(input, 1, RecoveryDocumentKind.exam) {}.page)
+    }
+
+    @Test
+    fun severalSmallGapsInOneExamDividerKeepThePeriodsSeparate() {
+        val page = examPage(1)
+        val rule = page.lines.single { it.vertical && it.x1 == 140.0 }
+        val input = page.copy(lines = page.lines - rule + listOf(
+            rule.copy(y1 = 142.5), rule.copy(y1 = 131.25, y2 = 140.0), rule.copy(y2 = 128.75),
+        ))
+        assertEquals(parse(page).lessons, parse(input).lessons)
+        fun recovered(layout: PDFPageLayout) =
+            RecoverySheet(layout, 1, RecoveryDocumentKind.exam) {}.grid.lessonBox(120.0, 130.0)
+        assertEquals(recovered(page), recovered(input))
+    }
+
+    @Test
     fun specialRulesCloseGapsThroughThreePointsAtCrossingsAndInsideCells() {
         for (kind in listOf(exam, examReturn)) {
             val page = if (kind == exam) examPage(1) else returnPageWithSplitCell().adding("架空甲", 148.0, 128.0)

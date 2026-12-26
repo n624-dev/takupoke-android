@@ -15,6 +15,7 @@ data class ChangeUnresolvedTargets(
     val catalogVersion: Int? = null,
     val original: String,
     val readableOriginal: String,
+    val originalRowFingerprint: String? = null,
 ) {
     @Serializable
     data class Scope(val schoolYear: Int, val grades: List<String>, val reason: Reason) {

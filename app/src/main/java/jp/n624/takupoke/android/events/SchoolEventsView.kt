@@ -3,27 +3,20 @@ package jp.n624.takupoke.android.events
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jp.n624.takupoke.android.shell.ButtonRow
@@ -35,8 +28,10 @@ import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.NavigationRow
+import jp.n624.takupoke.android.shell.SchoolYearField
 import jp.n624.takupoke.android.shell.ScreenScaffold
 import jp.n624.takupoke.android.shell.Section
+import jp.n624.takupoke.android.shell.rememberSchoolYearInput
 import jp.n624.takupoke.android.status.StatusLabel
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.SchoolDate
@@ -64,45 +59,35 @@ fun SchoolEventsSettingsSection(model: SchoolEventsModel) {
     val application = LocalApplicationData.current
     val state by model.state.collectAsStateWithLifecycle()
     val preference = application.preferences.eventsSelectedSchoolYear
-    var yearText by rememberSaveable { mutableStateOf(preference.value) }
     val currentYear = SchoolDate.today().schoolYear
-    val year = selectedEventsYear(yearText, currentYear)
-    LaunchedEffect(year, state.ready) {
+    val input = rememberSchoolYearInput(preference, parse = { selectedEventsYear(it, currentYear) })
+    val year = input.year
+    val checkYear = year.takeIf { input.text == preference.value }
+    LaunchedEffect(checkYear, state.ready) {
         model.loadIfNeeded()
-        if (year != null) model.checkSource(year)
+        if (checkYear != null) model.checkSource(checkYear)
     }
     Section(tr("学校行事")) {
-        ListRow {
-            OutlinedTextField(
-                yearText,
-                onValueChange = {
-                    yearText = it
-                    if (selectedEventsYear(it, currentYear) != null) preference.value = it
-                },
-                Modifier.fillMaxWidth().testTag("events-year"),
-                enabled = !state.busy,
-                label = { Text(tr("学校年度（空欄なら現在の学校年度）")) },
-                isError = year == null,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
-        }
+        SchoolYearField(
+            tr("学校年度（空欄なら現在の学校年度）"), input.text, Modifier.testTag("events-year"),
+            enabled = !state.busy, isError = year == null, onChange = input.edit, commit = input.commit,
+        )
         if (year == null) {
             ListRow { InlineWarning(tr("西暦1900〜9998の学校年度を入力してください。")) }
         } else {
-            SelectedYear(model, year)
+            SelectedYear(model, year, input.commit)
         }
         OperationResult(model, year)
     }
 }
 
 @Composable
-private fun ColumnScope.SelectedYear(model: SchoolEventsModel, year: Int) {
+private fun ColumnScope.SelectedYear(model: SchoolEventsModel, year: Int, commit: () -> Boolean) {
     val state by model.state.collectAsStateWithLifecycle()
     val saved = state.saved[year]
     val unreadable = year in state.failedCacheYears
     when {
-        saved != null -> SavedYear(model, year, saved)
+        saved != null -> SavedYear(model, year, saved, commit)
         unreadable -> ListRow { InlineWarning(tr("再取得が必要")) }
         else -> ListRow { Text(tr("未取得"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
@@ -111,12 +96,14 @@ private fun ColumnScope.SelectedYear(model: SchoolEventsModel, year: Int) {
         saved == null -> tr("学校行事を取得")
         else -> tr("学校行事の更新を確認")
     }
-    ButtonRow(action, Modifier.testTag("events-fetch"), enabled = state.ready && !state.busy) { model.fetch(year) }
+    ButtonRow(action, Modifier.testTag("events-fetch"), enabled = state.ready && !state.busy) {
+        if (commit()) model.fetch(year)
+    }
 }
 
 /** Only the state and the last check; the comparison and review results are on the status screen. */
 @Composable
-private fun ColumnScope.SavedYear(model: SchoolEventsModel, year: Int, saved: SavedSchoolEvents) {
+private fun ColumnScope.SavedYear(model: SchoolEventsModel, year: Int, saved: SavedSchoolEvents, commit: () -> Boolean) {
     val navigator = LocalNavigator.current
     val source = sourcePresentation(model, year)
     LabeledContent(
@@ -133,11 +120,11 @@ private fun ColumnScope.SavedYear(model: SchoolEventsModel, year: Int, saved: Sa
     }
     if (source != null && (source.updateWaiting || source.comparisonEnded)) {
         ListRow { Caption(source.message) }
-        SchoolEventsSourceLink(source)
+        SchoolEventsSourceLink(source, commit)
     }
     val description = tr("%@年度の学校行事の詳細を見る", year.toString())
     NavigationRow(tr("詳細を見る"), Modifier.semantics { contentDescription = description }) {
-        navigator.push("events/result") { SchoolEventsResultView(model, year, saved) }
+        if (commit()) navigator.push("events/result") { SchoolEventsResultView(model, year, saved) }
     }
 }
 
@@ -169,7 +156,7 @@ internal fun sourcePresentation(model: SchoolEventsModel, year: Int): SchoolEven
 
 /** The year's own PDF on the school's site, or a line that says there is none. Never another year's PDF. */
 @Composable
-internal fun ColumnScope.SchoolEventsSourceLink(source: SchoolEventsSourcePresentation) {
+internal fun ColumnScope.SchoolEventsSourceLink(source: SchoolEventsSourcePresentation, commit: () -> Boolean = { true }) {
     val browser = LocalUriHandler.current
     val url = source.officialSourceURL
     if (url == null) {
@@ -178,7 +165,7 @@ internal fun ColumnScope.SchoolEventsSourceLink(source: SchoolEventsSourcePresen
     }
     ButtonRow(tr("学校の元PDFを見る")) {
         try {
-            browser.openUri(url)
+            if (commit()) browser.openUri(url)
         } catch (_: IllegalArgumentException) {
             // No browser is installed.
         }
