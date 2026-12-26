@@ -157,11 +157,19 @@ private class TargetDecisions(
         if (!legacy) return originals
 
         // Older records only have the joined text.
+        val labels = originalHeaders ?: headers
         val byText = rowIDs.groupBy {
             check()
-            ChangeNormalizer.originalText(rows[it - 1], originalHeaders ?: headers)
-        }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+            ChangeNormalizer.originalText(rows[it - 1], labels)
+        }.filterValues { it.size == 1 && hasClearBoundaries(it.single(), labels) }.mapValues { it.value.single() }
         return originals + byText
+    }
+
+    /** Whether the joined text of a row still tells its cells apart. Empty cells are not part of the text. */
+    private fun ChangeEditTable.hasClearBoundaries(row: Int, labels: List<String>): Boolean {
+        val cells = rows[row - 1].withIndex().filter { it.value.isNotEmpty() }
+        val titles = cells.map { ChangeNormalizer.columnTitle(labels, it.index) }
+        return titles.distinct().size == titles.size && titles.none { " | " in it || ':' in it } && cells.none { " | " in it.value }
     }
 
     private fun targetColumns(headers: List<String>) = headers.map {
