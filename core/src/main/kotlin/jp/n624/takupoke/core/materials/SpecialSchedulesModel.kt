@@ -129,7 +129,7 @@ class SpecialSchedulesModel(
 
     override fun outdatedAnalyses(worker: SpecialScheduleStore): Map<Source, SpecialScheduleKind> =
         worker.records.filter { (kind, record) ->
-            record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
+            MaterialRecovery.outdated(record.analysis) &&
                 record.failedUpgradeVersion != SpecialScheduleAnalysis.parserVersion &&
                 (record.digest != worker.sources[kind]?.digest || needsAnalysis(worker, kind))
         }.keys.associateBy { it.source }

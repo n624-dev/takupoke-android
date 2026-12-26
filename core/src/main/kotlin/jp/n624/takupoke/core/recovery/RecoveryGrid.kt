@@ -120,8 +120,13 @@ internal class RecoveryGrid(
         return dividers.cell(x, cell)
     }
 
+    fun contentBox(x: Double, y: Double, contentTop: Double?): PDFBox {
+        val part = lessonBox(x, y)
+        return if (contentTop != null && part.top < contentTop) part.copy(top = contentTop) else part
+    }
+
     /** Every lesson cell inside the identified class rows and period columns; notes elsewhere cannot set the field positions. */
-    fun lessonBoxes(rows: List<PDFBox>, columns: List<Double>): List<PDFBox> {
+    fun lessonBoxes(rows: List<PDFBox>, columns: List<Double>, contentTop: Double?): List<PDFBox> {
         val boxes = LinkedHashSet<PDFBox>()
         for (row in rows) {
             for (x in columns) {
@@ -131,7 +136,7 @@ internal class RecoveryGrid(
                 }.map { it.y1 }.distinct().sorted()
                 for ((top, bottom) in (listOf(row.top) + cuts + row.bottom).zipWithNext()) {
                     if (bottom - top < 2) continue
-                    val cell = lessonBox(x, (top + bottom) / 2)
+                    val cell = contentBox(x, (top + bottom) / 2, contentTop)
                     if (cell.top < row.top - 0.8 || cell.bottom > row.bottom + 0.8) throw ambiguous(Stage.gridCell)
                     boxes += cell
                     if (boxes.size > 10_000) throw overLimit()
