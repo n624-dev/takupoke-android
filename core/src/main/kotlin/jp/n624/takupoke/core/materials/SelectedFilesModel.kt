@@ -52,11 +52,12 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private var pendingPipelineRequest: FilePipeline.Request? = null
     private var pipelineObserver: Job? = null
     private var pipelineObservation: FilePipeline.Observation? = null
+    private var projectedCompletions = emptyMap<Source, FilePipeline.Status>()
     private val pipelineMonitorIDs = mutableMapOf<Source, UUID>()
     private val pendingSelections = PendingFileSelections<Kind, ScopedMaterialSelection>()
     private val pendingManualRefresh = linkedSetOf<Kind>()
     private val pendingManualChecks = linkedSetOf<Kind>()
-    private val fileRefreshQueue = FileRefreshQueue()
+    private val fileRefreshQueue = FileRefreshQueue(files.preferences?.boolean("$queueName.automaticChecksPaused"))
 
     val fileMonitor: SelectedFileMonitor = SelectedFileMonitor(
         files.scope, files.diagnostics, files.observe, files.waitForRegistration,
@@ -125,8 +126,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private fun isBlocked(kind: Kind): Boolean =
         files.pipeline.isRecovering(source(kind)) || fileMonitor.isRegistering(source(kind))
 
-    internal fun grantsInUse(): Set<String>? {
+    internal fun grantsInUse(completed: Map<Source, FilePipeline.Status>): Set<String>? {
         if (!operation.ready || operation.busy || retired || !pendingSelections.isEmpty) return null
+        // A retry can commit while the model is idle, before its projection reaches the main thread.
+        if (sources.any { completed[it] != null && completed[it] != projectedCompletions[it] }) return null
         return selected().values.mapNotNull { it?.bookmark }.toSet()
     }
 
@@ -217,13 +220,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     // Following the files while the app is open
 
     fun setFileMonitoring(foreground: Boolean) {
-        if (!foreground) {
-            pipelineObserver?.cancel()
-            pipelineObserver = null
-            pipelineObservation = null
-        } else if (pipelineObserver == null) {
-            pipelineObserver = files.scope.launch { files.pipeline.observations.collect { applyPipelineObservation() } }
-        }
+        if (foreground && retired) return
         fileRefreshQueue.setForeground(foreground)
         fileMonitor.setForeground(foreground)
         publishSuspension()
@@ -251,13 +248,13 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         fileMonitor.update(watched, retryFailedFor)
     }
 
-    private fun applyPipelineObservation() {
-        if (retired) return
+    private fun applyPipelineObservation(finishing: Boolean = false) {
+        if (retired || operation.busy) return
         val current = files.pipeline.observation.restricting(sources)
         val previous = pipelineObservation
-        if (current == previous) return
+        if (!finishing && current == previous) return
         pipelineObservation = current
-        if (current.completed != previous?.completed) reloadPipelineProjection()
+        if (current.completed != previous?.completed && current.completed != projectedCompletions) reloadPipelineProjection()
         runPendingSelection()
         runPendingFileRefresh()
     }
@@ -272,8 +269,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             if (projection != null) files.post {
                 if (!retired && generation == captured) {
                     apply(projection)
+                    projectedCompletions = outcomes
                     updateFileMonitoring(claimMonitorRegistrations(outcomes))
                     applyPipelineResult(files.pipeline.observation)
+                    files.releaseUnusedGrants()
                 }
             }
         }
@@ -312,12 +311,16 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         }
         operation = operation.copy(
             busy = true, cancellationRequested = false, lastOperationWasCancelled = false, failed = false, message = null,
-            lastOperationUsedPipeline = false,
+            lastOperationUsedPipeline = false, automaticChecksSuspended = fileRefreshQueue.suspended,
         )
         val captured = generation
         val control = AcquisitionControl(files.provider, files.pipeline.intentSnapshot, files.currentPeriod())
         this.control = control
         pendingPipelineRequest = null
+        // Jobs and their retries can finish after foreground monitoring stops.
+        if (pipelineObserver == null) {
+            pipelineObserver = files.scope.launch { files.pipeline.observations.collect { applyPipelineObservation() } }
+        }
         queue.async {
             val result = runCatching { work(worker ?: open().also { worker = it }, control) }
             val projection = worker?.let { value -> runCatching { project(value) }.getOrNull() }
@@ -327,7 +330,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                 if (retired || generation != captured) {
                     completion?.invoke(false)
                 } else {
-                    if (projection != null) apply(projection)
+                    if (projection != null) {
+                        apply(projection)
+                        projectedCompletions = outcomes.completed.filterKeys { it in sources }
+                    }
                     operation = operation.copy(ready = projection != null, wasPartiallyRecovered = recovered)
                     finish(Finished(success, control, outcomes, result.exceptionOrNull(), projection), completion, succeeded)
                 }
@@ -366,8 +372,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             report(end, succeeded)
             completion?.invoke(end.error == null)
         }
-        runPendingSelection()
-        runPendingFileRefresh()
+        applyPipelineObservation(finishing = true)
         files.releaseUnusedGrants()
     }
 
@@ -461,12 +466,17 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     suspend fun closeForRetention() {
         withContext(files.main) {
             retired = true
+            pipelineObserver?.cancel()
+            pipelineObserver = null
+            pipelineObservation = null
+            projectedCompletions = emptyMap()
             val all = sources.toTypedArray()
             files.pipeline.cancel(*all)
             files.pipeline.clearStatuses(*all)
             generation = UUID.randomUUID()
             setFileMonitoring(false)
-            pauseAutomaticChecks()
+            pendingSelections.clear()
+            pendingManualRefresh.clear()
             cancelCurrentOperation(userInitiated = false)
             val closed = CompletableDeferred<Unit>()
             queue.async {

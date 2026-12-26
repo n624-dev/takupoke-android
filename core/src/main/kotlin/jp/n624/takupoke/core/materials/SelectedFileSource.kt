@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.materials
 
+import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Step
 
@@ -9,11 +10,14 @@ data class SelectedFileSource(val id: Source, val bookmark: String?) {
 }
 
 /** Main-thread scheduling: notifications during a read wait for that read to end. */
-class FileRefreshQueue {
+class FileRefreshQueue(private val pause: Preference<Boolean>? = null) {
     var foreground = false
         private set
-    var suspended = false
-        private set
+    var suspended = pause?.value == true
+        private set(value) {
+            if (field != value) pause?.value = value
+            field = value
+        }
     private val waiting = mutableSetOf<Source>()
     val pending: Set<Source> get() = waiting.toSet()
 

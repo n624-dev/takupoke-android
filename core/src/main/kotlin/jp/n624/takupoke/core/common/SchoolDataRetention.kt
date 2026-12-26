@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
  * Deletes the school data of an earlier half year. The marker is committed only after all deletions
  * succeed; public events and settings live elsewhere.
  */
-class SchoolDataRetention(private val root: File) {
+class SchoolDataRetention(private val root: File, private val releaseGrants: () -> Unit = {}) {
     private val marker = File(root, "school-data-period.json")
     private val proof = File(root, "school-data-period-proof.json")
     private val unverified = File(root, "SchoolDataUnverifiedPeriod")
@@ -79,6 +79,7 @@ class SchoolDataRetention(private val root: File) {
             }
             if (!preserveCurrent) {
                 privatePaths.map { File(root, it) }.filter(File::exists).forEach { move(it, File(archive, it.name)) }
+                releaseGrants()
             }
             proof.writeAtomically(encoded(period))
             marker.writeAtomically(encoded(period))
@@ -105,6 +106,7 @@ class SchoolDataRetention(private val root: File) {
                 null
             }
             if (installed != null && installed != period && unverified.exists()) remove(unverified)
+            releaseGrants()
         }
         orThrow(Failure::MarkerWrite) {
             Files.createDirectories(root.toPath())

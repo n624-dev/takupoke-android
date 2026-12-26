@@ -89,11 +89,10 @@ internal class SelectedFileObservation(
     private var waiting = false
     private var observer: ContentObserver? = null
 
-    override fun start(requestInitialRefresh: Boolean) = threads.execute {
+    override fun start() = threads.execute {
         val registered = register()
         if (synchronized(lock) { stopped }) unregister() else events.registered(registered)
         events.registrationEnded()
-        if (requestInitialRefresh) check()
     }
 
     private fun register(): Boolean {

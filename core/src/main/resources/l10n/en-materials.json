@@ -1,5 +1,6 @@
 {
  "ファイルの選択画面を開けませんでした。": "The file picker couldn’t be opened.",
+ "以前のファイルの場所を読み取れませんでした。%@を選び直してください。": "The previous file location couldn’t be read. Select %@ again.",
  "ファイルの内容を取得できませんでした。OneDriveの通信状態を確認してください。続く場合は端末のファイルアプリで一度開いてから選び直してください。前回のファイルは保持しています。": "Unable to download the file contents. Check your OneDrive connection. If the problem continues, open the file in your file app and select it again.",
  "取得できませんでした。端末のファイルアプリで対象のファイルを開けるか確認し、必要なら選び直してください。前回のファイルは保持しています。": "Unable to download the file. Check that it opens in your file app, then select it again if needed."
 }

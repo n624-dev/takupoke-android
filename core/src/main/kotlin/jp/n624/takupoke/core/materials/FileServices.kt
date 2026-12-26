@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.materials
 
 import java.io.File
+import jp.n624.takupoke.core.common.PreferenceStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import kotlinx.coroutines.CoroutineDispatcher
@@ -25,6 +26,7 @@ class FileServices(
     val currentPeriod: () -> SchoolDataPeriod = { SchoolDataPeriod.current() },
     limits: FilePipeline.Limits = FilePipeline.Limits(),
     val waitForRegistration: suspend (Source) -> Unit = { delay(30_000) },
+    internal val preferences: PreferenceStore? = null,
 ) {
     val scope = CoroutineScope(SupervisorJob() + main)
     val diagnostics = FileRefreshDiagnostics()
@@ -55,8 +57,9 @@ class FileServices(
 
     /** Only while everything saved is known and nothing runs, so that no permission in use is given back. */
     internal fun releaseUnusedGrants() {
-        if (models.size < 2 || pipeline.activeSources.isNotEmpty()) return
-        val used = models.map { it.grantsInUse() ?: return }.flatten().toSet() + reservedGrants()
+        val current = pipeline.observation
+        if (models.size < 2 || current.activeSources.isNotEmpty()) return
+        val used = models.map { it.grantsInUse(current.completed) ?: return }.flatten().toSet() + reservedGrants()
         runCatching { provider.releaseGrants(used) }
     }
 

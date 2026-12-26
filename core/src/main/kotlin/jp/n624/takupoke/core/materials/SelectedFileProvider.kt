@@ -109,6 +109,7 @@ interface SelectedFileProviding {
 
 /** Reads the document and gives provider failures one meaning, unless the user stopped the work. */
 internal fun AcquisitionControl.copyProviderFile(url: String, to: File, source: Source, fileExtension: String): SelectedFileCopy {
+    pipelineTicket?.attemptedAcquisition = true
     pipelineTicket?.enter(FilePipeline.Stage.access)
     check()
     val copy = try {

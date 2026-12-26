@@ -5,10 +5,12 @@ import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -36,11 +38,16 @@ class SelectedFilesTest {
     private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val provider = FakeProvider()
     private val analyzer = FakeAnalyzer()
+    private val preferences = MemoryPreferences()
 
     private class FakeProvider : SelectedFileProviding {
         val documents = ConcurrentHashMap<String, ByteArray>()
         val failures = ConcurrentHashMap<String, MaterialError>()
         val reads = AtomicInteger()
+        val sweeps = ConcurrentLinkedQueue<Set<String>>()
+
+        @Volatile
+        var beforeRead: (String) -> Unit = {}
 
         @Volatile
         var used: Set<String>? = null
@@ -50,6 +57,7 @@ class SelectedFilesTest {
 
         override fun copy(url: String, to: File, source: Source?, workbook: Boolean, control: AcquisitionControl): SelectedFileCopy {
             reads.incrementAndGet()
+            beforeRead(url)
             blocked?.await(10, TimeUnit.SECONDS)
             failures[url]?.let { throw it }
             val bytes = documents[url] ?: throw MaterialError(MaterialError.Code.bookmarkUnresolved)
@@ -60,6 +68,7 @@ class SelectedFilesTest {
         override fun grant(url: String, name: String) = SourceGrant(url, name)
 
         override fun releaseGrants(used: Set<String>) {
+            sweeps.add(used)
             this.used = used
         }
     }
@@ -95,8 +104,11 @@ class SelectedFilesTest {
             "positions of ${lesson.date}".takeIf { positionsAvailable }
     }
 
-    private object Unobserved : SelectedFileObserving {
-        override fun start(requestInitialRefresh: Boolean) = Unit
+    private class QuietDocument(private val events: ObservationEvents) : SelectedFileObserving {
+        override fun start() {
+            events.registered(true)
+            events.registrationEnded()
+        }
         override fun stop() = Unit
         override fun refreshCompleted() = Unit
     }
@@ -110,10 +122,10 @@ class SelectedFilesTest {
     private fun open(removed: (SpecialScheduleKind) -> Unit = {}): Models {
         val models = onMain {
             val files = FileServices(
-                root, provider, analyzer, observe = { _, _ -> Unobserved }, main = main, limits = FilePipeline.Limits(retryDelay = 0.02),
+                root, provider, analyzer, observe = { _, events -> QuietDocument(events) }, main = main,
+                limits = FilePipeline.Limits(retryDelay = 0.02), preferences = preferences,
             )
             Models(files, MaterialsModel(files) { "2032" }, SpecialSchedulesModel(files, removed)).also {
-                // Registrations are not simulated here, so only the pipeline is followed.
                 it.materials.loadIfNeeded()
                 it.specials.loadIfNeeded()
             }
@@ -196,6 +208,50 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun returningToTheForegroundReadsEqualLengthContentWithoutANotification() {
+        val models = open()
+        onMain { models.materials.setFileMonitoring(true) }
+        models.selectTimetable()
+        val before = assertNotNull(models.materials.state.value.record(MaterialKind.timetable))
+        waitFor("registered") { !models.materials.fileMonitor.isRegistering(Source.timetable) }
+        assertFalse(models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.scheduled })
+
+        onMain { models.materials.setFileMonitoring(false) }
+        provider.documents[TIMETABLE] = pdf("B")
+        onMain { models.materials.setFileMonitoring(true) }
+        waitFor("new digest") { models.materials.state.value.record(MaterialKind.timetable)?.digest != before.digest }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun automaticWorkBetweenPollsKeepsTheManualAnswer() {
+        val models = open()
+        models.selectTimetable()
+        val pipeline = models.files.pipeline
+        val source = Source.timetable
+        val read = CountDownLatch(1)
+        provider.blocked = read
+        val id = onMain {
+            val run = assertNotNull(models.center.checkSelectedFiles())
+            val request = models.materials.checkOperations.getValue(source).id
+            read.countDown()
+            // Keep the main thread between polls while both jobs finish on their owner queues.
+            val replaced = CountDownLatch(1)
+            OwnerQueue("test-refresh").async {
+                val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (pipeline.observation.completed[source]?.requestID != request && System.nanoTime() < limit) Thread.sleep(5)
+                pipeline.run(source, FilePipeline.Reason.automatic, models.files.currentPeriod(), {}, work = {}, cleanup = {}) { _, _ -> }
+                replaced.countDown()
+            }
+            assertTrue(replaced.await(10, TimeUnit.SECONDS))
+            run
+        }
+        waitFor("manual answer") { !models.center.isRunning(id) }
+        assertEquals(FileCheckRun.Outcome.Unchanged, models.center.run(id)?.outcome(source))
+    }
+
+    @Test
     fun unreadableNewFileKeepsTheLastGoodResultAndItsOriginal() {
         val models = open()
         models.selectTimetable()
@@ -240,6 +296,39 @@ class SelectedFilesTest {
         val state = models.specials.state.value
         assertNull(state.sources[SpecialScheduleKind.exam])
         assertTrue(state.acquisitionAttempts.getValue(SpecialScheduleKind.exam).failedToAcquire)
+    }
+
+    @Test
+    fun aSelectionRetriedInTheBackgroundKeepsItsGrantDuringAnotherImport() {
+        val models = open()
+        val exam = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        provider.documents[EXAM] = pdf("exam")
+        provider.documents[TIMETABLE] = pdf("regular")
+        provider.beforeRead = { url ->
+            if (url == EXAM) exam.await(10, TimeUnit.SECONDS)
+            if (url == TIMETABLE && attempts.incrementAndGet() == 1) throw MaterialError(MaterialError.Code.providerReadFailed)
+        }
+        val legacy = "content://example/pending"
+        onMain {
+            models.files.reservedGrants = { setOf(legacy) }
+            provider.sweeps.clear()
+            models.materials.setFileMonitoring(true)
+            models.specials.importPDF(ScopedMaterialSelection(EXAM), SpecialScheduleKind.exam)
+            models.materials.selectFile(ScopedMaterialSelection(TIMETABLE), MaterialKind.timetable)
+            models.materials.setFileMonitoring(false)
+        }
+        try {
+            waitFor("retry committed") {
+                attempts.get() == 2 && !models.files.pipeline.isRecovering(Source.timetable)
+            }
+        } finally {
+            exam.countDown()
+        }
+        models.settle()
+        waitFor("grant release") { provider.sweeps.isNotEmpty() }
+        assertTrue(provider.sweeps.all { it == setOf(TIMETABLE, EXAM, legacy) })
+        assertEquals(TIMETABLE, models.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark)
     }
 
     @Test
@@ -314,6 +403,49 @@ class SelectedFilesTest {
         assertFalse(models.materials.state.value.ready)
         assertTrue(models.materials.state.value.library.records.isEmpty())
         assertNull(onMain { models.materials.checkForUpdates() })
+    }
+
+    @Test
+    fun recoveryReopensBackgroundChecksUnlessTheUserPausedThem() {
+        val models = open()
+        models.selectTimetable()
+        onMain {
+            models.materials.closeForRetention()
+            assertFalse(models.materials.refreshInBackground())
+            models.materials.resumeAfterRetention()
+            assertTrue(models.materials.refreshInBackground())
+            models.materials.pauseAutomaticChecks()
+            models.materials.closeForRetention()
+            models.materials.resumeAfterRetention()
+            assertFalse(models.materials.refreshInBackground())
+        }
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun explicitPauseSurvivesNewModelsUntilForegroundOrManualResume() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        onMain {
+            first.materials.pauseAutomaticChecks()
+            first.specials.pauseAutomaticChecks()
+        }
+        val second = open()
+        onMain {
+            assertFalse(second.materials.refreshInBackground())
+            assertFalse(second.specials.refreshInBackground())
+            second.materials.setFileMonitoring(true)
+            second.materials.setFileMonitoring(false)
+            second.specials.resumeAutomaticChecks()
+        }
+        assertEquals(2, provider.reads.get())
+        val third = open()
+        onMain {
+            assertTrue(third.materials.refreshInBackground())
+            assertTrue(third.specials.refreshInBackground())
+        }
+        assertEquals(4, provider.reads.get())
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import jp.n624.takupoke.android.materials.MaterialDocumentPickerHost
 import jp.n624.takupoke.android.notifications.NotificationPermissionHost
 import jp.n624.takupoke.android.notifications.handle
 import jp.n624.takupoke.android.shell.AppNavigation
@@ -36,7 +37,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalApplicationData provides data) {
                 TakupokeTheme(MainColor.of(color)) {
                     NotificationPermissionHost(data.notificationCenter)
-                    ContentView(navigation)
+                    MaterialDocumentPickerHost(selected = data::selectDocument) { ContentView(navigation) }
                 }
             }
         }
