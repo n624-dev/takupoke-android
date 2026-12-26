@@ -442,6 +442,12 @@ class SpecialScheduleTest {
             assertEquals(Code.ambiguous to Stage.gridCell, error.code to error.stage)
             assertEquals(Stage.gridCell, assertFailsWith<PDFParseError> { recovered(input) }.stage)
         }
+        // One stroke from the border through the middle separates the periods like a complete divider.
+        val clipped = page.copy(lines = page.lines + stroke(120.0, 133.0))
+        val complete = page.copy(lines = page.lines + stroke(120.0, 145.0))
+        assertEquals(parse(complete, examReturn).lessons, parse(clipped, examReturn).lessons)
+        assertEquals(340.0, recovered(clipped).right)
+        assertEquals(recovered(complete), recovered(clipped))
     }
 
     @Test
