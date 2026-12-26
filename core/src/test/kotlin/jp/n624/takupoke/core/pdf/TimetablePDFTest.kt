@@ -183,14 +183,16 @@ class TimetablePDFTest {
     fun aShiftedLineBesideAShortRowKeepsItsFreePeriod() {
         val page = boundaryTable()
         // The class label and lessons move with the lower line of the middle row.
-        val short = page.copy(
-            lines = page.lines.map { if (it == h(220.0)) h(200.0) else it },
-            glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 10) else it },
-        )
-        for (offset in listOf(-11, 11)) {
-            val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
-            assertNull(result.strictTimetableSlots)
-            assertEquals(boundaryLessons(), result.lessons)
+        for (height in listOf(30, 40)) {
+            val short = page.copy(
+                lines = page.lines.map { if (it == h(220.0)) h(160.0 + height) else it },
+                glyphs = page.glyphs.map { if (it.cy == 190.0) it.copy(y = it.y - 30 + height / 2) else it },
+            )
+            for (offset in listOf(-11, 11)) {
+                val result = parse(short.shiftBoundary(160.0, offset, 100.0, 180.0))
+                assertNull(result.strictTimetableSlots)
+                assertEquals(boundaryLessons(), result.lessons, "height=$height offset=$offset")
+            }
         }
     }
 
@@ -373,8 +375,10 @@ class TimetablePDFTest {
                 PDFRule(180.0, 260.0, 220.0, 260.0), PDFRule(180.0, top, 220.0, top),
                 v(180.0, top, 280.0), v(220.0, top, 280.0),
             )
-            val glyphs = page.glyphs + text("P", 184.0, 240.0) + text("NOTE", 184.0, 273.0)
-            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("AI_3", "P"))
+            for (y in listOf(272.0, 273.0)) {
+                val glyphs = page.glyphs + text("P", 184.0, 240.0) + text("NOTE", 184.0, y)
+                assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("AI_3", "P"))
+            }
         }
     }
 
@@ -383,6 +387,12 @@ class TimetablePDFTest {
         val page = boundaryTable()
         val borders = page.lines.filter { it.vertical && it.x1 in listOf(180.0, 220.0) && it.y1 >= 100.0 }
         val glyphs = page.glyphs.filterNot { it.text in setOf("C", "Y") } + text("Q", 184.0, 272.0)
+        val continuous = page.lines - borders.toSet() + borders.flatMap { listOf(it.copy(y2 = 252.0), it.copy(y1 = 258.0)) } + listOf(
+            PDFRule(140.0, 252.0, 260.0, 252.0), PDFRule(140.0, 258.0, 260.0, 258.0),
+        )
+        val centred = page.glyphs.filterNot { it.text in setOf("C", "Y") } + text("Q", 184.0, 269.0)
+        val original = parse(page.copy(lines = continuous, glyphs = centred)).lessons
+        assertEquals(mondayPair("AI_3", "Q"), original.filter { it.weekday == 1 && it.className == "AI_3" })
         for (top in listOf(258.0, 264.0)) for (offset in listOf(0.0, 0.75)) {
             val lines = page.lines - borders.toSet() + borders.flatMap { listOf(it.copy(y2 = 252.0), it.copy(y1 = top)) } + listOf(
                 PDFRule(140.0, 252.0, 260.0, 252.0), PDFRule(180.0, top, 220.0, top),
@@ -424,13 +434,13 @@ class TimetablePDFTest {
     fun aMergedLowerSubdivisionBelongsToTheLastClass() {
         val page = boundaryTable().shiftBoundary(220.0, 10, 180.0, 220.0)
         val upper = mondayPair("2_YY", "R").take(1)
-        for (bottom in listOf(280.0, 279.75)) {
+        val outer = page.lines.filterNot { it == h(280.0) }
+        val bottoms = listOf(280.0, 279.75).map {
+            listOf(PDFRule(10.0, 280.0, 180.0, 280.0), PDFRule(180.0, it, 220.0, it), PDFRule(220.0, 280.0, 1100.0, 280.0))
+        }
+        for (bottom in listOf(listOf(h(280.0))) + bottoms) {
             val divided = page.copy(
-                lines = page.lines.filterNot { it == h(280.0) } + listOf(
-                    v(200.0, 160.0, 252.0), PDFRule(180.0, 252.0, 220.0, 252.0),
-                    PDFRule(10.0, 280.0, 180.0, 280.0), PDFRule(180.0, bottom, 220.0, bottom),
-                    PDFRule(220.0, 280.0, 1100.0, 280.0),
-                ),
+                lines = outer + bottom + listOf(v(200.0, 160.0, 252.0), PDFRule(180.0, 252.0, 220.0, 252.0)),
                 glyphs = page.glyphs + text("R", 184.0, 190.0),
             )
             assertMondayPair(parse(divided), upper)
