@@ -14,6 +14,9 @@ internal object MaterialRecovery {
     fun displayable(analysis: SpecialScheduleAnalysis, hash: String): SpecialScheduleAnalysis? =
         proved { RecoveryConversion.verifiedSpecial(analysis, hash) {} }
 
+    fun projected(analysis: SpecialScheduleAnalysis, hash: String): SpecialScheduleAnalysis? =
+        proved { RecoveryConversion.projectedSpecial(analysis, hash) }
+
     fun outdated(analysis: PDFAnalysis) = analysis.version < PDFAnalysis.parserVersion ||
         analysis.recovery?.let { it.result.metadata != RecoveryValidator.metadata } == true
 

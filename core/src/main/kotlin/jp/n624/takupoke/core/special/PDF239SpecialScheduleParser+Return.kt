@@ -19,7 +19,11 @@ import kotlin.math.abs
 
 private val returnGradePattern = Regex("[1-5]|AI")
 private val returnClassPattern = Regex("[1-3]|CN|ES|IT")
-private val ordinaryRange = Regex("([0-9]{1,2})月([0-9]{1,2})日~([0-9]{1,2})日は通常の授業日どおりの授業時間")
+// A line can end inside the note, also between the two digits of a number.
+private val ordinaryRange = "日は通常の授業日どおりの授業時間".toList().joinToString("\n*").let { ending ->
+    val number = "([0-9](?:\n*[0-9])?)"
+    Regex("(?<![0-9])(?:([0-9])\n+)?([0-9]{1,2})\n*月\n*$number\n*日\n*~\n*$number\n*$ending")
+}
 private val headingClockPattern = Regex("[0-9]{1,2}[:：][0-9]{2}")
 internal val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
 
@@ -194,10 +198,14 @@ internal fun returnClassRows(
     val rows = classes.map { grid.box(it.cx, it.cy) }.toMutableList()
     val rules = page.lines.filter { it.horizontal }
 
-    // Checked at the periods, because exports interrupt a row border at the thick lines between the days.
+    // Exports interrupt a row border at the thick lines between the days, so each day is followed on its own.
     fun endsRow(y: Double): Boolean {
-        val border = rules.filter { abs(it.y1 - y) <= 0.5 }
-        return periods.all { period -> border.any { it.x1 - 2 <= period.cx && period.cx <= it.x2 + 2 } }
+        val border = rules.filter { abs(it.y1 - y) <= 0.5 }.sortedBy { it.x1 }
+        return periods.chunked(8).all { day ->
+            var reached = day.first().cx
+            for (rule in border) if (rule.x1 <= reached + 2) reached = maxOf(reached, rule.x2)
+            reached >= day.last().cx
+        }
     }
 
     fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.classLabel, branch = Branch.b399)
@@ -315,19 +323,37 @@ internal fun returnClassRows(
     return rows
 }
 
+/** The rows of a note, with a line break where another text begins in the same row. */
+private fun noteText(rows: List<List<PDFGlyph>>): String = rows.joinToString("\n") { row ->
+    val parts = mutableListOf(mutableListOf<PDFGlyph>())
+    for (glyph in row) {
+        val last = parts.last().lastOrNull()
+        if (last != null && glyph.x - last.x - last.width > last.height) parts += mutableListOf<PDFGlyph>()
+        parts.last() += glyph
+    }
+    parts.joinToString("\n") { PDF239SchoolParser.key(it.text()) }
+}.replace("～", "~").replace("〜", "~")
+
+/** A date must not be the end of another one, as 2月 is in 12月. */
+private fun noteStates(phrase: String, note: String): Boolean =
+    Regex("(?<![0-9])" + phrase.toList().joinToString("\n*") { Regex.escape(it.toString()) }).containsMatchIn(note)
+
+internal fun PDF239SpecialScheduleParser.states(phrase: String, rows: List<List<PDFGlyph>>): Boolean =
+    noteStates(phrase, noteText(rows))
+
 /** The notes must bind the printed clock chart to the first column and normal times to the others. */
 private fun namesDedicatedDay(page: PDFPageLayout, days: List<LocalDate>): Boolean {
-    val note = PDF239SchoolParser.key(PDF239Grid.rows(page.glyphs).flatten().text())
-        .replace("～", "~").replace("〜", "~")
+    val note = noteText(PDF239Grid.rows(page.glyphs))
     val special = days.first()
-    if ("${special.monthValue}月${special.dayOfMonth}日の時間割は以下のとおり" !in note) return false
+    if (!noteStates("${special.monthValue}月${special.dayOfMonth}日の時間割は以下のとおり", note)) return false
     val ordinary = days.drop(1)
     val ranges = ordinaryRange.findAll(note).toList()
     return ranges.isNotEmpty() && ranges.all { range ->
-        val (month, start, end) = range.destructured
-        val interval = start.toInt()..end.toInt()
+        val (wrapped, month, start, end) = range.destructured
+        val months = listOf(month.toInt(), (wrapped + month).toInt())
+        val interval = start.replace("\n", "").toInt()..end.replace("\n", "").toInt()
         interval.first >= 1 && interval.last <= ordinary.first().lengthOfMonth() &&
-            ordinary.all { it.monthValue == month.toInt() && it.dayOfMonth in interval }
+            ordinary.all { it.monthValue in months && it.dayOfMonth in interval }
     }
 }
 

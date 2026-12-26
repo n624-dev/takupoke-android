@@ -74,6 +74,7 @@ data class PDFRule(val x1: Double, val y1: Double, val x2: Double, val y2: Doubl
 @Serializable
 data class PDFArrow(val x: Double, val top: Double, val bottom: Double)
 
+@Serializable
 data class PDFBox(val left: Double, val top: Double, val right: Double, val bottom: Double)
 
 @Serializable
@@ -83,6 +84,8 @@ data class PDFPageLayout(
     val glyphs: List<PDFGlyph>,
     val lines: List<PDFRule>,
     val arrows: List<PDFArrow>? = null,
+    /** Non-rule fills seen by the recovery reader, in displayed coordinates. */
+    val inkAreas: List<PDFBox> = emptyList(),
 ) {
     /** Relative table geometry alone does not prove that any text is displayed. */
     fun requireVisibleBounds(check: () -> Unit = {}) {

@@ -192,6 +192,11 @@ class PDFPaintVisibility(private val check: () -> Unit = {}) {
         paints += paint
     }
 
+    fun inkAreas(): List<PDFBox> = paints.mapNotNull { paint ->
+        consume()
+        paint.box.takeIf { paint.colour != null && paint.colour != white && !isThin(it) }
+    }
+
     fun validate() {
         check()
         val thinFills = rules.filter { it.colour != null && isThin(it.box) }.mapTo(mutableSetOf()) { it.order }

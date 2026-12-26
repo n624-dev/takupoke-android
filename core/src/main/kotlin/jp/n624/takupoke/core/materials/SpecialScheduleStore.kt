@@ -68,7 +68,12 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         val visible = records.toMutableMap()
         for ((kind, record) in records) {
             if (record.analysis.recovery == null) continue
-            val proved = MaterialRecovery.displayable(record.analysis, record.digest)
+            // Keep the selected file's parser version visible until it has actually been read again.
+            val proved = if (sources[kind]?.digest != record.digest) {
+                MaterialRecovery.projected(record.analysis, record.digest)
+            } else {
+                MaterialRecovery.displayable(record.analysis, record.digest)
+            }
             if (proved != null) {
                 visible[kind] = record.copy(analysis = proved)
             } else {

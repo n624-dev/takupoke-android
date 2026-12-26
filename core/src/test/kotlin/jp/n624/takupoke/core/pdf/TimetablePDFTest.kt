@@ -765,6 +765,43 @@ class TimetablePDFTest {
         assertNotNull(result.strictTimetableSlots)
     }
 
+    /** Only the lesson of the first period is not divided, and no heading band is printed. */
+    @Test
+    fun aDividerOfTheOtherPeriodsIsNotTheLowerEdgeOfAMissingHeadingBand() {
+        val base = timetable()
+        val cells = (1 until 20).map { 104.0 + it * 40 }
+        for (band in listOf(false, true)) {
+            val page = base.copy(
+                lines = base.lines.filterNot { !band && it == h(100.0) }.map {
+                    if (!band && it.vertical && it.y1 == 100.0) it.copy(y1 = 80.0) else it
+                } + PDFRule(140.0, 118.0, 900.0, 118.0),
+                glyphs = base.glyphs + cells.flatMap { text("U", it, 109.0) + text("V", it, 139.0) },
+            )
+            val lessons = parse(page).lessons.filter { it.className == "1_ZZ" }
+            for (subject in listOf("U", "V")) assertEquals(38, lessons.count { it.names.subject == subject }, "$band $subject")
+            assertEquals(2, lessons.count { it.names.subject == "架空科目Q" }, "$band")
+        }
+    }
+
+    /** The lower line has a short gap and lies a little off the line of the class column. */
+    @Test
+    fun notesBelowAnInterruptedLowerLineStayOutsideTheLastClass() {
+        val base = timetable()
+        for (offset in listOf(-2.0, 0.0, 2.0)) for (next in listOf(true, false)) {
+            fun broken(y: Double) = listOf(PDFRule(100.0, y, 187.0, y), PDFRule(189.0, y, 900.0, y))
+            val page = base.copy(
+                lines = base.lines.filterNot { it == h(280.0) }.map {
+                    if (it.vertical && it.x1 > 100 && it.x1 < 900 && it.y1 == 100.0) it.copy(y2 = 220.0) else it
+                } + PDFRule(10.0, 280.0, 100.0, 280.0) + broken(280 + offset) + (if (next) broken(284.0) else emptyList()) +
+                    PDFRule(100.0, 300.0, 900.0, 300.0) + v(100.0, 280.0, 300.0) + v(900.0, 280.0, 300.0),
+                glyphs = base.glyphs + text("架空注記", 480.0, 292.0),
+            )
+            val last = parse(page).lessons.filter { it.className == "AI_3" }
+            assertEquals(40, last.size, "$offset $next")
+            assertTrue(last.all { it.names == TimetableLessonNames("架空科目Z") }, "$offset $next")
+        }
+    }
+
     private fun horizontal(left: Double, y: Double, right: Double) = PDFRule(left, y, right, y)
 
     private fun assertTable(page: PDFPageLayout, extra: List<PDFLesson>, check: () -> Unit = {}) {

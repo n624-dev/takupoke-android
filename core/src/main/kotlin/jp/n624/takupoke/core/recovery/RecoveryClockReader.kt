@@ -37,7 +37,9 @@ internal class RecoveryClockReader(private val builder: RecoveryDocumentBuilder)
         val days = (if (isReturn) sheet.horizontal else sheet.vertical).map { it.value }.sorted()
         val first = LocalDate.parse(days[0])
         val heading = if (isReturn) "${first.monthValue}月${first.dayOfMonth}日の時間割は以下のとおりです。" else "試験時間割"
-        val headingRow = remaining.firstOrNull { heading in RecoveryText.joined(it) } ?: throw unsupported(Stage.periodHeading)
+        val headingRow = remaining.firstOrNull {
+            heading in RecoveryText.joined(it) && (!isReturn || PDF239SpecialScheduleParser.states(heading, listOf(it)))
+        } ?: throw unsupported(Stage.periodHeading)
         val headingGlyphs = builder.extract(heading, headingRow)
         val headingId = builder.add(sheet, headingGlyphs)
         commonEvidence += headingId

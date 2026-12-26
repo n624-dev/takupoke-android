@@ -108,8 +108,9 @@ class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
     }
 
     /** Follow the two rules on either side of a hole through a spanning
-     * lesson's closing border and the top of the next box. */
-    internal fun brokenClosingRule(box: PDFBox, x: Double, header: List<PDFGlyph>): Double? {
+     * lesson's closing border and the top of the next box. A single rule closes it
+     * only with a short hole beside the lower border of the class cell. */
+    internal fun brokenClosingRule(box: PDFBox, x: Double, header: List<PDFGlyph>, classBottom: Double): Double? {
         if (box.bottom - box.top < 2) return null
         val before = header.lastOrNull { it.cx < x }?.cx ?: box.left
         val after = header.firstOrNull { it.cx > x }?.cx ?: box.right
@@ -122,6 +123,11 @@ class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
             left != null && right != null && left.start <= box.left + 0.8 && right.endInclusive >= box.right - 0.8 &&
                 left.endInclusive < x && right.start > x
         }.take(2).toList()
+        if (broken.size == 1) {
+            return broken[0].takeIf { y ->
+                abs(y - classBottom) <= 5 && dividerRun(y, before)!!.endInclusive >= x - 3 && dividerRun(y, after)!!.start <= x + 3
+            }
+        }
         if (broken.size != 2) return null
         val (end, restart) = broken
         val closed = listOf(box.left, box.right).all { border(it, restart + 0.8, box.bottom - 0.8) }

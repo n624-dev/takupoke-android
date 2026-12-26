@@ -51,7 +51,8 @@ internal object PDF239WeeklyGeometry {
             val classCell = grid.box((classBox.left + classBox.right) / 2, y)
             val band = if (classIndex == 0 && rightEdge != null) {
                 val belowPeriods = if (classCell.top < header[0].cy) classCell.copy(top = first.bottom) else classCell
-                headingBand(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y }) ?: Band(belowPeriods, null, false)
+                headingBand(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y }, first.bottom)
+                    ?: Band(belowPeriods, null, false)
             } else Band(classCell, null, false)
             val row = band.row
             val last = classIndex == classRows.lastIndex
@@ -116,6 +117,7 @@ internal object PDF239WeeklyGeometry {
 
     // No lesson fits between two strokes this close, so they are one heading rule.
     private const val headingDisplacement = 3.0
+    private const val lessonHeight = 15.0
 
     /** Follow adjacent pieces of the same divider, including pieces between period centres. */
     private fun lessonBounds(grid: PDF239Grid, box: PDFBox): PDFBox {
@@ -181,7 +183,8 @@ internal object PDF239WeeklyGeometry {
                     if (grid.hasRule(heading.cx, boundary)) return false
                     displaced = true
                 }
-                if (displaced) return true
+                // A strip of a third of the row that has room for a lesson is one of its parts, not a line drawn askew.
+                if (displaced && (overlap * 3 + epsilon < height || overlap < lessonHeight)) return true
             }
             return (overlap + 0.3) * 10 + epsilon < height * 3
         }
@@ -191,7 +194,9 @@ internal object PDF239WeeklyGeometry {
 
     /** Use the first boundary under the annotations in each column. Later lesson
      * dividers must never fill a missing section of the heading rule. */
-    private fun headingBand(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): Band? {
+    private fun headingBand(
+        grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double, headingBottom: Double,
+    ): Band? {
         val rules = grid.rules(row.top + 0.3, labelTop).filter {
             grid.inspect()
             it.x2 > row.right && it.x1 < right
@@ -212,9 +217,9 @@ internal object PDF239WeeklyGeometry {
             return Band(row.copy(top = first), null, false)
         }
         val labels = PDF239SpecialScheduleParser.runs(glyphs)
-        if (labels.any { !periodAnnotationPattern.matches(it.text) }) return null
+        val captions = labels.filterNot { periodAnnotationPattern.matches(it.text) }
+        if (captions.any { !it.text.endsWith("時限") } || captions.isNotEmpty() && row.top > headingBottom + 3) return null
         val days = labels.map { label -> header.indices.minBy { abs(header[it].cx - label.cx) } / 8 }
-        if (days.distinct().size < 2) return null
         val local = header.map { heading ->
             rules.firstOrNull {
                 grid.inspect()
@@ -222,6 +227,13 @@ internal object PDF239WeeklyGeometry {
             }?.y1
         }
         if (local.indices.filter { local[it] != null }.map { it / 8 }.distinct().size < 2) return null
+        // A single period caption needs a shared rule close to the period numbers.
+        // A short divider or an isolated lesson in the upper part is insufficient.
+        if (days.distinct().size < 2) {
+            val count = local.count { it != null }
+            val shared = local.first() != null && count * 2 >= header.size || count * 4 >= header.size * 3
+            if (captions.isEmpty() || !shared || first > (row.top + labelTop) / 2) return null
+        }
         val last = local.filterNotNull().maxOrNull() ?: return null
         // Text between displaced strokes can be the first lesson. Never move
         // its top below that text just to match a neighbouring segment.
@@ -280,7 +292,7 @@ internal object PDF239WeeklyGeometry {
             val sides = listOf(box.left, box.right)
             val spansTable = box.left < header.first().cx && box.right > header.last().cx
             if (spansTable && previous == null) {
-                val closing = grid.brokenClosingRule(box, x, header)
+                val closing = grid.brokenClosingRule(box, x, header, row.bottom)
                 if (closing != null) return listOf(box.copy(bottom = closing))
             }
             if (previous != null) {
