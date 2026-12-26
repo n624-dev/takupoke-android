@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [36]
-        n: [1, 2, 3, 4, 5, 6]
+        api: [29]
+        n: [1, 2, 3]
     steps:
       - name: Use disposable Gradle home
         run: echo "GRADLE_USER_HOME=$RUNNER_TEMP/takupoke-gradle" >> "$GITHUB_ENV"
@@ -49,7 +49,7 @@ jobs:
             adb logcat -G 16M
             adb logcat -c
             ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-build-cache -Dorg.gradle.jvmargs=-Xmx3g || true
-            adb logcat -d -v time DraftProbe:I ImeTracker:I TestRunner:I ActivityManager:W ApplicationData:V *:S | grep -vE 'at (android|java|com.android|kotlin|dalvik)' | tail -4000
+            adb logcat -d -v time TestRunner:I *:I | grep -E 'TestRunner.*started|takupoke.*(GC|heap|OutOfMemory)|art.*(GC freed|OutOfMemory|Clamp)|dalvikvm' | cut -c1-260 | tail -4000
             adb shell date -u +%F | grep -q 2026-10-14
       - name: Test summary
         if: always()
