@@ -368,7 +368,7 @@ class TimetablePDFTest {
     fun aDetachedBoxLevelWithTheClassLabelStaysOutsideTheLastClass() {
         val page = boundaryTable()
         val borders = page.lines.filter { it.vertical && it.x1 in listOf(180.0, 220.0) && it.y1 >= 100.0 }
-        for (top in listOf(262.0, 264.0, 266.0)) {
+        for (top in listOf(261.8, 262.0, 264.0, 266.0)) {
             val lines = page.lines - borders.toSet() + borders.map { it.copy(y2 = 260.0) } + listOf(
                 PDFRule(180.0, 260.0, 220.0, 260.0), PDFRule(180.0, top, 220.0, top),
                 v(180.0, top, 280.0), v(220.0, top, 280.0),
@@ -382,12 +382,15 @@ class TimetablePDFTest {
     fun aMergedBlankPartKeepsTheLessonsBelowIt() {
         val page = boundaryTable()
         val borders = page.lines.filter { it.vertical && it.x1 in listOf(180.0, 220.0) && it.y1 >= 100.0 }
-        val lines = page.lines - borders.toSet() + borders.flatMap { listOf(it.copy(y2 = 252.0), it.copy(y1 = 258.0)) } + listOf(
-            PDFRule(140.0, 252.0, 260.0, 252.0), PDFRule(140.0, 258.0, 260.0, 258.0),
-        )
-        val glyphs = page.glyphs.filterNot { it.text in setOf("C", "Y") } + text("Q", 184.0, 269.0)
-        val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons
-        assertEquals(mondayPair("AI_3", "Q"), lessons.filter { it.weekday == 1 && it.className == "AI_3" })
+        val glyphs = page.glyphs.filterNot { it.text in setOf("C", "Y") } + text("Q", 184.0, 272.0)
+        for (offset in listOf(0.0, 0.75)) {
+            val lines = page.lines - borders.toSet() + borders.flatMap { listOf(it.copy(y2 = 252.0), it.copy(y1 = 264.0)) } + listOf(
+                PDFRule(140.0, 252.0, 260.0, 252.0), PDFRule(180.0, 264.0, 220.0, 264.0),
+                PDFRule(140.0, 264.0 + offset, 180.0, 264.0 + offset), PDFRule(220.0, 264.0 + offset, 260.0, 264.0 + offset),
+            )
+            val lessons = parse(page.copy(lines = lines, glyphs = glyphs)).lessons
+            assertEquals(mondayPair("AI_3", "Q"), lessons.filter { it.weekday == 1 && it.className == "AI_3" })
+        }
     }
 
     @Test
