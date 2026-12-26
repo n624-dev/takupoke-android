@@ -325,6 +325,14 @@ class FilePipeline(
 
     internal fun cancelCheck(source: Source, requestID: UUID) = cancel(arrayOf(source), requestID)
 
+    internal fun cancelRefreshRetry(source: Source) {
+        val status = lock.withLock { states[source] } ?: return
+        if (status.reason != Reason.automatic && status.reason != Reason.manual) return
+        if (status.stage == Stage.queued || status.waitingForWorker || status.attempt > 0) {
+            cancelCheck(source, status.requestID)
+        }
+    }
+
     private fun cancel(sources: Array<out Source>, requestID: UUID?) {
         var changed = false
         lock.withLock {

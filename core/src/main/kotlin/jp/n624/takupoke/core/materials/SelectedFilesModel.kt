@@ -296,11 +296,20 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     }
 
     /** Release only this consumer. A selection has an owner independent of the check. */
-    internal fun release(check: FileCheck) {
+    internal fun release(check: FileCheck, cancelling: Boolean = false) {
         if (!checks.remove(check)) return
         check.queued = false
-        val bound = check.operation ?: return
-        if (bound.result != null) return
+        val bound = check.operation
+        if (bound?.result != null) return
+        val id = check.source
+        if (cancelling && bound?.selection != true && checks.none { it.source == id }) {
+            fileRefreshQueue.discardPending(id)
+            pendingManualRefresh.removeAll { source(it) == id }
+            fileMonitor.discardPendingRefreshes(id)
+            // A deferred check can be waiting behind a retry of an earlier refresh.
+            if (bound == null) files.pipeline.cancelRefreshRetry(id)
+        }
+        if (bound == null) return
         if (bound.selection || checks.any { it.operation === bound }) {
             check.operation = null
             return

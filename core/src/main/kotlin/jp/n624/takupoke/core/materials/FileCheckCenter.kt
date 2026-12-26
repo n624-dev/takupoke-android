@@ -93,10 +93,10 @@ class FileCheckCenter(
         check.operation?.let { source to it }
     }.toMap()
 
-    private fun release(checks: Collection<FileCheck>) {
+    private fun release(checks: Collection<FileCheck>, cancelling: Boolean = false) {
         for (check in checks) {
-            materials.release(check)
-            specials.release(check)
+            materials.release(check, cancelling)
+            specials.release(check, cancelling)
         }
     }
 
@@ -108,7 +108,7 @@ class FileCheckCenter(
     private fun stop(stopped: List<FileCheckRun>) {
         val open = stopped.filter { !it.isFinished }.map { it.id }
         userCancelled += open
-        for (id in open) release(bindings.getValue(id).values)
+        for (id in open) release(bindings.getValue(id).values, cancelling = true)
         refresh(open.toSet())
     }
 
