@@ -303,7 +303,7 @@ class SpecialSchedulesModel(
             budgetStartedAt = started,
             expectedIntent = control.intentSnapshot[source],
             commit = { outcome, ticket ->
-                store.acceptPipeline(outcome.store, kind, expected, ticket, files.currentPeriod())
+                storing { store.acceptPipeline(outcome.store, kind, expected, ticket, files.currentPeriod()) }
                 outcome.acquired.forEach(control::recordProviderAcquisition)
                 outcome.failure?.let { throw it }
             },

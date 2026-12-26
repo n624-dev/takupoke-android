@@ -75,7 +75,12 @@ class MaterialWorker internal constructor(private val files: FileServices, priva
             budgetStartedAt = started,
             expectedIntent = control.intentSnapshot[source],
             commit = { outcome, ticket ->
-                library.acceptPipeline(outcome.worker.library, kind, expected, ticket, files.currentPeriod())
+                val editing = kind == MaterialKind.changes && reason == FilePipeline.Reason.review
+                storing({
+                    if (editing) ChangeParseError(ChangeParseError.Code.storage) else MaterialError(MaterialError.Code.invalidState)
+                }) {
+                    library.acceptPipeline(outcome.worker.library, kind, expected, ticket, files.currentPeriod())
+                }
                 if (kind == MaterialKind.changes) changePreview = outcome.worker.changePreview
                 if (outcome.worker.analyzedPDF) timetableFailure = outcome.worker.timetableFailure
                 outcome.acquired.forEach(control::recordProviderAcquisition)

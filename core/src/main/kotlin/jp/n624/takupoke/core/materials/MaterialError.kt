@@ -1,6 +1,16 @@
 package jp.n624.takupoke.core.materials
 
+import java.io.IOException
 import jp.n624.takupoke.core.l10n.tr
+
+/** A result that cannot be stored must not be reported as a file that cannot be read. */
+internal inline fun storing(failure: () -> Exception = { MaterialError(MaterialError.Code.invalidState) }, block: () -> Unit) {
+    try {
+        block()
+    } catch (_: IOException) {
+        throw failure()
+    }
+}
 
 /** An acquisition failure. The Japanese key stays stable for diagnostics and stored attempts. */
 class MaterialError(val code: Code, cause: Throwable? = null) : Exception(code.diagnosticMessage, cause) {
