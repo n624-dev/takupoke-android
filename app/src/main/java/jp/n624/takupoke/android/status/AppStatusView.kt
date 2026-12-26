@@ -43,8 +43,6 @@ import jp.n624.takupoke.android.shell.ScreenScaffold
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
-import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics
-import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics.Execution
 import jp.n624.takupoke.core.notifications.BackgroundRefreshDiagnostics.Reservation
 import jp.n624.takupoke.core.status.AppStatusEvidence
 import jp.n624.takupoke.core.status.MonitoredService
@@ -266,7 +264,7 @@ fun BackgroundRefreshDetailView() {
         Section(tr("実行")) {
             DateRow(tr("最後に実行"), record.lastExecutionAt)
             DateRow(tr("最後に完了"), record.lastExecutionFinishedAt)
-            LabeledContent(tr("実行結果"), executionTitle(record))
+            LabeledContent(tr("実行結果"), record.executionTitle)
         }
     }
 }
@@ -280,16 +278,6 @@ private fun errorText(reservation: Reservation): String = when (reservation) {
     Reservation.notPermitted -> tr("許可されていません")
     Reservation.pendingLimit -> tr("予約数の上限")
     Reservation.otherFailure, Reservation.scheduled -> tr("その他")
-}
-
-private fun executionTitle(record: BackgroundRefreshDiagnostics): String {
-    if (record.lastExecutionAt == null) return tr("記録なし")
-    return when (record.lastExecutionResult) {
-        Execution.completed -> tr("完了")
-        Execution.cancelled -> tr("時間切れで中断")
-        Execution.skipped -> tr("実行できる状態でないため省略")
-        null -> tr("実行中または終了を記録できませんでした")
-    }
 }
 
 /** Device details for investigating a problem. They are not part of whether the data is up to date. */

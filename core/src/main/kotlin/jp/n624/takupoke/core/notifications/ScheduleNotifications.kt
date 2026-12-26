@@ -335,9 +335,9 @@ class ScheduleNotifications(
         suspend fun run() {
             val prepared = prepare()
             if (!mayContinue()) return
-            val scope = changeScope(prepared)
+            val current = loadBaseline(prepared) ?: return
             if (!mayContinue()) return
-            val current = loadBaseline(prepared, scope) ?: return
+            val scope = changeScope(prepared)
             if (!mayContinue()) return
             checkPermission()
             val reset = specialComparisonsToReset.toSet()
@@ -405,7 +405,7 @@ class ScheduleNotifications(
         )
 
         private suspend fun loadBaseline(
-            prepared: ScheduleNotificationSnapshot.PreparedChanges?, scope: ScheduleNotificationSnapshot.ChangeScope?,
+            prepared: ScheduleNotificationSnapshot.PreparedChanges?,
         ): ScheduleNotificationSnapshot? {
             baseline?.let { return it }
             val saved = try {
@@ -424,6 +424,8 @@ class ScheduleNotifications(
                     return null
                 }
                 // Start from the current data without announcing it.
+                val scope = changeScope(prepared)
+                if (!mayContinue()) return null
                 val current = ScheduleNotificationSnapshot().reconciling(prepared, scope, emptySet(), false, false)
                 withContext(NonCancellable + background) { baselines.restoreKnownStructure(current) }
                 current
@@ -440,34 +442,59 @@ class ScheduleNotifications(
         private suspend fun deliver(
             kind: ScheduleUpdateNotice.Kind, prepared: ScheduleNotificationSnapshot.PreparedChanges?,
         ): Boolean {
-            var notice = baseline?.pending?.get(kind.rawValue) ?: return true
+            val notice = baseline?.pending?.get(kind.rawValue) ?: return true
             val shown = delivery.shownRevisions(kind.identifier)
-            if (kind == ScheduleUpdateNotice.Kind.changes) {
-                val scope = changeScope(prepared)
-                if (!mayContinue()) return true
-                // The selection or the day may have changed since the comparison.
-                val current = (baseline ?: return true).acknowledgingHeldChanges(shown)
-                val valid = current.validTargets(
-                    notice.changeTargets.orEmpty(), prepared?.changes.orEmpty(), today(), selectedClasses(), scope)
-                val targets = current.undeliveredTargets(valid, shown)
-                if (targets.isEmpty()) {
-                    save(current.withoutPending(CHANGES))
-                    return true
-                }
-                notice = ScheduleNotificationSnapshot.notice(targets)
-                // Record the acknowledgement before a new notice takes the shared identifier.
-                save(current.copy(pending = current.pending + (CHANGES to notice)))
-                if (!mayContinue() || !enabled(kind)) return true
-            }
-            if (notice.fingerprint !in shown) {
+            val content = if (kind == ScheduleUpdateNotice.Kind.changes) {
+                changeContent(notice, prepared ?: return true, shown) ?: return true
+            } else content(kind, notice)
+            if (content.revision !in shown) {
                 try {
-                    delivery.send(content(kind, notice))
+                    delivery.send(content)
                 } catch (_: Exception) {
                     return false
                 }
             }
             baseline?.let { save(it.withoutPending(kind.rawValue)) }
             return true
+        }
+
+        private suspend fun changeContent(
+            queued: ScheduleNotificationSnapshot.Pending, prepared: ScheduleNotificationSnapshot.PreparedChanges,
+            shown: Set<String>,
+        ): NotificationContent? {
+            val kind = ScheduleUpdateNotice.Kind.changes
+            val current = (baseline ?: return null).acknowledgingHeldChanges(shown)
+            while (true) {
+                val scope = changeScope(prepared) ?: return null
+                if (!mayContinue() || !enabled(kind)) return null
+                val classes = selectedClasses()
+                val day = today()
+                val valid = current.validTargets(queued.changeTargets.orEmpty(), prepared.changes, day, classes, scope)
+                val targets = current.undeliveredTargets(valid, shown)
+                if (targets.isEmpty()) {
+                    save(current.withoutPending(CHANGES))
+                    return null
+                }
+                val notice = ScheduleNotificationSnapshot.notice(targets)
+                // Record the acknowledgement before a new notice takes the shared identifier.
+                save(current.copy(pending = current.pending + (CHANGES to notice)))
+                if (!mayContinue() || !enabled(kind)) return null
+                // A preference change during the write can precede its observer's next reconciliation.
+                val mapping = scope.visibility.mappingRevision
+                if (classes != selectedClasses() || day != today() || scope.international != international.value ||
+                    scope.showsChanges != includesChanges.value ||
+                    mapping != ScheduleNotificationSnapshot.ChangeVisibility.revision(request.mapping())
+                ) continue
+                val content = content(kind, notice)
+                val document = request.changeDocument ?: return content
+                return content.copy(
+                    information = mapOf(
+                        DOCUMENT to ScheduleUpdateNotice.digest(document),
+                        CLASSES_VERSION to ScheduleUpdateNotice.selectedClassesRevision(classes, scope.international, mapping),
+                    ),
+                    days = targets.map { it.date }.distinct().sorted().take(366),
+                )
+            }
         }
     }
 
@@ -477,20 +504,9 @@ class ScheduleNotifications(
             ScheduleUpdateNotice.Kind.exam -> tr("試験時間割が更新されました")
             ScheduleUpdateNotice.Kind.examReturn -> tr("試験返却時間割が更新されました")
         }
-        val category = NotificationCategory.of(kind)
-        if (kind != ScheduleUpdateNotice.Kind.changes) {
-            return NotificationContent(kind.identifier, category, title, tr("時間割で更新内容を確認してください。"), notice.fingerprint)
-        }
-        val body = tr("%lld件の時間割変更を確認してください。", notice.count)
-        val classes = ScheduleUpdateNotice.selectedClassesRevision(
-            selectedClasses(), international.value, baseline?.changeVisibility?.mappingRevision ?: "no-mapping")
-        val document = baseline?.changeDocument
-            ?: return NotificationContent(kind.identifier, category, title, body, notice.fingerprint)
-        return NotificationContent(
-            kind.identifier, category, title, body, notice.fingerprint,
-            information = mapOf(DOCUMENT to ScheduleUpdateNotice.digest(document), CLASSES_VERSION to classes),
-            days = notice.changeTargets.orEmpty().map { it.date }.distinct().sorted().take(366),
-        )
+        val body = if (kind == ScheduleUpdateNotice.Kind.changes) tr("%lld件の時間割変更を確認してください。", notice.count)
+        else tr("時間割で更新内容を確認してください。")
+        return NotificationContent(kind.identifier, NotificationCategory.of(kind), title, body, notice.fingerprint)
     }
 
     // endregion

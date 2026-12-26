@@ -127,13 +127,11 @@ internal fun migratingLegacyTargets(targets: List<ChangeTarget>, current: Set<Ch
         val matching = rows.filter { (it.legacyFingerprint ?: it.fingerprint) in previouslyAdded }
         val groups = matching.mapNotNull { it.expansionID }.sorted()
         val individual = if (matching.size > groups.size) listOf("slot/${old.key}") else emptyList()
-        ChangeTarget(
-            old.date, old.className, old.period, rows.map { it.fingerprint }.sorted(),
+        old.copy(
+            expectedFingerprints = rows.map { it.fingerprint }.sorted(),
             expansionIDs = if (groups.isEmpty()) null else groups + individual,
             priorDeliveryFingerprints = old.priorDeliveryFingerprints ?: old.expectedFingerprints,
-            priorDeliveryPeriod = old.priorDeliveryPeriod,
             visibilityEvidence = old.visibilityEvidence?.copy(updatedRows = matching.map { it.fingerprint }.sorted()),
-            earlierNoticeRevisions = old.earlierNoticeRevisions,
         )
     }
 }

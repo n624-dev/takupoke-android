@@ -42,6 +42,7 @@ import jp.n624.takupoke.core.common.addingDays
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.countdown.CountdownAutomatic
+import jp.n624.takupoke.core.countdown.CountdownAvailability
 import jp.n624.takupoke.core.countdown.CountdownDates
 import jp.n624.takupoke.core.countdown.CountdownExamMode
 import jp.n624.takupoke.core.countdown.CountdownExamProgress
@@ -58,9 +59,10 @@ import jp.n624.takupoke.core.countdown.CountdownReminderDayEdits
 import jp.n624.takupoke.core.l10n.tr
 import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.nullable
 
 /** Keeps a draft over a rotation. */
-private fun <T : Any> draftSaver(serializer: KSerializer<T>): Saver<T, String> = Saver(
+private fun <T> draftSaver(serializer: KSerializer<T>): Saver<T, String> = Saver(
     { storageJson.encodeToString(serializer, it) }, { storageJson.decodeFromString(serializer, it) },
 )
 
@@ -70,6 +72,7 @@ internal fun CountdownEventPicker(replacing: CountdownRegistration? = null) {
     val state by data.countdown.state.collectAsState()
     val events by data.schoolEvents.state.collectAsState()
     val navigator = LocalNavigator.current
+    val pickerID = navigator.top?.id
     var year by rememberSaveable { mutableIntStateOf(replacing?.reference?.year ?: state.day.schoolYear) }
     var yearText by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -113,7 +116,10 @@ internal fun CountdownEventPicker(replacing: CountdownRegistration? = null) {
                         .firstOrNull { it.reference == event.reference && it.id != replacing?.id }
                     ListRow(Modifier.clickable {
                         if (existing != null) navigator.push("countdown/detail/${existing.id}") { CountdownDetail(existing.id) }
-                        else navigator.push("countdown/edit") { CountdownEditor(registration(event, replacing), fromPicker = true) }
+                        else {
+                            val draft = registration(event, replacing)
+                            navigator.push("countdown/edit") { CountdownEditor(draft, replacing, pickerID) }
+                        }
                     }) {
                         Text(event.dates.title)
                         Note(CountdownDisplayText.ranges(event.dates.ranges))
@@ -133,13 +139,18 @@ private fun registration(event: CountdownPublicEvent, replacing: CountdownRegist
     replacing?.preferences ?: CountdownPreferences(),
 )
 
-/** [fromPicker] also closes the event picker after saving. */
+/** [original] is the saved registration before any replacement in the picker. */
 @Composable
-internal fun CountdownEditor(registration: CountdownRegistration? = null, fromPicker: Boolean = false) {
+internal fun CountdownEditor(
+    registration: CountdownRegistration? = null,
+    original: CountdownRegistration? = registration,
+    pickerID: String? = null,
+) {
     val data = LocalApplicationData.current
     val model = data.countdown
     val state by model.state.collectAsState()
     val navigator = LocalNavigator.current
+    val entryID = navigator.top?.id
     val school = registration?.target as? CountdownRegistration.Target.School
     val dates = (registration?.target as? CountdownRegistration.Target.Personal)?.dates
     val id = rememberSaveable { (registration?.id ?: UUID.randomUUID()).toString() }
@@ -151,7 +162,7 @@ internal fun CountdownEditor(registration: CountdownRegistration? = null, fromPi
     val preferences = rememberSaveable(stateSaver = saver) {
         mutableStateOf(registration?.preferences ?: CountdownPreferences())
     }
-    val reminderDays = remember { mutableStateOf(CountdownReminderDayEdits()) }
+    val reminderDays = rememberReminderDays()
     var saving by remember { mutableStateOf(false) }
 
     val name = title.trim()
@@ -165,12 +176,11 @@ internal fun CountdownEditor(registration: CountdownRegistration? = null, fromPi
     fun save() {
         saving = true
         data.scope.launch {
-            val saved = model.save(draft)
+            val saved = model.save(draft, original)
             saving = false
             if (!saved) return@launch
-            navigator.pop()
-            if (fromPicker) navigator.pop()
-            if (draft.preferences.notifications && registration?.preferences?.notifications != true) model.notificationPermission()
+            navigator.popIfCurrent(entryID, pickerID)
+            if (draft.preferences.notifications && original?.preferences?.notifications != true) model.notificationPermission()
         }
     }
     FormScreen(tr("カウントダウンを設定"), actions = { SaveButton(canSave, ::save) }) {
@@ -219,24 +229,30 @@ internal fun CountdownAutomaticEditor() {
     val model = data.countdown
     val state by model.state.collectAsState()
     val navigator = LocalNavigator.current
+    val entryID = navigator.top?.id
     val initial = remember { state.library.automatic }
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var mode by rememberSaveable { mutableStateOf(initial.mode) }
     val saver = remember { draftSaver(CountdownPreferences.serializer()) }
     val preferences = rememberSaveable(stateSaver = saver) { mutableStateOf(initial.preferences) }
-    val reminderDays = remember { mutableStateOf(CountdownReminderDayEdits()) }
-    val originEdit = remember { mutableStateOf<CountdownOriginEdit?>(null) }
-    var changedTarget by remember { mutableStateOf(false) }
+    val reminderDays = rememberReminderDays()
+    val originSaver = remember { draftSaver(CountdownOriginEdit.serializer().nullable) }
+    val originEdit = rememberSaveable(stateSaver = originSaver) { mutableStateOf<CountdownOriginEdit?>(null) }
+    var changedTarget by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     // Null until the first calculation, so that a pending result does not discard the chosen date.
-    var preview by remember { mutableStateOf<CountdownModel.AutomaticDraftPreview?>(null) }
+    val result = remember { mutableStateOf<CountdownModel.AutomaticDraftPreview?>(null) }
 
     val automatic = state.library.automatic.copy(enabled = enabled, mode = mode, preferences = preferences.value)
-    LaunchedEffect(automatic, state) { preview = model.previewAutomatic(automatic) }
+    LaunchedEffect(automatic, state) { result.value = model.previewAutomatic(automatic) }
+    val preview = result.value
     val context = preview?.progress
     val edit = originEdit.value
     LaunchedEffect(preview, edit) {
         if (edit !is CountdownOriginEdit.Change || preview == null) return@LaunchedEffect
+        if (preview.availability == CountdownAvailability.loading || preview.availability == CountdownAvailability.sourceChecking) {
+            return@LaunchedEffect
+        }
         if (edit.key == context?.key) {
             changedTarget = false
         } else {
@@ -254,7 +270,7 @@ internal fun CountdownAutomaticEditor() {
             val saved = model.save(automatic, edit)
             saving = false
             if (!saved) return@launch
-            navigator.pop()
+            navigator.popIfCurrent(entryID)
             if (notifies && !(initial.enabled && initial.preferences.notifications)) model.notificationPermission()
         }
     }
@@ -339,6 +355,12 @@ private fun OriginFields(
     } else if (edit == CountdownOriginEdit.DiscardUnlinked) {
         ButtonRow(tr("以前の起点日の変更を取り消す")) { originEdit.value = null }
     }
+}
+
+@Composable
+private fun rememberReminderDays(): MutableState<CountdownReminderDayEdits> {
+    val saver = remember { draftSaver(CountdownReminderDayEdits.serializer()) }
+    return rememberSaveable(stateSaver = saver) { mutableStateOf(CountdownReminderDayEdits()) }
 }
 
 @Composable

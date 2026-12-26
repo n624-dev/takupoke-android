@@ -3,13 +3,17 @@ package jp.n624.takupoke.android.e2e
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import java.time.Instant
 import java.util.UUID
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.TestData
@@ -26,6 +30,7 @@ import jp.n624.takupoke.android.testing.waitUntil
 import jp.n624.takupoke.android.widget.WidgetDestination
 import jp.n624.takupoke.core.common.MainColor
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.AppLanguage
@@ -238,6 +243,68 @@ class AppFlowTest {
         app.scenario.recreate()
         compose.await("countdown-add")
         compose.onNodeWithTag("tab-settings").assertIsSelected()
+    }
+
+    @Test fun unfinishedReminderStillBlocksSavingAfterTabSwitchAndRotation() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val app = launch(test)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.tap("countdown-list-card")
+        compose.tap(shows(tr("編集")))
+        compose.tap(shows(tr("通知を予約")))
+        compose.onNodeWithTag("countdown-reminder-days-0").performTextReplacement("")
+        compose.onNodeWithTag("countdown-save").assertIsNotEnabled()
+        compose.tap("tab-home")
+        compose.tap("tab-settings")
+        compose.onNodeWithTag("countdown-save").assertIsNotEnabled()
+        app.scenario.recreate()
+        compose.await("countdown-save")
+        compose.onNodeWithTag("countdown-save").assertIsNotEnabled()
+    }
+
+    @Test fun sharedPermissionGrantRefreshesCountdownWithoutResumingTheActivity() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val data = test.data
+        val center = data.notificationCenter
+        val original = data.countdown.state.value.library.registrations.first()
+        val enabled = original.copy(preferences = original.preferences.copy(notifications = true))
+        onMain { data.enterBackground() }
+        runBlocking { check(data.countdown.save(enabled, original)) }
+        try {
+            val expected = data.countdown.state.value.notificationStatuses
+            // Clear future reservations without changing the device's actual channel settings.
+            runBlocking { data.countdown.update(Instant.now().plusSeconds(7 * 86400L)) }
+            onMain { center.finishPermissionRequest(false) }
+            assertEquals(SchoolDate.today().plusDays(7), data.countdown.state.value.day)
+            onMain { center.finishPermissionRequest(true) }
+            waitUntil("the grant refreshes the countdown") { data.countdown.state.value.day == SchoolDate.today() }
+            assertEquals(expected, data.countdown.state.value.notificationStatuses)
+        } finally {
+            runBlocking { data.countdown.save(original, enabled) }
+        }
+    }
+
+    @Test fun delayedCompletionCanOnlyCloseItsOwnEditorAndPicker() {
+        val navigator = Navigator()
+        navigator.push("picker") {}
+        val picker = navigator.top
+        navigator.push("edit") {}
+        val first = navigator.top
+        navigator.pop()
+        navigator.popIfCurrent(first?.id, picker?.id)
+        assertEquals(picker, navigator.top)
+        navigator.push("edit") {}
+        val second = navigator.top
+        navigator.popIfCurrent(first?.id, picker?.id)
+        assertEquals(second, navigator.top)
+        navigator.popIfCurrent(second?.id, first?.id)
+        assertEquals(picker, navigator.top)
+        navigator.push("edit") {}
+        navigator.popIfCurrent(navigator.top?.id, picker?.id)
+        assertNull(navigator.top)
     }
 
     @Test fun englishShowsNoJapaneseInterfaceTextOnTheTabs() {

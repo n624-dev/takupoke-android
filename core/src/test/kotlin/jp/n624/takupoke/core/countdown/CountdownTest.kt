@@ -12,6 +12,7 @@ import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.common.daysUntil
 import jp.n624.takupoke.core.common.schoolDate
 import jp.n624.takupoke.core.common.schoolYear
+import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.events.SchoolEventsPayload
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -237,6 +238,34 @@ class CountdownTest {
         }
         val arabic = Locale.forLanguageTag("ar-EG")
         assertEquals(365_000, enter(NumberFormat.getIntegerInstance(arabic).format(365_000), arabic))
+    }
+
+    @Test fun `non finite localized reminder values stay invalid`() {
+        for (locale in listOf(Locale.US, Locale.JAPAN, Locale.forLanguageTag("ar-EG"))) {
+            val format = NumberFormat.getIntegerInstance(locale)
+            for (number in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+                val input = format.format(number)
+                val (edits, days) = CountdownReminderDayEdits().enter(input, 0, locale)
+                assertNull(days)
+                assertTrue(edits.hasInvalidInput)
+                assertEquals(input, edits.endEditing(0).text(0))
+            }
+        }
+    }
+
+    @Test fun `editor drafts restore unfinished rows and pending exam changes`() {
+        val edits = CountdownReminderDayEdits().enter("", 0).first.enter("07", 1).first
+        val rows = CountdownReminderDayEdits.serializer()
+        assertEquals(edits, storageJson.decodeFromString(rows, storageJson.encodeToString(rows, edits)))
+        val key = CountdownExamProgressKey.ClassDay("a".repeat(64), day("2032-06-07"))
+        val origin = CountdownOriginEdit.serializer()
+        for (edit in listOf(
+            CountdownOriginEdit.Change(key, day("2032-06-01"), useUnlinked = true),
+            CountdownOriginEdit.Change(key, null, useUnlinked = false),
+            CountdownOriginEdit.DiscardUnlinked,
+        )) {
+            assertEquals(edit, storageJson.decodeFromString(origin, storageJson.encodeToString(origin, edit)))
+        }
     }
 
     @Test fun `removing a reminder keeps the unfinished text of the other rows`() {

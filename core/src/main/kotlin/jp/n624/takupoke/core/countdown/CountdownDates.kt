@@ -135,7 +135,9 @@ data class CountdownReminder(val daysBefore: Int, val hour: Int, val minute: Int
 }
 
 /** The text being typed into the reminder rows. A row keeps an unfinished text until it is a complete number. */
+@Serializable
 data class CountdownReminderDayEdits(private val inputs: Map<Int, Input> = emptyMap()) {
+    @Serializable
     data class Input(val text: String, val days: Int?)
 
     val hasInvalidInput: Boolean get() = inputs.values.any { it.days == null }
@@ -164,7 +166,7 @@ data class CountdownReminderDayEdits(private val inputs: Map<Int, Input> = empty
             val position = ParsePosition(0)
             val parsed = format.parse(text, position) ?: return null
             if (position.index != text.length || format.format(parsed) != text) return null
-            BigDecimal(parsed.toString())
+            parsed.toString().toBigDecimalOrNull() ?: return null
         }
         val maximum = BigDecimal(CountdownReminder.maximumDaysBefore)
         return if (value >= BigDecimal.ZERO && value <= maximum) value.toInt() else null

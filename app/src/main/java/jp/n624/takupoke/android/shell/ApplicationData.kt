@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -118,9 +119,9 @@ class ApplicationData(
     )
     val projections = TimetableProjectionCache(suspended = true)
 
+    internal val reminders = countdownReminders(context, database.personal, notificationCenter)
     val countdown = CountdownModel(
-        CountdownStore(database.personal, database.school),
-        countdownReminders(context, database.personal, notificationCenter), notificationCenter, this::countdownInputs,
+        CountdownStore(database.personal, database.school), reminders, notificationCenter, this::countdownInputs,
     )
     val personalEvents = createPersonalEventsModel(
         context, preferences, scope,
@@ -183,7 +184,11 @@ class ApplicationData(
         val names = mappings.state.map { it.current }.distinctUntilChanged()
         val events = schoolEvents.state.map { listOf(it.saved, it.sourcePresentationRevision, it.ready, it.failed) }.distinctUntilChanged()
 
-        onChange(merge(documents, names, events, homeClock.epoch, choices)) { if (foreground && !preparing) updateCountdown() }
+        onChange(merge(documents, names, events, homeClock.epoch, choices, reminders.deliveries)) {
+            if (foreground && !preparing) updateCountdown()
+        }
+        // A permission result can arrive as the activity leaves the foreground.
+        scope.launch { notificationCenter.grants.drop(1).collect { updateCountdown() } }
         onChange(merge(documents, names, choices)) { if (foreground) checkNotifications() }
         // After analysis or saving, edited countdowns, newly fetched events or names, and a new day.
         scope.launch {

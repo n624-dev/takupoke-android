@@ -158,11 +158,25 @@ class CountdownModel(
     // endregion
     // region Editing
 
-    suspend fun save(registration: CountdownRegistration): Boolean = exclusive {
+    suspend fun save(registration: CountdownRegistration, original: CountdownRegistration? = null): Boolean = exclusive {
         val saved = current.library.registrations
         val index = saved.indexOfFirst { it.id == registration.id }
-        val next = if (index < 0) saved + registration else saved.toMutableList().also { it[index] = registration }
+        val existing = saved.getOrNull(index)
+        if (original?.withPublishedDatesOf(existing) != existing) {
+            report(tr("編集中に予定が変更または削除されたため、保存できませんでした。一覧で現在の予定を確認してください。"))
+            return@exclusive false
+        }
+        val next = if (index < 0) saved + registration else saved.toMutableList().also {
+            it[index] = registration.withPublishedDatesOf(existing)
+        }
         commit(current.library.copy(registrations = next))
+    }
+
+    private fun CountdownRegistration.withPublishedDatesOf(saved: CountdownRegistration?): CountdownRegistration {
+        val school = target as? CountdownRegistration.Target.School ?: return this
+        val latest = saved?.target as? CountdownRegistration.Target.School ?: return this
+        if (school.reference != latest.reference) return this
+        return copy(target = school.copy(lastSaved = latest.lastSaved))
     }
 
     suspend fun delete(id: UUID): Boolean = exclusive {
@@ -242,7 +256,7 @@ class CountdownModel(
         if (library.automatic.enabled && library.automatic.preferences.notifications) add(library.automatic.id)
     }
 
-    /** Asks after notifications were turned on in an editor. The system shows its request only when it still can. */
+    /** The app observes a grant from either editor or the timetable and refreshes the reservations. */
     suspend fun notificationPermission() {
         try {
             delivery.requestAuthorization()
@@ -250,7 +264,6 @@ class CountdownModel(
             if (error is kotlinx.coroutines.CancellationException) throw error
             report(tr("通知の許可を確認できません。端末の通知設定を確認してください。"))
         }
-        update()
     }
 
     // endregion
