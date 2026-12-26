@@ -108,7 +108,8 @@ class AnalysisContentTest {
         }
         field.performTextReplacement("2034")
         compose.runOnIdle { assertEquals("2034", preference.value) }
-        field.performTextReplacement("").performImeAction()
+        field.performTextReplacement("")
+        field.performImeAction()
         compose.runOnIdle { assertEquals("", preference.value) }
         field.performClick().performTextReplacement("2035")
         field.performTextReplacement("")
