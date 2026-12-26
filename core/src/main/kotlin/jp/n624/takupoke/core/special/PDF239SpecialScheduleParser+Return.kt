@@ -323,12 +323,17 @@ internal fun returnClassRows(
     return rows
 }
 
+/** A sign such as ① becomes a plain digit in the compared text but does not belong to the number after it. */
+private fun isNumberSign(glyph: PDFGlyph): Boolean =
+    glyph.text.codePoints().anyMatch { !Character.isDigit(it) } && PDF239SchoolParser.key(glyph.text).any { it in '0'..'9' }
+
 /** The rows of a note, with a line break where another text begins in the same row. */
 private fun noteText(rows: List<List<PDFGlyph>>): String = rows.joinToString("\n") { row ->
     val parts = mutableListOf(mutableListOf<PDFGlyph>())
     for (glyph in row) {
         val last = parts.last().lastOrNull()
-        if (last != null && glyph.x - last.x - last.width > last.height) parts += mutableListOf<PDFGlyph>()
+        val apart = last != null && glyph.x - last.x - last.width > last.height
+        if (apart || last != null && (isNumberSign(last) || isNumberSign(glyph))) parts += mutableListOf<PDFGlyph>()
         parts.last() += glyph
     }
     parts.joinToString("\n") { PDF239SchoolParser.key(it.text()) }

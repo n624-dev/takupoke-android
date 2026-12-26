@@ -783,6 +783,23 @@ class TimetablePDFTest {
         }
     }
 
+    /** Neither the line of the heading band nor the divider of the lessons is drawn in the first period. */
+    @Test
+    fun aHeadingBandOpenInTheFirstPeriodKeepsTheUpperLessons() {
+        val base = timetable()
+        val cells = (1 until 20).map { 104.0 + it * 40 }
+        val page = base.copy(
+            lines = base.lines.filterNot { it == h(100.0) }.map {
+                if (it.vertical && it.y1 == 100.0) it.copy(y1 = 80.0) else it
+            } + PDFRule(140.0, 100.0, 900.0, 100.0) + PDFRule(140.0, 125.0, 900.0, 125.0),
+            glyphs = base.glyphs + text("1ｺﾏ", 104.0, 90.0) + text("1コマ目", 264.0, 90.0) +
+                cells.flatMap { text("U", it, 113.0) + text("V", it, 143.0) },
+        )
+        val lessons = parse(page).lessons.filter { it.className == "1_ZZ" }
+        for (subject in listOf("U", "V")) assertEquals(38, lessons.count { it.names.subject == subject }, subject)
+        assertEquals(2, lessons.count { it.names.subject == "架空科目Q" })
+    }
+
     /** The lower line has a short gap and lies a little off the line of the class column. */
     @Test
     fun notesBelowAnInterruptedLowerLineStayOutsideTheLastClass() {

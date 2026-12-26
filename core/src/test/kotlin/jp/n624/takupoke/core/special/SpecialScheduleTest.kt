@@ -329,6 +329,20 @@ class SpecialScheduleTest {
         }
     }
 
+    /** ① is compared as the digit 1, but it only numbers the note. */
+    @Test
+    fun aNumberedReturnNoteStillGivesItsOwnDate() {
+        val base = returnPageWithSplitCell()
+        val expected = parse(base, examReturn)
+        for (sign in listOf("①", "⑴", "⒈", "²")) {
+            val page = base.adding(sign, 1296.0, 650.0, step = 4.0).adding(sign, 1296.0, 670.0, step = 4.0)
+            assertSameSchedule(expected, parse(page, examReturn))
+        }
+        for (digit in listOf("1", "１")) {
+            assertEquals(Branch.b400, failure(base.adding(digit, 1296.0, 650.0, step = 4.0), examReturn).branch)
+        }
+    }
+
     @Test
     fun aReturnNoteCanContinueInTheNextRow() {
         val base = returnPageWithSplitCell()
