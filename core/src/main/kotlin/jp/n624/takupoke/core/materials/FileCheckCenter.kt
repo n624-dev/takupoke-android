@@ -45,6 +45,7 @@ class FileCheckCenter(
     private val mutableState = MutableStateFlow(FileCheckCenterState())
     val state: StateFlow<FileCheckCenterState> = mutableState.asStateFlow()
     private val userCancelled = mutableSetOf<UUID>()
+    private val bindings = mutableMapOf<UUID, Map<Source, FileCheck>>()
     private val stalls = mutableMapOf<UUID, Stall>()
     private var watcher: Job? = null
     private val runs: List<FileCheckRun> get() = mutableState.value.allRuns
@@ -79,16 +80,25 @@ class FileCheckCenter(
         if (requests.isEmpty()) return null
         val deferred = requests.flatMap { it.deferred }.toSet()
         val wanted = requests.flatMap { it.requested }.toSet() + deferred
-        return FileCheckRun(sources = Source.entries.filter { it in wanted }, deferred = deferred, startedAt = started)
+        return FileCheckRun(sources = Source.entries.filter { it in wanted }, deferred = deferred, startedAt = started).also { run ->
+            bindings[run.id] = requests.flatMap { it.checks.entries }.associate { it.toPair() }
+        }
     }
 
     fun run(id: UUID?): FileCheckRun? = runs.firstOrNull { it.id == id }
     fun isRunning(id: UUID?): Boolean = run(id)?.isFinished == false
     fun wasCancelledByUser(id: UUID?): Boolean = id in userCancelled
 
-    /** Another unfinished check also waits for this file, so stopping one must not take the file from the other. */
-    fun isAwaited(source: Source, byOtherThan: UUID): Boolean =
-        runs.any { it.id != byOtherThan && source in it.sources && !it.outcome(source).isFinished }
+    private fun operations(id: UUID) = bindings.getValue(id).mapNotNull { (source, check) ->
+        check.operation?.let { source to it }
+    }.toMap()
+
+    private fun release(checks: Collection<FileCheck>) {
+        for (check in checks) {
+            materials.release(check)
+            specials.release(check)
+        }
+    }
 
     fun cancelRunning() = stop(runs)
 
@@ -98,6 +108,7 @@ class FileCheckCenter(
     private fun stop(stopped: List<FileCheckRun>) {
         val open = stopped.filter { !it.isFinished }.map { it.id }
         userCancelled += open
+        for (id in open) release(bindings.getValue(id).values)
         refresh(open.toSet())
     }
 
@@ -106,8 +117,7 @@ class FileCheckCenter(
             userCancelled += runs.filter { run -> !run.isFinished && run.sources.any { it in sources && !run.outcome(it).isFinished } }
                 .map { it.id }
         }
-        mutableState.update { state -> state.mapUnfinished { it.cancel(sources, now()) } }
-        if (runs.none { !it.isFinished }) files.pipeline.stopPollingManualResults()
+        refresh(cancelledSources = sources)
     }
 
     /**
@@ -133,31 +143,33 @@ class FileCheckCenter(
         }
     }
 
-    private fun refresh(stopping: Set<UUID> = emptySet()) {
-        val results = files.pipeline.pollManualResults()
+    internal fun refresh() = refresh(emptySet())
+
+    private fun refresh(stopping: Set<UUID> = emptySet(), cancelledSources: Set<Source> = emptySet()) {
+        val state = mutableState.value
         val observation = files.pipeline.observation
         val idle = !materials.isBusy && !specials.isBusy
-        val pending = materials.pendingChecks + specials.pendingChecks
-        val operations = materials.checkOperations + specials.checkOperations
-        val state = mutableState.value
         mutableState.value = state.mapUnfinished { old ->
+            val checks = bindings.getValue(old.id)
             val cancelled = old.id in stopping
-            val adopted = if (cancelled) old else old.adopt(operations)
-            val statuses = observation.statuses.mapValues { (source, current) ->
-                if (current.reason == FilePipeline.Reason.selection && !cancelled && source !in adopted.cancelledSources) current
-                else adopted.requests[source]?.firstNotNullOfOrNull { results[source to it] } ?: current
+            val bound = old.adopt(operations(old.id))
+            val current = if (cancelledSources.isEmpty()) bound else bound.cancel(cancelledSources, now())
+            val run = current.update(observation.statuses, cancelled, now(), singleFile = old in state.singleFiles.values)
+            val pending = checks.values.filter { !run.outcome(it.source).isFinished }
+            val stalled = idle && pending.none {
+                it.source in observation.activeSources && it.operation?.id != null &&
+                    observation.statuses[it.source]?.requestID == it.operation?.id
             }
-            val run = adopted.update(statuses, cancelled, now(), singleFile = old in state.singleFiles.values)
-            val stalled = !run.isFinished && idle && observation.activeSources.none { source ->
-                val status = observation.statuses[source]
-                status != null && status.requestID in run.requests[source].orEmpty()
-            }
-            if (stalled && (pending.none { it in run.sources } || waitedTooLong(run))) run.finishRemaining(now()) else run
+            if (stalled && (pending.none { it.queued || it.operation?.selection == true } || waitedTooLong(run))) {
+                run.finishRemaining(now())
+            } else run
         }
         val open = runs.filter { !it.isFinished }
-        if (open.isEmpty()) files.pipeline.stopPollingManualResults()
+        // Includes expired requests and runs superseded in the same scope.
+        val ids = open.map { it.id }.toSet()
+        for (id in bindings.keys - ids) release(bindings.remove(id).orEmpty().values)
         for (run in open) if (stalls[run.id]?.completed != run.completedCount) stalls[run.id] = Stall(now(), run.completedCount)
-        stalls.keys.retainAll(open.map { it.id }.toSet())
+        stalls.keys.retainAll(ids)
     }
 
     /** Counted from the last time a file of the run finished: a queue that never moves must not keep it open. */

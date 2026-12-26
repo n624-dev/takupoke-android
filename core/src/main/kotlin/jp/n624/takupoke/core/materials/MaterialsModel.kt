@@ -163,7 +163,9 @@ class MaterialsModel(
     override fun startSelection(kind: MaterialKind, selection: ScopedMaterialSelection): Boolean {
         if (!acceptsChangeYear(kind)) return false
         val year = automaticChangeSchoolYear
-        performChange(tr("%@を取得して解析しました。", kind.title)) { worker, control ->
+        performChange(
+            tr("%@を取得して解析しました。", kind.title), onStart = { bindChecks(setOf(kind.source), selection = true) },
+        ) { worker, control ->
             worker.pipeline(kind, FilePipeline.Reason.selection, control) { isolated, inner ->
                 isolated.selectFile(selection, kind, inner)
                 isolated.analyze(kind, year, inner)
@@ -185,7 +187,9 @@ class MaterialsModel(
 
     override fun startCheck(requested: Set<Source>) {
         val year = automaticChangeSchoolYear
-        performChange(tr("選択済みファイルの更新を確認しました。"), preserveChangePreview = true) { worker, control ->
+        performChange(
+            tr("選択済みファイルの更新を確認しました。"), preserveChangePreview = true, onStart = { bindChecks(requested) },
+        ) { worker, control ->
             refreshSelectedFiles(worker, requested, year, control, FilePipeline.Reason.manual)
         }
     }
@@ -231,6 +235,16 @@ class MaterialsModel(
     }
 
     // The school year of dates without one
+
+    private val yearEditors = mutableSetOf<UUID>()
+    override val postponedChecks: Set<Source>
+        get() = if (yearEditors.isEmpty()) emptySet() else setOf(Source.changes)
+
+    /** Each open screen owns its draft. Read the saved year only after the last draft is resolved. */
+    fun setSchoolYearEditing(editor: UUID, editing: Boolean) {
+        if (editing) yearEditors.add(editor)
+        else if (yearEditors.remove(editor) && yearEditors.isEmpty()) resumeChecks()
+    }
 
     val automaticChangeSchoolYear: Int?
         get() = ChangeNormalizer.effectiveSchoolYear(configuredSchoolYear(), Instant.now().schoolDate)
@@ -370,6 +384,7 @@ class MaterialsModel(
         preserveChangePreview: Boolean = false,
         dismissChangePreviewOnSuccess: Boolean = false,
         changeYear: Int? = null,
+        onStart: () -> Unit = {},
         work: (MaterialWorker, AcquisitionControl) -> Unit,
     ) {
         if (operation.busy || isRetired) return
@@ -379,6 +394,7 @@ class MaterialsModel(
         if (!preserveChangePreview) dismissPreview()
         perform(
             success,
+            onStart = onStart,
             succeeded = { projection ->
                 if (projection.preview != null || !preserveChangePreview || dismissChangePreviewOnSuccess) {
                     mutableState.update { it.copy(changePreview = projection.preview) }

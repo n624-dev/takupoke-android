@@ -5,6 +5,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.LocalDate
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArraySet
@@ -44,6 +45,7 @@ import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.countdown.CountdownStore
 import jp.n624.takupoke.core.countdown.FakeCountdownDelivery
 import jp.n624.takupoke.core.countdown.countdownAvailability
+import jp.n624.takupoke.core.materials.FileCheckRun.Outcome
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -177,8 +179,17 @@ class SelectedFilesTest {
         override fun refreshCompleted() = Unit
     }
 
-    private class Models(val files: FileServices, val materials: MaterialsModel, val specials: SpecialSchedulesModel) {
-        val center = FileCheckCenter(files, materials, specials)
+    private class Registration : SelectedFileObserving {
+        lateinit var events: ObservationEvents
+        override fun start() = Unit
+        override fun stop() = Unit
+        override fun refreshCompleted() = Unit
+    }
+
+    private class Models(
+        val files: FileServices, val materials: MaterialsModel, val specials: SpecialSchedulesModel, now: () -> Instant,
+    ) {
+        val center = FileCheckCenter(files, materials, specials, now)
     }
 
     private fun <T> onMain(body: suspend () -> T): T = runBlocking(main) { body() }
@@ -187,14 +198,18 @@ class SelectedFilesTest {
         load: Boolean = true,
         year: () -> String = { "2032" },
         limits: FilePipeline.Limits = FilePipeline.Limits(retryDelay = 0.02),
+        registration: Registration? = null,
+        currentPeriod: () -> SchoolDataPeriod = { SchoolDataPeriod.current() },
+        now: () -> Instant = Instant::now,
         removed: (SpecialScheduleKind) -> Unit = {},
     ): Models {
         val models = onMain {
             val files = FileServices(
-                root, provider, analyzer, observe = { _, events -> QuietDocument(events) }, main = main,
+                root, provider, analyzer, main = main, currentPeriod = currentPeriod,
+                observe = { _, events -> registration?.also { it.events = events } ?: QuietDocument(events) },
                 limits = limits, preferences = preferences,
             )
-            Models(files, MaterialsModel(files, year), SpecialSchedulesModel(files, removed)).also {
+            Models(files, MaterialsModel(files, year), SpecialSchedulesModel(files, removed), now).also {
                 if (load) {
                     it.materials.loadIfNeeded()
                     it.specials.loadIfNeeded()
@@ -688,6 +703,106 @@ class SelectedFilesTest {
         settle()
     }
 
+    private fun assertTwoLessons(year: Int) {
+        val analysis = assertNotNull(storedWorkbook().state.changeAnalysis)
+        assertEquals(year, analysis.defaultYear)
+        assertEquals(
+            listOf(Triple("$year-06-04", listOf(1), "架空科目A"), Triple("$year-06-04", listOf(2), "架空科目B")),
+            analysis.scheduleRecords.map { Triple(it.changeDate, assertNotNull(it.detailPeriods), it.afterSubject) },
+        )
+        assertTrue(analysis.pendingTargets.isEmpty())
+    }
+
+    @Test
+    fun anUnchangedWorkbookWithoutPersonalSettingsRetriesAnOldConfirmationFailure() {
+        val first = open()
+        provider.documents[workbookUrl] = workbook(listOf(header, lessonA, lessonB)).read { it.readBytes() }
+        onMain { first.materials.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        first.settle()
+        val library = storedWorkbook()
+        assertNull(library.record.source.personalChanges)
+        library.persist(library.state.copy(changeAnalysis = null))
+        library.recordParseFailure(ChangeParseError(ChangeParseError.Code.staleConfirmation), 2032)
+        val models = open()
+        assertEquals(Outcome.Reanalyzed, models.checkAll().outcome(Source.changes))
+        assertTwoLessons(2032)
+        assertNull(storedWorkbook().state.changeParseAttempt?.failure)
+        assertEquals(Outcome.Unchanged, models.checkAll().outcome(Source.changes))
+    }
+
+    @Test
+    fun manualAndAutomaticChecksWaitForAllYearDraftsAndUseTheCommittedYear() {
+        val year = AtomicReference("2032")
+        val registration = Registration()
+        val models = open(year = year::get, registration = registration)
+        val model = models.materials
+        val rows = listOf(header, lessonA, lessonB).replacing(1, 2, "6/4").replacing(2, 2, "6/4")
+        provider.documents[workbookUrl] = workbook(rows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        models.settle()
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        onMain {
+            model.setFileMonitoring(true)
+            models.center.check(Source.changes)
+            registration.events.registered(true)
+            model.setSchoolYearEditing(first, true)
+            model.setSchoolYearEditing(second, true)
+            registration.events.registrationEnded()
+        }
+        waitFor("automatic request") {
+            models.files.diagnostics.snapshot.entries.any { it.step == FileRefreshDiagnostics.Step.delivered }
+        }
+        onMain {
+            year.set("2033")
+            model.setSchoolYearEditing(first, false)
+            assertFalse(model.state.value.busy)
+            assertEquals(1, provider.reads.get())
+            model.setSchoolYearEditing(second, false)
+        }
+        waitFor("both deferred checks") {
+            provider.reads.get() == 3 && models.center.state.value.singleFiles[Source.changes]?.isFinished == true
+        }
+        models.settle()
+        assertEquals(Outcome.Reanalyzed, models.center.state.value.singleFiles[Source.changes]?.outcome(Source.changes))
+        assertTwoLessons(2033)
+        assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun abandoningOrClearingTheYearResumesWorkbookChecksWithoutBlockingTheTimetable() {
+        val year = AtomicReference("2032")
+        val models = open(year = year::get)
+        val model = models.materials
+        models.selectTimetable()
+        val rows = listOf(header, lessonA, lessonB).replacing(1, 2, "6/4").replacing(2, 2, "6/4")
+        provider.documents[workbookUrl] = workbook(rows).read { it.readBytes() }
+        onMain { model.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        models.settle()
+        for (clear in listOf(false, true)) {
+            val before = provider.reads.get()
+            val editor = UUID.randomUUID()
+            val id = onMain {
+                model.setSchoolYearEditing(editor, true)
+                assertNotNull(models.center.checkSelectedFiles())
+            }
+            waitFor("PDF checked") { models.center.run(id)?.outcome(Source.timetable) == Outcome.Unchanged }
+            assertEquals(Outcome.WaitingForPrevious, models.center.run(id)?.outcome(Source.changes))
+            assertEquals(before + 1, provider.reads.get())
+            onMain {
+                if (clear) year.set("")
+                model.setSchoolYearEditing(editor, false)
+            }
+            waitFor("workbook checked") { !models.center.isRunning(id) }
+            models.settle()
+            val expectedYear = assertNotNull(model.automaticChangeSchoolYear)
+            val expected = if (expectedYear == 2032) Outcome.Unchanged else Outcome.Reanalyzed
+            assertEquals(expected, models.center.run(id)?.outcome(Source.changes))
+            assertEquals(before + 2, provider.reads.get())
+            assertTwoLessons(expectedYear)
+        }
+    }
+
     @Test
     fun unchangedChecksKeepThePendingHeaderWithoutParsingAgain() {
         val models = awaitingHeader(repeatedHeader)
@@ -952,6 +1067,375 @@ class SelectedFilesTest {
         waitFor("new digest") { models.materials.state.value.record(MaterialKind.timetable)?.digest != before.digest }
         models.settle()
         assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun deferredSuccessDoesNotAdoptTheNextFailure() = deferredAnswers(firstFails = false)
+
+    @Test
+    fun deferredFailureDoesNotAdoptTheNextSuccess() = deferredAnswers(firstFails = true)
+
+    private fun deferredAnswers(firstFails: Boolean) {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        fun fail(value: Boolean) {
+            if (value) provider.failures[TIMETABLE] = MaterialError(MaterialError.Code.accessExpired)
+            else provider.failures.remove(TIMETABLE)
+        }
+        fail(firstFails)
+        val source = Source.timetable
+        val center = models.center
+        onMain {
+            models.materials.setFileMonitoring(true)
+            center.check(source)
+            registration.events.registrationEnded()
+        }
+        waitFor("deferred operation") { provider.reads.get() == 2 && !models.materials.state.value.busy }
+        fail(!firstFails)
+        val next = assertNotNull(onMain { center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck) })
+        waitFor("independent results") { center.state.value.singleFiles[source]?.isFinished == true && !center.isRunning(next) }
+        assertEquals(if (firstFails) Outcome.Failed else Outcome.Unchanged, center.state.value.singleFiles[source]?.outcome(source))
+        assertEquals(if (firstFails) Outcome.Unchanged else Outcome.Failed, center.run(next)?.outcome(source))
+        assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun cancellingAQueuedCheckDoesNotLeaveAReadBehind() = cancelQueued(shared = false)
+
+    @Test
+    fun anotherQueuedConsumerKeepsExactlyOneRead() = cancelQueued(shared = true)
+
+    private fun cancelQueued(shared: Boolean) {
+        val models = open()
+        models.selectTimetable()
+        val center = models.center
+        val source = Source.timetable
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        onMain { center.check(source) }
+        val other = try {
+            waitFor("first read") { provider.reads.get() == 2 }
+            onMain {
+                val stopped = assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+                val other = if (shared) assertNotNull(center.checkSelectedFiles()) else null
+                center.cancel(stopped)
+                assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(source))
+                other
+            }
+        } finally {
+            gate.countDown()
+        }
+        waitFor("remaining checks") { center.state.value.singleFiles[source]?.isFinished == true && !center.isRunning(other) }
+        models.settle()
+        assertEquals(Outcome.Unchanged, center.state.value.singleFiles[source]?.outcome(source))
+        if (shared) assertEquals(Outcome.Unchanged, center.run(other)?.outcome(source))
+        assertEquals(if (shared) 3 else 2, provider.reads.get())
+    }
+
+    @Test
+    fun anAbandonedCheckDoesNotRunWhenRegistrationReturns() = abandonQueued(shared = false)
+
+    @Test
+    fun aNewerCheckSurvivesTheFirstChecksTimeout() = abandonQueued(shared = true)
+
+    private fun abandonQueued(shared: Boolean) {
+        val registration = Registration()
+        var now = Instant.EPOCH
+        val models = open(registration = registration, now = { now })
+        models.selectTimetable()
+        val center = models.center
+        val source = Source.timetable
+        val other = onMain {
+            models.materials.setFileMonitoring(true)
+            center.check(source)
+            now = now.plusSeconds(250)
+            val other = if (shared) assertNotNull(center.checkSelectedFiles()) else null
+            now = now.plusSeconds(51)
+            other
+        }
+        waitFor("registration timeout") { center.state.value.singleFiles[source]?.isFinished == true }
+        assertEquals(Outcome.Failed, center.state.value.singleFiles[source]?.outcome(source))
+        onMain { registration.events.registrationEnded() }
+        waitFor("registration returned") { !models.materials.fileMonitor.isRegistering(source) && !center.isRunning(other) }
+        models.settle()
+        if (shared) assertEquals(Outcome.Unchanged, center.run(other)?.outcome(source))
+        assertEquals(if (shared) 2 else 1, provider.reads.get())
+    }
+
+    @Test
+    fun aFastPickDuringRegistrationConsumesOnlyTheEarlierCheck() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("A") // Equal bytes, different grant.
+        val center = models.center
+        val id = onMain {
+            models.materials.setFileMonitoring(true)
+            val id = assertNotNull(center.checkSelectedFiles())
+            models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+            models.materials.setFileMonitoring(false)
+            registration.events.registrationEnded()
+            id
+        }
+        waitFor("new grant") { models.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark == replacement }
+        models.settle()
+        assertEquals(2, provider.reads.get())
+        onMain { center.check(Source.timetable) }
+        waitFor("later check") { center.state.value.singleFiles[Source.timetable]?.isFinished == true }
+        assertEquals(Outcome.Replaced, center.run(id)?.outcome(Source.timetable))
+        assertEquals(Outcome.Unchanged, center.state.value.singleFiles[Source.timetable]?.outcome(Source.timetable))
+        assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun stoppingOneConsumerAfterDispatchKeepsTheSharedOperation() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectTimetable()
+        val center = models.center
+        val source = Source.timetable
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        try {
+            val stopped = onMain {
+                models.materials.setFileMonitoring(true)
+                center.check(source)
+                val id = assertNotNull(center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck))
+                registration.events.registrationEnded()
+                id
+            }
+            waitFor("shared read") { provider.reads.get() == 2 }
+            onMain { center.cancel(stopped) }
+            assertEquals(Outcome.Cancelled, center.run(stopped)?.outcome(source))
+        } finally {
+            gate.countDown()
+        }
+        waitFor("surviving consumer") { center.state.value.singleFiles[source]?.isFinished == true }
+        models.settle()
+        assertEquals(Outcome.Unchanged, center.state.value.singleFiles[source]?.outcome(source))
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun aQueuedCheckIsCoveredByTheNewSelectionEvenIfParsingFails() {
+        val registration = Registration()
+        val models = open(registration = registration)
+        models.selectExam()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        val kind = SpecialScheduleKind.exam
+        val id = onMain {
+            models.specials.setFileMonitoring(true)
+            val id = assertNotNull(models.center.checkSelectedFiles())
+            models.specials.importPDF(ScopedMaterialSelection(replacement), kind)
+            models.specials.setFileMonitoring(false)
+            registration.events.registrationEnded()
+            id
+        }
+        waitFor("selection") { !models.center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Replaced, models.center.run(id)?.outcome(Source.exam))
+        assertEquals(2, provider.reads.get())
+        val saved = open().specials.state.value.sources.getValue(kind)
+        assertEquals(replacement, saved.grant?.bookmark)
+        assertEquals(PDFParseError.Code.unsupported, saved.failure?.code)
+        assertEquals(FilePipeline.Stage.failed, models.files.pipeline.snapshot[Source.exam]?.stage)
+    }
+
+    @Test
+    fun aTimedOutPickWaitsForTheOldWorkerBeforeRetrying() {
+        val models = open(limits = FilePipeline.Limits(access = 1.0, retryDelay = 0.1, retries = 1))
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val source = Source.timetable
+        val id = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(models.center.checkSelectedFiles())
+            }
+            waitFor("timeout with provider still held") {
+                val status = models.files.pipeline.snapshot[source]
+                status?.stage == FilePipeline.Stage.timedOut && status.waitingForWorker
+            }
+            onMain { models.center.refresh() }
+            assertEquals(Outcome.WaitingForPrevious, models.center.run(id)?.outcome(source))
+            assertEquals(TIMETABLE, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+            assertEquals(2, provider.reads.get())
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("retried pick") { !models.center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Replaced, models.center.run(id)?.outcome(source))
+        assertEquals(replacement, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+        assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun selectionRetrySatisfiesTheCheckAndALaterCheckReadsAgain() = overlappingSelection(succeeds = true)
+
+    @Test
+    fun exhaustedSelectionRetriesCheckTheRetainedFile() = overlappingSelection(succeeds = false)
+
+    private fun overlappingSelection(succeeds: Boolean) {
+        val models = open(limits = FilePipeline.Limits(retryDelay = 1.0, retries = 1))
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        provider.failures[replacement] = MaterialError(MaterialError.Code.providerReadFailed)
+        val source = Source.timetable
+        val kind = MaterialKind.timetable
+        val id = onMain {
+            models.materials.selectFile(ScopedMaterialSelection(replacement), kind)
+            assertNotNull(models.center.checkSelectedFiles())
+        }
+        waitFor("selection backoff") { models.files.pipeline.snapshot[source]?.stage == FilePipeline.Stage.queued }
+        if (succeeds) provider.failures.remove(replacement)
+        waitFor("poll during retry") { models.center.run(id)?.outcome(source) == Outcome.Running(FilePipeline.Stage.queued) }
+        assertTrue(models.center.isRunning(id))
+        waitFor("selection result") { !models.center.isRunning(id) }
+        models.settle()
+        assertEquals(if (succeeds) Outcome.Replaced else Outcome.Unchanged, models.center.run(id)?.outcome(source))
+        assertEquals(if (succeeds) replacement else TIMETABLE, storedWorkbook().state.record(kind)?.source?.grant?.bookmark)
+        val reads = if (succeeds) 3 else 4
+        assertEquals(reads, provider.reads.get())
+        assertEquals(Outcome.Unchanged, models.checkAll().outcome(source))
+        assertEquals(reads + 1, provider.reads.get())
+    }
+
+    @Test
+    fun reselectionBeforeReservationSkipsTheSupersededRead() = replaceStartingCheck(reserved = false)
+
+    @Test
+    fun reselectionBeforeTheProviderReturnsRejectsTheOldBytes() = replaceStartingCheck(reserved = true)
+
+    private fun replaceStartingCheck(reserved: Boolean) {
+        val period = SchoolDataPeriod.current()
+        val calls = AtomicInteger(2)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        fun hold() {
+            entered.countDown()
+            resume.await(10, TimeUnit.SECONDS)
+        }
+        val models = open(currentPeriod = {
+            // The first call captures the control's period. The second is just before reservation.
+            if (calls.incrementAndGet() == 2 && !reserved) hold()
+            period
+        })
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        provider.documents[TIMETABLE] = pdf("late")
+        if (reserved) provider.beforeRead = { if (it == TIMETABLE) hold() }
+        val center = models.center
+        val id = try {
+            calls.set(0)
+            val id = assertNotNull(onMain { center.checkSelectedFiles() })
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertEquals(reserved, models.files.pipeline.isRecovering(Source.timetable))
+            onMain { models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable) }
+            assertTrue(center.isRunning(id))
+            id
+        } finally {
+            resume.countDown()
+        }
+        waitFor("superseding pick") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Replaced, center.run(id)?.outcome(Source.timetable))
+        assertEquals(if (reserved) 3 else 2, provider.reads.get())
+        val saved = assertNotNull(storedWorkbook().state.record(MaterialKind.timetable))
+        assertEquals(replacement, saved.source.grant?.bookmark)
+        assertTrue(models.materials.state.value.pdfURLs.getValue(MaterialKind.timetable).readBytes().contentEquals(pdf("B")))
+    }
+
+    @Test
+    fun stoppingAManualRetryDoesNotReportReselection() {
+        val models = open(limits = FilePipeline.Limits(retryDelay = 3.0))
+        models.selectTimetable()
+        provider.failures[TIMETABLE] = MaterialError(MaterialError.Code.providerReadFailed)
+        val center = models.center
+        val id = assertNotNull(onMain { center.checkSelectedFiles() })
+        waitFor("manual retry") { models.files.pipeline.snapshot[Source.timetable]?.stage == FilePipeline.Stage.queued }
+        onMain { center.cancel(id) }
+        waitFor("cancelled retry") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Cancelled, center.run(id)?.outcome(Source.timetable))
+        assertEquals(2, provider.reads.get())
+    }
+
+    @Test
+    fun cancellingOnlyThePickChecksTheFileThatRemains() {
+        val models = open()
+        models.selectTimetable()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val id = try {
+            val id = onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                assertNotNull(models.center.checkSelectedFiles())
+            }
+            waitFor("selection started") { provider.reads.get() == 2 }
+            onMain { models.files.pipeline.cancel(Source.timetable) }
+            id
+        } finally {
+            gate.countDown()
+        }
+        waitFor("retained file") { !models.center.isRunning(id) }
+        models.settle()
+        assertEquals(Outcome.Unchanged, models.center.run(id)?.outcome(Source.timetable))
+        assertEquals(TIMETABLE, storedWorkbook().state.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+        assertEquals(3, provider.reads.get())
+    }
+
+    @Test
+    fun pickingDuringBackoffWaitsForTheOtherFileAndTheNewSelection() {
+        val models = open(limits = FilePipeline.Limits(retryDelay = 3.0))
+        models.selectTimetable()
+        provider.documents[workbookUrl] = workbook(listOf(header, lessonA)).read { it.readBytes() }
+        onMain { models.materials.selectFile(ScopedMaterialSelection(workbookUrl), MaterialKind.changes) }
+        models.settle()
+        val replacement = "content://example/replacement"
+        provider.documents[replacement] = pdf("B")
+        provider.failures[TIMETABLE] = MaterialError(MaterialError.Code.providerReadFailed)
+        val workbook = CountDownLatch(1)
+        val pick = CountDownLatch(1)
+        provider.beforeRead = {
+            if (it == workbookUrl) workbook.await(10, TimeUnit.SECONDS)
+            if (it == replacement) pick.await(10, TimeUnit.SECONDS)
+        }
+        val center = models.center
+        val id = assertNotNull(onMain { center.checkSelectedFiles() })
+        try {
+            waitFor("other file") { provider.reads.get() == 4 }
+            onMain {
+                models.materials.selectFile(ScopedMaterialSelection(replacement), MaterialKind.timetable)
+                center.refresh() // Poll while the old ticket is cancelled and the pick has not started.
+                assertFalse(assertNotNull(center.run(id)).outcome(Source.timetable).isFinished)
+            }
+            workbook.countDown()
+            waitFor("replacement read") { provider.reads.get() == 5 }
+            onMain { center.refresh() }
+            assertTrue(center.isRunning(id))
+            assertEquals(Outcome.Unchanged, center.run(id)?.outcome(Source.changes))
+        } finally {
+            workbook.countDown()
+            pick.countDown()
+        }
+        waitFor("both files") { !center.isRunning(id) }
+        models.settle()
+        assertEquals(mapOf(Source.timetable to Outcome.Replaced, Source.changes to Outcome.Unchanged), center.run(id)?.outcomes)
+        assertEquals(replacement, models.materials.state.value.record(MaterialKind.timetable)?.source?.grant?.bookmark)
+        assertEquals(5, provider.reads.get())
     }
 
     @Test

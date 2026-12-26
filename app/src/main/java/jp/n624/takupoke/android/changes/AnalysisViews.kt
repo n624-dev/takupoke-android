@@ -39,6 +39,7 @@ import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -69,10 +70,12 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
+    val editor = remember(model) { UUID.randomUUID() }
     val input = rememberSchoolYearInput(
         preferences.changeDefaultSchoolYear,
         parse = { ChangeNormalizer.effectiveSchoolYear(it, SchoolDate.today()) },
         onYearChanged = model::dismissPreview,
+        onEditing = { model.setSchoolYearEditing(editor, it) },
     )
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
