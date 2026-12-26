@@ -95,6 +95,7 @@ internal class ChangeRowResolver(
             teacher = teacher, room = room, note = note, rawText = raw, canonicalText = "", changeKind = content,
             readableOriginal = if (workbook != null || readable != raw) readable else null,
             sourceRow = if (workbook != null || targets.size > 1 || expansion != null) item.number else null,
+            originalRowFingerprint = workbook?.originalRowFingerprint(item.number),
             allTargets = expansion,
             explicitTargets = if (expansion == null && targets.size > 1) targets else null,
             notificationOccurrence = occurrence.takeIf { it > 1 },

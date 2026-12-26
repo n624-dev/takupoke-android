@@ -41,6 +41,17 @@ data class ChangeEditTable(
         }
     }
 
+    private val headingFingerprint by lazy {
+        val labels = (originalHeaders ?: headers).dropLastWhile { it.isEmpty() }
+        sha256(lengthFramed(listOf(sheet.canonical()) + labels.canonical()))
+    }
+
+    /** Keep cell boundaries and empty columns without storing the headings again for each expanded class. */
+    internal fun originalRowFingerprint(at: Int): String {
+        val values = rows[at - 1].dropLastWhile { it.isEmpty() }
+        return sha256(headingFingerprint + lengthFramed(values.canonical()))
+    }
+
     fun original(at: Int): ChangeEdits.Original {
         // An omitted trailing cell and an explicit blank are the same input.
         val values = rows[at - 1].dropLastWhile { it.isEmpty() }

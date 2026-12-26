@@ -686,6 +686,39 @@ class SelectedFilesTest {
         checkNextEdition(listOf(header, lessonA, header, lessonA, lessonB))
 
     @Test
+    fun workbookUpgradeWithdrawsOnlyUnambiguousLegacyResets() {
+        val library = storedWorkbook()
+        val headings = header + "備考"
+        val literal = "架空科目B | 備考:架空メモ"
+        val joined = lessonB.dropLast(1) + literal
+        val split = lessonB + "架空メモ"
+        val pending = lessonA.toMutableList().also { it[1] = "全" }
+        val first = library.acquire(workbook(listOf(headings, joined, lessonC)))
+        val period = ChangeRowEdit(values = mapOf(3 to "1"))
+        library.saveChangeEditor(
+            library.changeEditor(2032), 2032, first.selectionIdentity, first.digest, mapOf(2 to period, 3 to period), true,
+        )
+        val second = library.acquire(workbook(listOf(headings, pending, split, lessonC)))
+        library.saveChangeEditor(library.changeEditor(2032), 2032, second.selectionIdentity, second.digest, emptyMap(), false)
+        val analysis = assertNotNull(library.state.changeAnalysis)
+        val retained = analysis.retainedRecords.single()
+        val legacy = analysis.copy(
+            version = 17, records = analysis.records.map { it.copy(originalRowFingerprint = null) },
+            retainedEditions = listOf(retained.copy(
+                parserVersion = 17, records = retained.records.map { it.copy(originalRowFingerprint = null) },
+            )),
+        )
+        val attempt = assertNotNull(library.state.changeParseAttempt).copy(parserVersion = 17)
+        library.persist(library.state.copy(changeAnalysis = legacy, changeParseAttempt = attempt))
+
+        val upgraded = assertNotNull(open().materials.state.value.library.changeAnalysis)
+        assertEquals(ChangeAnalysis.parserVersion, upgraded.version)
+        assertTrue(upgraded.records.all { it.originalRowFingerprint != null })
+        val lessons = upgraded.scheduleRecords.map { it.afterSubject to it.period }
+        assertEquals(listOf(literal to "1", "架空科目B" to "2", "架空科目C" to "3"), lessons)
+    }
+
+    @Test
     fun storedWorkbookRecoveryDoesNotConfirmALegacyHeaderMismatch() {
         val year = 2032
         val edits = storeLegacyHeaderMismatch(year)

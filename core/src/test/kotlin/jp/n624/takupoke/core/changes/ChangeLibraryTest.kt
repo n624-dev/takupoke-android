@@ -251,6 +251,20 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun excludingARowWithDifferentHeadingsKeepsTheEarlierLesson() = library { root, library ->
+        library.acquire(workbook(listOf(headings, joined)))
+        library.reanalyzeChanges(year)
+        val changed = headings.toMutableList().also { it[5] = "予備" }
+        val rows = listOf(changed, pending, joined).replacing(1, 3, "2")
+        val reopened = MaterialLibrary(root)
+        reopened.acquire(workbook(rows))
+        val view = reopened.changeEditor(year)
+        reopened.save(view.copy(requiresLayoutConfirmation = false), mapOf(3 to excluded))
+        reopened.assertPendingPeriod("2")
+        assertEquals(literal, assertNotNull(reopened.state.changeAnalysis).retainedRecords.single().records.single().afterSubject)
+    }
+
+    @Test
     fun excludingACollidingRowKeepsTheEarlierLesson() = library { _, library ->
         library.replaceLesson(split)
         library.save(library.changeEditor(year), mapOf(3 to excluded))
