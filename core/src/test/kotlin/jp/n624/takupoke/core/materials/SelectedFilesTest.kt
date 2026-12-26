@@ -4,6 +4,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArraySet
@@ -24,7 +25,23 @@ import jp.n624.takupoke.core.changes.record
 import jp.n624.takupoke.core.changes.replacing
 import jp.n624.takupoke.core.changes.saveChangeEditor
 import jp.n624.takupoke.core.changes.workbook
+import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.countdown.CountdownAutomatic
+import jp.n624.takupoke.core.countdown.CountdownAvailability
+import jp.n624.takupoke.core.countdown.CountdownClassSelection
+import jp.n624.takupoke.core.countdown.CountdownExamMode
+import jp.n624.takupoke.core.countdown.CountdownExamSources
+import jp.n624.takupoke.core.countdown.CountdownInputs
+import jp.n624.takupoke.core.countdown.CountdownLibrary
+import jp.n624.takupoke.core.countdown.CountdownModel
+import jp.n624.takupoke.core.countdown.CountdownPreferences
+import jp.n624.takupoke.core.countdown.CountdownReminder
+import jp.n624.takupoke.core.countdown.CountdownReminders
+import jp.n624.takupoke.core.countdown.CountdownStore
+import jp.n624.takupoke.core.countdown.FakeCountdownDelivery
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
@@ -114,6 +131,9 @@ class SelectedFilesTest {
         @Volatile
         var positionsAvailable = true
 
+        @Volatile
+        var beforeSpecial: () -> Unit = {}
+
         override fun timetable(file: File, digest: String, name: String, check: () -> Unit): PDFAnalysis {
             failure?.let { throw it }
             val lesson = PDFLesson("3_1", 1, 1, TimetableLessonNames("架空科目A"), "架空科目A", 1)
@@ -130,6 +150,7 @@ class SelectedFilesTest {
             name: String,
             check: () -> Unit,
         ): SpecialScheduleAnalysis {
+            beforeSpecial()
             failure?.let { throw it }
             return if (kind == SpecialScheduleKind.exam) exam(digest, name) else examReturn(digest, name)
         }
@@ -154,6 +175,7 @@ class SelectedFilesTest {
     private fun <T> onMain(body: suspend () -> T): T = runBlocking(main) { body() }
 
     private fun open(
+        load: Boolean = true,
         year: String = "2032",
         limits: FilePipeline.Limits = FilePipeline.Limits(retryDelay = 0.02),
         removed: (SpecialScheduleKind) -> Unit = {},
@@ -164,8 +186,10 @@ class SelectedFilesTest {
                 limits = limits, preferences = preferences,
             )
             Models(files, MaterialsModel(files) { year }, SpecialSchedulesModel(files, removed)).also {
-                it.materials.loadIfNeeded()
-                it.specials.loadIfNeeded()
+                if (load) {
+                    it.materials.loadIfNeeded()
+                    it.specials.loadIfNeeded()
+                }
             }
         }
         models.settle()
@@ -227,6 +251,162 @@ class SelectedFilesTest {
         assertNotNull(state.analysisPDFURLs[MaterialKind.timetable])
         assertEquals(1, second.specials.state.value.scheduleAnalyses.size)
         waitFor("both grants protected") { provider.used == setOf(TIMETABLE, EXAM) }
+    }
+
+    private fun saveOldSpecial(kind: SpecialScheduleKind = SpecialScheduleKind.exam, at: Instant? = null): StoredSpecialSchedule {
+        val file = root.resolve("${FileServices.SPECIALS}/${kind.name}.json")
+        val saved = storageJson.decodeFromString(StoredSpecialSchedule.serializer(), file.readText())
+        val source = assertNotNull(saved.source)
+        val record = assertNotNull(saved.record)
+        val old = saved.copy(
+            source = source.copy(acquiredAt = at ?: source.acquiredAt, attemptParserVersion = 39),
+            record = record.copy(acquiredAt = at ?: record.acquiredAt, analysis = record.analysis.copy(version = 39)),
+        )
+        file.writeText(storageJson.encodeToString(StoredSpecialSchedule.serializer(), old))
+        return old
+    }
+
+    @Test
+    fun localExamUpgradeKeepsTheAutomaticCandidateAndReservation() {
+        val first = open()
+        first.selectExam()
+        val now = Instant.parse("2032-06-01T03:00:00Z")
+        val record = first.specials.state.value.records.getValue(SpecialScheduleKind.exam).copy(acquiredAt = now)
+        saveOldSpecial(at = now)
+        provider.documents.clear()
+
+        val documents = MemoryDocumentStore()
+        val store = CountdownStore(documents, MemoryDocumentStore())
+        val preferences = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+        store.save(CountdownLibrary(automatic = CountdownAutomatic(true, CountdownExamMode.selectedClass, preferences)))
+        val delivery = FakeCountdownDelivery()
+        var alarm: Instant? = null
+        val reminders = CountdownReminders(documents, delivery, { alarm = it }, { emptySet() }, root.resolve("receipt")) { now }
+        var state = first.specials.state.value.copy(records = mapOf(SpecialScheduleKind.exam to record))
+        val countdown = CountdownModel(store, reminders, delivery, {
+            CountdownInputs(
+                loadedPeriod = SchoolDataPeriod(2032, 1), selection = CountdownClassSelection(listOf("3_1"), false),
+                exams = CountdownExamSources(MaterialLibraryState(), true, false, 2032, state.availability, state.scheduleAnalyses),
+            )
+        }, main = main, now = { now })
+        onMain { countdown.update() }
+        val expected = assertNotNull(alarm)
+        val next = open(load = false)
+        val parsing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        analyzer.beforeSpecial = {
+            parsing.countDown()
+            check(resume.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            onMain { next.specials.loadIfNeeded() }
+            assertTrue(parsing.await(5, TimeUnit.SECONDS))
+            state = next.specials.state.value
+            onMain { countdown.update() }
+            assertEquals(CountdownAvailability.loading, countdown.state.value.cards.single().availability)
+            assertEquals(expected, alarm)
+        } finally {
+            resume.countDown()
+        }
+        next.settle()
+        state = next.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(expected, alarm)
+        assertEquals(LocalDate.of(2032, 6, 7), countdown.state.value.automaticCandidates.single().dates?.start)
+        assertEquals(SpecialScheduleAnalysis.parserVersion, state.scheduleAnalyses.single().version)
+        assertEquals(1, provider.reads.get())
+        assertFalse(onMain { next.specials.refreshInBackground() })
+        state = next.specials.state.value
+        onMain { countdown.update() }
+        assertEquals(CountdownAvailability.available, countdown.state.value.cards.single().availability)
+        assertEquals(expected, alarm)
+    }
+
+    @Test
+    fun coldBackgroundCheckUpgradesLocalFilesAndKeepsWorkbookCorrections() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val changes = "content://example/changes"
+        provider.documents[changes] = workbook(exampleRows).read { it.readBytes() }
+        val model = first.materials
+        onMain { model.selectFile(ScopedMaterialSelection(changes), MaterialKind.changes) }
+        first.settle()
+        onMain { model.openChangeEditor() }
+        first.settle()
+        val preview = assertNotNull(model.state.value.changePreview)
+        val edit = ChangeRowEdit(values = mapOf(0 to "2"))
+        assertNull(onMain { model.savePersonalChanges(preview, assertNotNull(preview.editor), mapOf(2 to edit)) })
+        first.settle()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val before = library.state
+        val workbook = assertNotNull(before.changeAnalysis)
+        assertEquals("2_ZZ", workbook.records.first().className)
+        library.persist(before.copy(
+            pdfAnalyses = before.pdfAnalyses.mapValues { it.value.copy(version = 34) },
+            changeAnalysis = workbook.copy(version = 17),
+            changeParseAttempt = before.changeParseAttempt?.copy(parserVersion = 17),
+        ))
+        for (kind in SpecialScheduleKind.entries) saveOldSpecial(kind)
+        provider.documents.clear()
+        val next = open(load = false)
+        onMain {
+            assertFalse(next.materials.refreshInBackground())
+            assertFalse(next.specials.refreshInBackground())
+        }
+        val after = next.materials.state.value.library
+        assertEquals(PDFAnalysis.parserVersion, after.pdfAnalyses.values.single().version)
+        assertEquals(ChangeAnalysis.parserVersion, after.changeAnalysis?.version)
+        assertEquals("2_ZZ", after.changeAnalysis?.records?.first()?.className)
+        val source = assertNotNull(after.record(MaterialKind.changes)?.source)
+        assertEquals(before.record(MaterialKind.changes)?.source?.selectionID, source.selectionID)
+        assertEquals(edit.values, source.personalChanges?.rows?.entries?.single()?.edit?.values)
+        val specials = next.specials.state.value.scheduleAnalyses
+        assertEquals(2, specials.size)
+        assertTrue(specials.all { it.version == SpecialScheduleAnalysis.parserVersion })
+    }
+
+    @Test
+    fun wrongLocalBytesCannotUpgradeAnExamRecord() {
+        val first = open()
+        first.selectExam()
+        first.selectExam(kind = SpecialScheduleKind.examReturn)
+        val old = saveOldSpecial()
+        saveOldSpecial(SpecialScheduleKind.examReturn)
+        first.specials.state.value.urls.getValue(SpecialScheduleKind.exam).writeBytes(pdf("B"))
+        provider.documents.clear()
+        val records = open().specials.state.value.records
+        assertEquals(old.record, records[SpecialScheduleKind.exam])
+        assertEquals(SpecialScheduleAnalysis.parserVersion, records[SpecialScheduleKind.examReturn]?.analysis?.version)
+    }
+
+    @Test
+    fun upgradeOfLastGoodPdfsDoesNotReplaceTheNewerFailedSelections() {
+        val first = open()
+        first.selectTimetable()
+        first.selectExam()
+        analyzer.failure = PDFParseError(PDFParseError.Code.unsupported)
+        first.selectTimetable("B")
+        first.selectExam("B")
+        analyzer.failure = null
+        provider.documents.clear()
+        val library = MaterialLibrary(root.resolve(FileServices.MATERIALS))
+        val before = library.state
+        library.persist(before.copy(pdfAnalyses = before.pdfAnalyses.mapValues { it.value.copy(version = 34) }))
+        val saved = saveOldSpecial()
+        val record = assertNotNull(saved.record)
+        val next = open()
+        val regular = next.materials.state.value
+        assertEquals(PDFAnalysis.parserVersion, regular.library.pdfAnalyses.values.single().version)
+        assertEquals(before.records, regular.library.records)
+        assertEquals(PDFParseError.Code.unsupported, regular.library.pdfParseAttempts.values.single().failure?.code)
+        assertEquals(first.materials.state.value.analysisPDFURLs, regular.analysisPDFURLs)
+        val special = next.specials.state.value
+        assertEquals(SpecialScheduleAnalysis.parserVersion, special.scheduleAnalyses.single().version)
+        assertEquals(record.digest, special.records.values.single().digest)
+        assertEquals(saved.source?.digest, special.sources.values.single().digest)
+        assertEquals(PDFParseError.Code.unsupported, special.sources.values.single().failure?.code)
     }
 
     @Test

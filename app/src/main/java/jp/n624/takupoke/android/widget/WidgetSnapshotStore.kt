@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import jp.n624.takupoke.android.TakupokeApplication
 import jp.n624.takupoke.core.widget.WidgetAppGroup
 import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
 import jp.n624.takupoke.core.widget.WidgetSnapshotPublication
@@ -13,6 +14,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +37,8 @@ object WidgetSnapshotStore {
         val application = context.applicationContext
         this.context = application
         scope.launch(Dispatchers.IO) {
-            if (publication.hasPendingRemoval(file(application))) refresh(application)
+            val saved = file(application)
+            if (publication.hasPendingRemoval(saved) || saved.exists() && load(application)) refresh(application)
         }
         var night = night(application.resources.configuration)
         application.registerComponentCallbacks(object : ComponentCallbacks {
@@ -88,18 +91,23 @@ object WidgetSnapshotStore {
     }
 
     /** Takes the school data out of the widgets. False when the file could not be deleted. */
-    fun remove(): Boolean {
+    suspend fun remove(): Boolean {
         val context = context ?: return false
-        val removal = publication.remove(file(context))
-        if (removal.changed) refresh(context)
-        return removal.success
+        return withContext(NonCancellable) {
+            val removal = publication.remove { file(context) }
+            if (removal.changed) refresh(context)
+            removal.success
+        }
     }
 
     /** Takes only the calendar events out, at once: the user turned them off or withdrew the access. */
     fun removePersonalEvents() {
         val context = context ?: return
-        publication.hidePersonalEvents(file(context))
-        refresh(context)
+        publication.hidePersonalEvents()
+        scope.launch(Dispatchers.IO) {
+            publication.markPersonalRemoval(file(context))
+            refresh(context)
+        }
     }
 
     /** Reads the file again and draws every widget for the present time. */
@@ -112,6 +120,12 @@ object WidgetSnapshotStore {
     }
 
     internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
-        publication.load(file(context)) { calendarAllowed(context) }
+        // Settings can reach disk before a queued cleanup, even when the permission itself is still granted.
+        val calendars = withContext(Dispatchers.Main.immediate) {
+            (context.applicationContext as? TakupokeApplication)?.startup?.awaitData()?.personalEvents
+        }
+        publication.load(file(context)) { selection ->
+            calendars?.state?.value?.allowsWidgetSelection(selection) == true && calendarAllowed(context)
+        }
     }
 }

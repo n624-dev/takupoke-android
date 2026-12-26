@@ -114,9 +114,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     protected abstract fun startAutomaticRefresh(requested: Set<Source>)
     protected abstract fun backgroundCheck(): BackgroundCheck<Worker>
 
-    /** Both functions run on [queue]. */
+    /** All three functions run on [queue]. */
     protected class BackgroundCheck<Worker>(
         val success: String?,
+        val load: (Worker, AcquisitionControl) -> Unit,
         val granted: (Worker) -> Set<Source>,
         val refresh: (Worker, Set<Source>, AcquisitionControl) -> Unit,
     )
@@ -317,6 +318,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             completion?.invoke(false)
             return
         }
+        val opening = !operation.ready
         operation = operation.copy(
             busy = true, cancellationRequested = false, lastOperationWasCancelled = false, failed = false, message = null,
             lastOperationUsedPipeline = false, automaticChecksSuspended = fileRefreshQueue.suspended,
@@ -331,7 +333,9 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         }
         queue.async {
             val result = runCatching { work(worker ?: open().also { worker = it }, control) }
-            val projection = worker?.let { value -> runCatching { project(value) }.getOrNull() }
+            // Foreground activation retries an interrupted upgrade before using the old analyses.
+            val interrupted = opening && result.exceptionOrNull()?.let(FileOperationOutcome::isCancellation) == true
+            val projection = if (interrupted) null else worker?.let { value -> runCatching { project(value) }.getOrNull() }
             val recovered = worker?.let(::wasPartiallyRecovered) == true
             val outcomes = files.pipeline.observation
             files.post {
@@ -427,6 +431,10 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     suspend fun refreshInBackground(): Boolean = withContext(files.main) {
         if (fileRefreshQueue.suspended || operation.busy || retired) return@withContext false
         val check = backgroundCheck()
+        if (!operation.ready) {
+            performAndWait(success = null, work = check.load)
+            if (!operation.ready || fileRefreshQueue.suspended || operation.busy || retired) return@withContext false
+        }
         val blocked = fileMonitor.blockedSources
         performAndWait(check.success) { worker, control -> check.refresh(worker, check.granted(worker) - blocked, control) }
     }

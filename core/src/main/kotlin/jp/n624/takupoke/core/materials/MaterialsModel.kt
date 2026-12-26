@@ -136,7 +136,7 @@ class MaterialsModel(
     fun loadIfNeeded() {
         if (operation.ready) return
         val year = automaticChangeSchoolYear
-        performChange(success = null) { worker, control -> worker.recoverStoredChanges(year, control) }
+        performChange(success = null) { worker, control -> worker.recoverStoredAnalyses(year, control) }
     }
 
     // Selecting and checking
@@ -185,6 +185,7 @@ class MaterialsModel(
         changeFailureContext = null
         return BackgroundCheck(
             tr("保存済みファイルの変更を確認しました。"),
+            load = { worker, control -> worker.recoverStoredAnalyses(year, control) },
             granted = { worker -> worker.library.state.records.filter { it.source.grant != null }.map { it.kind.source }.toSet() },
             refresh = { worker, requested, control ->
                 refreshSelectedFiles(worker, requested, year, control, FilePipeline.Reason.background)

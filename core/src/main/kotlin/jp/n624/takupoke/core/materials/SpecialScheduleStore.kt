@@ -150,6 +150,14 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
 
     fun saveAnalysis(analysis: SpecialScheduleAnalysis) = saveAnalysis(analysis, null)
 
+    /** Reparse the last good PDF without changing the newer selection or its failure. */
+    internal fun upgradePreviousAnalysis(saved: SpecialScheduleRecord, analysis: SpecialScheduleAnalysis) {
+        if (records[analysis.kind] != saved || analysis.sourceDigest != saved.digest || analysis.sourceName != saved.originalName ||
+            analysis.version != SpecialScheduleAnalysis.parserVersion || !valid(analysis)
+        ) throw invalidState()
+        update(saved.kind) { it.copy(record = saved.copy(analysis = analysis)) }
+    }
+
     private fun saveAnalysis(analysis: SpecialScheduleAnalysis, prior: SpecialScheduleRecord?) {
         val kind = analysis.kind
         val source = sources[kind] ?: throw invalidState()

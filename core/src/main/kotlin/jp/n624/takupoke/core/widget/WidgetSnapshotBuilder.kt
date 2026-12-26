@@ -28,6 +28,7 @@ import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.mapping.presenting
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
+import jp.n624.takupoke.core.personal.PersonalEventSettings
 import jp.n624.takupoke.core.personal.PersonalEventsModel
 import jp.n624.takupoke.core.personal.WidgetPersonalEvents
 import jp.n624.takupoke.core.personal.personalEventTime
@@ -163,6 +164,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
             },
             countdowns = countdowns, language = input.language,
             personalStyle = personal?.style, personalPriority = personal?.priority,
+            personalSelection = personal?.let { PersonalEventSettings.widgetSelection(it.calendars) },
         )
     }
 
@@ -229,20 +231,16 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
                 val shared = TimetableSchedule.ExpandedBlock(block)
                 if (shared != null && !seen.add(shared)) continue
                 val ranges = schedule.activityMinuteRanges(block, day, className)
-                if (ranges.isEmpty()) continue
                 lesson(block, day, className, midnight, ranges)?.let { lessons += it }
             }
-        }
-        val note = if (lessons.isEmpty()) {
-            TimetableSchedule.fullDayEventTitle(TimetableSchedule.dayPlan(day, schedule.events), hasBlocks)
-        } else {
-            null
         }
         val missingChanges = if (input.changes == null) tr("時間割変更の解析結果がありません。") else null
         val missingEvents = if (!coverage.contains(day)) tr("学校行事は未取得です。") else null
         val pending = tr("対象クラスの確認が必要な時間割変更があります。")
         val lessonIssue = schedule.dayIssues(day, classes).firstOrNull()?.issue?.message
             ?: if (schedule.sourceIndex.hasPendingChangeTargets(day, classes)) pending else missingChanges ?: missingEvents
+        val events = schedule.sourceIndex.plan(day)
+        val note = if (events.isNoClass || lessonIssue == null) TimetableSchedule.fullDayEventTitle(events, hasBlocks) else null
         return WidgetSnapshot.Day(
             day.iso8601, heading, lessons = lessons, note = note,
             lessonIssue = lessonIssue, eventsIssue = missingEvents,
@@ -273,7 +271,8 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         }
         return WidgetSnapshot.Lesson(
             className = TimetableDisplayText.className(className),
-            start = midnight.plusSeconds(intervals.first().start * 60L), end = midnight.plusSeconds(intervals.last().end * 60L),
+            start = intervals.firstOrNull()?.let { midnight.plusSeconds(it.start * 60L) },
+            end = intervals.lastOrNull()?.let { midnight.plusSeconds(it.end * 60L) },
             intervals = if (intervals.size > 1) intervals else emptyList(),
             time = clock?.let(TimetableDisplayText::clockRange),
             startPeriod = block.startPeriod, endPeriod = block.endPeriod,
