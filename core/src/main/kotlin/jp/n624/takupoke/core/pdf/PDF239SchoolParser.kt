@@ -107,18 +107,23 @@ object PDF239SchoolParser {
                 val belowPeriods = if (classCell.top < header[0].cy) classCell.copy(top = first.bottom) else classCell
                 firstLessonRow(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y })
             } else classCell
+            val last = classIndex == classRows.lastIndex
+            val lastRows = if (last && rightEdge != null) lastLessonRows(grid, row, header, rightEdge, y) else null
             val regions = mutableSetOf<PDFBox>()
             for ((column, heading) in header.withIndex()) {
                 check()
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
-                val boxes = cells(grid, row, heading.cx)
+                val regionsInPeriod = cells(grid, lastRows?.get(column) ?: row, heading.cx)
+                regions += regionsInPeriod
+                // A shorter period can end above the common rule. Keep every occupied subdivision.
+                val boxes = if (last) regionsInPeriod.dropLastWhile { it.top > y && grid.glyphs(it).isEmpty() } else regionsInPeriod
+                val periodRow = if (last && boxes.isNotEmpty()) row.copy(bottom = boxes.last().bottom) else row
                 for (box in boxes) {
-                    regions += box
                     val entries = lessons(grid, box, name, slot)
                     if (entries.isEmpty()) continue
                     lessonCount += entries.size
                     if (lessonCount > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
-                    output += LessonCell(column, box, row, boxes, entries)
+                    output += LessonCell(column, box, periodRow, boxes, entries)
                 }
             }
             fullScopeProven = fullScopeProven && rightEdge != null && provenSlots.size <= maximumRecords - header.size &&
@@ -132,7 +137,7 @@ object PDF239SchoolParser {
     }
 
     private class LessonCell(
-        val column: Int, val box: PDFBox, val row: PDFBox, boxes: Set<PDFBox>, val entries: List<PDFLesson>,
+        val column: Int, val box: PDFBox, val row: PDFBox, boxes: List<PDFBox>, val entries: List<PDFLesson>,
     ) {
         private val height = row.bottom - row.top
         private val overlap = minOf(row.bottom, box.bottom) - maxOf(row.top, box.top)
@@ -176,6 +181,24 @@ object PDF239SchoolParser {
         return if (days.distinct().size > 1) row.copy(top = bottom) else row
     }
 
+    private fun lastLessonRows(
+        grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelY: Double,
+    ): List<PDFBox>? {
+        // The class column can end either side of the lesson grid. A few periods may have internal dividers.
+        val limits = header.map { heading ->
+            val rules = grid.page.lines.filter { it.horizontal && it.x1 - 0.5 <= heading.cx && heading.cx <= it.x2 + 0.5 && it.y1 > labelY }
+            if (rules.isEmpty()) return null
+            rules.minOf { it.y1 } to rules.maxOf { it.y1 }
+        }
+        val common = limits.map { it.first }.sorted()[limits.size / 2]
+        val end = maxOf(common, row.bottom)
+        val lowest = grid.page.glyphs.filter { it.cx in row.right..right && it.cy in labelY..end }.maxOfOrNull { it.cy } ?: labelY
+        return limits.map { (first, last) ->
+            val bottom = if (first > lowest && common != row.bottom) first else minOf(last, end)
+            row.copy(bottom = bottom)
+        }
+    }
+
     private fun className(grid: PDF239Grid, classBox: PDFBox, glyphs: List<PDFGlyph>, y: Double): String {
         val label = key(glyphs.text())
         if (!classLabel.matches(label)) {
@@ -189,13 +212,13 @@ object PDF239SchoolParser {
     }
 
     /** The cells of one period column inside a class row, split at every horizontal rule. */
-    private fun cells(grid: PDF239Grid, row: PDFBox, x: Double): Set<PDFBox> {
+    private fun cells(grid: PDF239Grid, row: PDFBox, x: Double): List<PDFBox> {
         val cuts = grid.page.lines
             .filter { it.horizontal && it.x1 - 0.5 <= x && x <= it.x2 + 0.5 && row.top + 1 < it.y1 && it.y1 < row.bottom - 1 }
             .map { floor(it.y1 * 100 + 0.5) / 100 }.toSortedSet()
         return (listOf(row.top) + cuts + listOf(row.bottom)).zipWithNext()
             .filter { (top, bottom) -> bottom - top >= 2 }
-            .map { (top, bottom) -> grid.box(x, (top + bottom) / 2) }.toSet()
+            .map { (top, bottom) -> grid.box(x, (top + bottom) / 2) }.distinct()
     }
 
     private fun lessons(grid: PDF239Grid, box: PDFBox, className: String, slot: PDFParseError.Cell): List<PDFLesson> {

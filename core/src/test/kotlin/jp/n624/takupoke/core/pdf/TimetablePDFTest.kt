@@ -334,6 +334,47 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun aBlankBandBelowTheLastLessonsDoesNotCountAsAnotherPart() {
+        val page = boundaryTable().shiftBoundary(220.0, 10, 100.0, 220.0)
+        val lessons = page.copy(glyphs = page.glyphs + text("R", 184.0, 190.0))
+        for (bottom in listOf(280.0, 270.0)) {
+            val lines = if (bottom == 280.0) lessons.lines else lessons.lines + PDFRule(100.0, bottom, 900.0, bottom)
+            assertMondayPair(parse(lessons.copy(lines = lines)), mondayPair("2_YY", "R"))
+        }
+    }
+
+    @Test
+    fun eachLastPeriodUsesItsOwnBottomForJointLessons() {
+        val page = boundaryTable()
+        for (bottom in listOf(257.0, 263.0)) {
+            val divider = 220.0 + (bottom - 220.0) / 3
+            val lines = page.lines.filterNot { it == h(220.0) } + listOf(
+                PDFRule(10.0, 220.0, 180.0, 220.0), PDFRule(180.0, divider, 220.0, divider),
+                PDFRule(220.0, 220.0, 1100.0, 220.0), PDFRule(100.0, 262.0, 180.0, 262.0),
+                PDFRule(180.0, bottom, 220.0, bottom), PDFRule(220.0, 262.0, 900.0, 262.0),
+            )
+            val glyphs = page.glyphs + text("J", 184.0, 190.0) + text("P", 184.0, 250.0)
+            val last = (mondayPair("AI_3", "J") + mondayPair("AI_3", "P")).sortedBy { it.period }
+            assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), mondayPair("2_YY", "J") + last)
+        }
+    }
+
+    @Test
+    fun aShortLastClassLabelKeepsFreePeriodsAndTheLowerPartOfASplitLesson() {
+        val page = boundaryTable().shiftBoundary(220.0, 14, 100.0, 180.0)
+        val lines = page.lines.filterNot { it == h(280.0) } + listOf(
+            PDFRule(10.0, 260.0, 100.0, 260.0), PDFRule(100.0, 280.0, 900.0, 280.0),
+            PDFRule(180.0, 262.0, 220.0, 262.0),
+        )
+        val glyphs = page.glyphs + text("P", 184.0, 240.0) + text("Q", 184.0, 271.0)
+        val split = (mondayPair("AI_3", "P") + mondayPair("AI_3", "Q")).sortedBy { it.period }
+        assertMondayPair(parse(page.copy(lines = lines, glyphs = glyphs)), split)
+
+        val free = parse(page.copy(lines = lines, glyphs = page.glyphs.filterNot { it.text == "C" }))
+        assertEquals(boundaryLessons().filterNot { it.sourceText == "C" }, free.lessons)
+    }
+
+    @Test
     fun aSmallOverlapKeepsTheLessonWhenNoOtherClassReadIt() {
         val page = boundaryTable().shiftBoundary(160.0, 8, 100.0, 180.0)
             .shiftBoundary(280.0, 20, 180.0, 220.0)
