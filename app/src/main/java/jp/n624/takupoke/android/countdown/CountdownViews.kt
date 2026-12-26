@@ -302,6 +302,7 @@ private fun RegistrationActions(card: CountdownCard) {
     val state by data.countdown.state.collectAsState()
     val events by data.schoolEvents.state.collectAsState()
     val navigator = LocalNavigator.current
+    val entryID = navigator.top?.id
     val registration = state.library.registrations.firstOrNull { it.id == card.id } ?: return
     var confirming by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -320,7 +321,9 @@ private fun RegistrationActions(card: CountdownCard) {
     }
     if (confirming) {
         ConfirmDialog(tr("この予定を削除しますか？"), null, tr("削除"), { confirming = false }) {
-            data.scope.launch { if (data.countdown.delete(card.id)) navigator.pop() else failed = true }
+            data.scope.launch {
+                if (data.countdown.delete(card.id)) navigator.popIfCurrent(entryID) else failed = true
+            }
         }
     }
 }

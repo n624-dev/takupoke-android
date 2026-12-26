@@ -54,6 +54,12 @@ class Navigator {
         entries.removeLastOrNull()?.let { closed += it.id }
     }
 
+    internal fun popIfCurrent(id: String?, parentID: String? = null) {
+        if (id == null || top?.id != id) return
+        pop()
+        if (parentID != null && top?.id == parentID) pop()
+    }
+
     fun popToRoot() {
         closed += entries.map { it.id }
         entries.clear()

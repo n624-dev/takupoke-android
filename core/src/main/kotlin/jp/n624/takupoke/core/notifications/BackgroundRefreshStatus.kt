@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.notifications
 
 import java.time.Instant
 import jp.n624.takupoke.core.common.InstantSerializer
+import jp.n624.takupoke.core.l10n.tr
 import kotlinx.serialization.Serializable
 
 /**
@@ -27,12 +28,20 @@ data class BackgroundRefreshDiagnostics(
         /** Every check of the run finished. */
         completed,
 
-        /** The system ended the run before the checks finished. */
+        /** The app or system ended the run before the checks finished. */
         cancelled,
 
         /** The run checked nothing: the saved data could not be prepared. */
         skipped,
     }
+
+    val executionTitle: String
+        get() = if (lastExecutionAt == null) tr("記録なし") else when (lastExecutionResult) {
+            Execution.completed -> tr("完了")
+            Execution.cancelled -> tr("中断しました")
+            Execution.skipped -> tr("実行できる状態でないため省略")
+            null -> tr("実行中または終了を記録できませんでした")
+        }
 }
 
 /** The short state on the status screen. */

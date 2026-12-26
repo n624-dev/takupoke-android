@@ -160,7 +160,15 @@ data class CountdownExamProgress(
     val origin: CountdownProgressOrigin,
 )
 
+@Serializable
 sealed interface CountdownOriginEdit {
-    data class Change(val key: CountdownExamProgressKey, val date: LocalDate?, val useUnlinked: Boolean) : CountdownOriginEdit
+    @Serializable
+    data class Change(
+        val key: CountdownExamProgressKey,
+        @Serializable(with = LocalDateSerializer::class) val date: LocalDate?,
+        val useUnlinked: Boolean,
+    ) : CountdownOriginEdit
+
+    @Serializable
     data object DiscardUnlinked : CountdownOriginEdit
 }

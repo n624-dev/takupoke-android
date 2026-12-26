@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.countdown
 
+import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
 import jp.n624.takupoke.core.common.MemoryDocumentStore
@@ -7,6 +8,7 @@ import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.events.CountdownSourceEvidence
 import jp.n624.takupoke.core.events.SchoolEventsPayload
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -15,7 +17,10 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class CountdownModelTest {
@@ -28,11 +33,18 @@ class CountdownModelTest {
         event("announce", "試験発表", "行事メモ", "2032-05-27"), event("exam", "架空試験", "テスト", "2032-06-10", "2032-06-12"),
         event("fair", "架空行事", "行事メモ", "2032-06-20"),
     )
-    private val model = open()
+    private val directory = Files.createTempDirectory("countdown-test").toFile()
+    private val reminders = newReminders()
+    private val model = open(reminders)
 
-    private fun open() = CountdownModel(
-        CountdownStore(documents, schoolData),
-        CountdownReminders(documents, delivery, { alarm = it }, { delivery.shown.keys.toSet() }, { now }),
+    @AfterTest fun clean() { directory.deleteRecursively() }
+
+    private fun newReminders() = CountdownReminders(
+        documents, delivery, { alarm = it }, { delivery.shown.keys.toSet() }, directory.resolve("receipt"),
+    ) { now }
+
+    private fun open(reminders: CountdownReminders = newReminders()) = CountdownModel(
+        CountdownStore(documents, schoolData), reminders,
         delivery, { inputs }, Dispatchers.Unconfined, Dispatchers.Unconfined, { now },
     )
 
@@ -66,6 +78,62 @@ class CountdownModelTest {
         assertTrue(model.delete(registration.id))
         assertTrue(model.state.value.cards.isEmpty())
         assertNull(alarm)
+    }
+
+    @Test fun `the foreground observer refreshes the scheduled count on alarm delivery`() = runBlocking {
+        model.update()
+        assertTrue(model.save(personal("2032-06-05")))
+        val target = model.state.value.cards.single().noticeTarget
+        assertEquals("1件予約済み", model.state.value.notificationStatuses[target])
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+            reminders.deliveries.first { it > 0 }
+            model.update()
+        }
+        reminders.deliverDue()
+        assertEquals(0, reminders.deliveries.value)
+        now = checkNotNull(alarm)
+        reminders.deliverDue()
+        assertEquals(1, reminders.deliveries.value)
+        observer.join()
+        assertEquals("これからの通知日時はありません。", model.state.value.notificationStatuses[target])
+        assertEquals(1, delivery.sent.size)
+    }
+
+    @Test fun `a stale edit cannot overwrite or restore a registration`() = runBlocking {
+        model.update()
+        val original = personal("2032-06-05")
+        val updated = original.copy(preferences = notifying.copy(notifications = false))
+        val stale = original.copy(target = personal("2032-06-06").target)
+        assertTrue(model.save(original))
+        assertTrue(model.save(updated, original))
+        assertFalse(model.save(stale, original))
+        assertNotNull(model.state.value.feedback)
+        assertFalse(model.save(stale))
+        assertEquals(listOf(updated), model.state.value.library.registrations)
+        assertNull(alarm)
+        assertTrue(model.delete(original.id))
+        assertFalse(model.save(stale, original))
+        assertNotNull(model.state.value.feedback)
+        assertTrue(open().also { it.update() }.state.value.library.registrations.isEmpty())
+        assertNull(alarm)
+    }
+
+    @Test fun `a school edit keeps newer published dates and a picker replacement checks the original`() = runBlocking {
+        val school = CountdownRegistration.Target.School(CountdownEventReference(2032, "fair"), dates("架空行事", "2032-06-20"))
+        val original = CountdownRegistration(UUID.randomUUID(), school, notifying)
+        model.update()
+        assertTrue(model.save(original))
+        inputs = events(event("fair", "架空行事", "行事メモ", "2032-06-25"))
+        model.update()
+        inputs = events()
+        val edited = original.copy(target = school.copy(alias = "架空予定"))
+        assertTrue(model.save(edited, original))
+        val latest = model.state.value.library.registrations.single()
+        assertEquals(school.copy(alias = "架空予定", lastSaved = dates("架空行事", "2032-06-25")), latest.target)
+        val replacement = edited.copy(target = school.copy(reference = CountdownEventReference(2032, "other")))
+        assertFalse(model.save(replacement, original))
+        assertTrue(model.save(replacement, edited))
+        assertEquals(replacement, model.state.value.library.registrations.single())
     }
 
     @Test fun `a failed write keeps the previous settings`() = runBlocking {

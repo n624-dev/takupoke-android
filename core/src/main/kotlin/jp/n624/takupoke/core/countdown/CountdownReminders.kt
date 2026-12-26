@@ -1,13 +1,19 @@
 package jp.n624.takupoke.core.countdown
 
+import java.io.File
 import java.time.Instant
+import java.util.UUID
 import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.InstantSerializer
 import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.common.writeAtomically
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.notifications.NotificationCategory
 import jp.n624.takupoke.core.notifications.NotificationContent
 import jp.n624.takupoke.core.notifications.NotificationDelivery
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 /** A reminder kept until its time. The same list is used by the app and by the alarm receiver. */
@@ -53,26 +59,59 @@ class CountdownReminders(
     private val alarm: CountdownAlarm,
     /** Identifiers of all shown notifications of the app. */
     private val shown: () -> Set<String>,
+    private val receipt: File,
     private val now: () -> Instant = Instant::now,
 ) {
+    private val mutableDeliveries = MutableStateFlow(0)
+    val deliveries = mutableDeliveries.asStateFlow()
+    private var unsavedReceipt: String? = null
+
     @Serializable
-    private data class Saved(val reservations: List<CountdownReservation>)
+    private data class Saved(val reservations: List<CountdownReservation>, val batch: String = "legacy")
 
     /** Null when the list cannot be read. */
-    private fun saved(): List<CountdownReservation>? = try {
+    private fun saved(): Saved? = try {
         val bytes = documents.read(RESERVATIONS)
-        if (bytes == null) emptyList()
-        else storageJson.decodeFromString(Saved.serializer(), bytes.decodeToString()).reservations
+        if (bytes == null) Saved(emptyList())
+        else storageJson.decodeFromString(Saved.serializer(), bytes.decodeToString())
     } catch (_: Exception) {
         null
+    }
+
+    // A failed database write may leave a consumed prefix in this sorted batch. The separate
+    // receipt contains only its random batch ID and remaining count, even for private reminders.
+    private fun Saved.remaining(): List<CountdownReservation> {
+        val text = unsavedReceipt ?: runCatching { receipt.takeIf { it.isFile }?.readText() }.getOrNull() ?: return reservations
+        if (text.substringBefore('/') != batch) return reservations
+        val count = text.substringAfter('/').toIntOrNull() ?: return reservations
+        return if (count in 0..reservations.size) reservations.takeLast(count) else reservations
     }
 
     private fun ordered(reservations: List<CountdownReservation>): List<CountdownReservation> =
         reservations.sortedWith(compareBy({ it.fireAt }, { it.identifier }))
 
-    private fun save(reservations: List<CountdownReservation>) {
-        val value = Saved(ordered(reservations))
-        documents.write(RESERVATIONS, storageJson.encodeToString(Saved.serializer(), value).encodeToByteArray())
+    private fun save(
+        reservations: List<CountdownReservation>, previous: Saved? = null, waiting: List<CountdownReservation> = emptyList(),
+    ) {
+        val value = Saved(ordered(reservations), UUID.randomUUID().toString())
+        val bytes = storageJson.encodeToString(Saved.serializer(), value).encodeToByteArray()
+        try {
+            documents.write(RESERVATIONS, bytes)
+        } catch (error: Exception) {
+            if (previous == null || waiting.size == previous.reservations.size) throw error
+            val text = "${previous.batch}/${waiting.size}"
+            val recorded = runCatching { receipt.writeAtomically(text.encodeToByteArray()) }.isSuccess
+            unsavedReceipt = if (recorded) null else text
+            try {
+                documents.write(RESERVATIONS, bytes)
+            } catch (retry: Exception) {
+                alarm.set(waiting.minOfOrNull { it.fireAt })
+                if (recorded && waiting == reservations) return
+                throw retry
+            }
+        }
+        unsavedReceipt = null
+        receipt.delete()
         alarm.set(value.reservations.firstOrNull()?.fireAt)
     }
 
@@ -84,7 +123,7 @@ class CountdownReminders(
         val allowed = allowed
         // The list is derived from the plan, so an unreadable one is replaced.
         val saved = saved()
-        val (due, waiting) = saved.orEmpty().partition { it.fireAt <= time }
+        val (due, waiting) = saved?.remaining().orEmpty().partition { it.fireAt <= time }
         // The alarm may be late; a reminder that is still wanted is shown now.
         if (allowed) deliver(due.filter { keeps(it, plan) }, time)
         removeOutdated(plan, allowed)
@@ -93,7 +132,8 @@ class CountdownReminders(
         val reservations = ordered((held + desired).distinctBy { it.identifier })
         val confirmed = try {
             // Set the alarm in any case: the system drops it when the user force-stops the app.
-            if (reservations == saved) alarm.set(reservations.firstOrNull()?.fireAt) else save(reservations)
+            if (reservations == saved?.reservations) alarm.set(reservations.firstOrNull()?.fireAt)
+            else save(reservations, saved, waiting)
             true
         } catch (_: Exception) {
             false
@@ -149,14 +189,21 @@ class CountdownReminders(
         // An unreadable list is rebuilt by the next update of the countdown.
         val existing = saved() ?: return@synchronized
         val time = now()
-        val (due, waiting) = existing.partition { it.fireAt <= time }
-        if (allowed) deliver(due, time)
-        if (due.isEmpty()) alarm.set(waiting.minOfOrNull { it.fireAt }) else save(waiting)
+        val (due, waiting) = existing.remaining().partition { it.fireAt <= time }
+        if (waiting.size == existing.reservations.size) return@synchronized alarm.set(waiting.minOfOrNull { it.fireAt })
+        try {
+            if (allowed) deliver(due, time)
+            save(waiting, existing, waiting)
+        } finally {
+            if (due.isNotEmpty()) mutableDeliveries.update { it + 1 }
+        }
     }
 
     private fun deliver(due: List<CountdownReservation>, time: Instant) = due
         .filter { it.expiresAt == null || time < it.expiresAt }
         .forEach { reservation ->
+            val shown = runCatching { delivery.shownRevisions(reservation.identifier) }.getOrNull()
+            if (reservation.revision in shown.orEmpty()) return@forEach
             val title = if (reservation.classScope != null) CountdownExamMode.selectedClass.label else reservation.title
             runCatching {
                 delivery.send(
@@ -191,9 +238,9 @@ class CountdownReminders(
 
     private fun change(removeShown: Boolean, removes: (CountdownReservation) -> Boolean): Boolean = synchronized(lock) {
         val existing = saved() ?: return@synchronized removeAll()
-        val (removed, kept) = existing.partition(removes)
-        if (removeShown) delivery.remove(removed.map { it.identifier })
-        if (removed.isEmpty()) return@synchronized true
+        val kept = existing.remaining().filterNot(removes)
+        if (removeShown) delivery.remove(existing.reservations.filter(removes).map { it.identifier })
+        if (kept.size == existing.reservations.size) return@synchronized true
         try {
             save(kept)
             true

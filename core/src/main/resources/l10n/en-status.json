@@ -1,4 +1,5 @@
 {
+ "中断しました": "Interrupted",
  "実行する時刻はAndroidが決めます。": "Android decides when to run the update.",
  "最短で1時間後に予約します。実行する時刻はAndroidが決め、毎時の実行は保証されません。": "Updates are requested for at least an hour later. Your Android decides when they run, and hourly runs are not guaranteed.",
  "折りたたみ済み": "Collapsed"
