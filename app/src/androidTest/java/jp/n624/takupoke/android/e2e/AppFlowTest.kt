@@ -348,7 +348,9 @@ class AppFlowTest {
 
         interruptBackgroundRead(test)
         assertSame(preview, test.data.materials.state.value.changePreview)
-        compose.onNode(hasTestTag("change-editor-field-0") and shows("3")).assertExists()
+        // The finished check can add rows above the field and push it out of the lazy list.
+        compose.scrollList("change-editor-form-2", hasTestTag("change-editor-field-0"))
+        compose.await(hasTestTag("change-editor-field-0") and shows("3"))
         return test
     }
 
