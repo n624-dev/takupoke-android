@@ -346,7 +346,9 @@ class WidgetSnapshotBuilderTest {
         fun card(day: Int, id: UUID): CountdownCard {
             val date = LocalDate.of(2032, 6, day)
             val dates = CountdownDates("架空試験", listOf(CountdownRange(date, date)))
-            return CountdownCard(id, dates.title, dates, CountdownPreferences(), CountdownAvailability.available, evidence = "fictional-$day")
+            return CountdownCard(id, dates.title, dates, CountdownPreferences(), CountdownAvailability.available,
+                // The exams of the selected classes always have an expiry; their evidence tells them apart.
+                expiry = Instant.parse("2032-09-30T15:00:00Z"), evidence = "fictional-$day")
         }
         val automatic = listOf(7, 8, 10).map { card(it, CountdownAutomatic.identity) }
         val fixed = card(9, UUID(0, 1))
