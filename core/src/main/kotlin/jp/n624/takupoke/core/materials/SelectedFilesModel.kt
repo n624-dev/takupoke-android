@@ -571,14 +571,16 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         }
         checks.clear()
         selections.clear()
+        // Even an idle model can have a provider query, a debounce or a blocked automatic check.
+        fileRefreshQueue.discardPending()
+        fileMonitor.discardPendingRefreshes()
         val busy = operation.busy
-        if (!busy && !hadPendingChecks && pendingLoad.isEmpty() && pendingSelections.isEmpty && failedCancellations.isEmpty() &&
+        if (!busy && !hadPendingChecks && pendingManualRefresh.isEmpty() && pendingLoad.isEmpty() &&
+            pendingSelections.isEmpty && failedCancellations.isEmpty() &&
             cancelledSelections.isEmpty() && sources.none(files.pipeline::isRecovering)
         ) return
         files.diagnostics.record(Step.cancelled)
         pendingLoad = emptySet()
-        fileRefreshQueue.discardPending()
-        fileMonitor.discardPendingRefreshes()
         if (!retired) {
             val removals = failedCancellations + pendingSelections.clearAll()
             failedCancellations.clear()
