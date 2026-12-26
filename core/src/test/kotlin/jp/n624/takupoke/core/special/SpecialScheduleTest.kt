@@ -304,6 +304,43 @@ class SpecialScheduleTest {
         }
     }
 
+    /** 2月 stands at the end of 12月 too, but that note speaks of other days. */
+    @Test
+    fun aNoteAboutDecemberDoesNotGiveTheTimesOfFebruary() {
+        val base = returnPageWithSplitCell().withoutGlyphs { it.y == 70.0 && it.x >= 140 || it.y == 650.0 || it.y == 670.0 }
+        val dated = (0 until 5).fold(base) { page, day -> page.adding("2/${day + 1}", 150.0 + day * 320, 70.0, step = 4.0) }
+        for ((scope, usual, before) in listOf(
+            Triple("2", "2", ""), Triple("2", "12", ""), Triple("12", "2", ""), Triple("2", "2", "1"),
+        )) {
+            // A number further left in the same row belongs to another text.
+            val page = dated.adding("${scope}月1日の時間割は以下のとおりです。", 1300.0, 650.0, step = 4.0)
+                .adding("${usual}月2日~5日は通常の授業日どおりの授業時間です。", 1300.0, 670.0, step = 4.0)
+                .adding(before, 1200.0, 670.0, step = 4.0)
+            if (scope == "2" && usual == "2") {
+                assertEquals(5, parse(page, examReturn).coveredDates.size, before)
+            } else {
+                assertEquals(Branch.b400, failure(page, examReturn).branch, "$scope $usual")
+            }
+            if (scope == "12") {
+                assertFailsWith<PDFParseError> {
+                    RecoveryDocumentBuilder.build(listOf(page), RecoveryDocumentKind.`return`, RecoveryFixtures.digest)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aReturnNoteCanContinueInTheNextRow() {
+        val base = returnPageWithSplitCell()
+        val note = "4月2日~5日は通常の授業日どおりの授業時間です。"
+        val expected = parse(base, examReturn)
+        for (cut in listOf(1, 3, 5, 12)) {
+            val page = base.withoutGlyphs { it.y == 670.0 }
+                .adding(note.take(cut), 1300.0, 670.0, step = 4.0).adding(note.drop(cut), 1300.0, 680.0, step = 4.0)
+            assertSameSchedule(expected, parse(page, examReturn))
+        }
+    }
+
     @Test
     fun shuffledCellsShareOneHeightIndexPerPage() {
         val base = returnPageWithSplitCell()

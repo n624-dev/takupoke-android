@@ -290,7 +290,7 @@ internal object PDF239WeeklyGeometry {
             val sides = listOf(box.left, box.right)
             val spansTable = box.left < header.first().cx && box.right > header.last().cx
             if (spansTable && previous == null) {
-                val closing = grid.brokenClosingRule(box, x, header)
+                val closing = grid.brokenClosingRule(box, x, header, row.bottom)
                 if (closing != null) return listOf(box.copy(bottom = closing))
             }
             if (previous != null) {
