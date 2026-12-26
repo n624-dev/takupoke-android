@@ -146,7 +146,11 @@ object PDF239SchoolParser {
                 regions += boxes
                 // Measure the share against this period's connected cells. Coverage
                 // still uses the label, so an uneven end cannot prove a blank.
-                val periodRow = if (last && boxes.isNotEmpty()) row.copy(bottom = boxes.last().bottom) else row
+                // An empty box below the label is no part of the class height.
+                val occupied = boxes.lastOrNull { grid.glyphs(it).isNotEmpty() }?.bottom ?: row.bottom
+                val periodRow = if (last && boxes.isNotEmpty()) {
+                    row.copy(bottom = minOf(boxes.last().bottom, maxOf(row.bottom, occupied)))
+                } else row
                 for (box in boxes) {
                     val entries = lessons(grid, box, name, slot)
                     if (entries.isEmpty()) continue
