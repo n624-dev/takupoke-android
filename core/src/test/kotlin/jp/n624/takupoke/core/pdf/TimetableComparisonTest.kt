@@ -476,6 +476,7 @@ class TimetableComparisonTest {
         val misses = mutableListOf<String>()
         val extras = mutableListOf<String>()
         val rejections = mutableListOf<String>()
+        val open = mutableListOf<Pair<Int, String>>()
         val lost = linkedMapOf<String, Int>()
         var lostFrom021 = 0
         var firstPlainFailure: Int? = null
@@ -492,6 +493,11 @@ class TimetableComparisonTest {
                 Result(sample.truth, lessons)
             }
             val current = results.getValue("present")
+            if (!current.exact) {
+                // One example per page, the simplest combinations first.
+                current.missing.firstOrNull()?.let { open += sample.features.size to sample.describe("open-missing", it) }
+                current.extra.firstOrNull()?.let { open += sample.features.size to sample.describe("open-extra", it) }
+            }
             val previous = results.getValue("v0.2.3")
             val oldest = results.getValue("v0.2.1")
             for ((version, result) in results) {
@@ -515,13 +521,13 @@ class TimetableComparisonTest {
                 rejections += "rejected seed=${sample.seed} ${sample.features} $rejection"
             }
             for (lesson in current.missing) {
-                if (misses.size == 12) break
+                if (misses.size == 40) break
                 if (lesson !in previous.missing) misses += sample.describe("missing", lesson)
             }
-            if (extras.size < 12 && current.extra.isNotEmpty()) {
+            if (extras.size < 40 && current.extra.isNotEmpty()) {
                 val oldExtras = previous.extra.toMutableList()
                 for (lesson in current.extra) {
-                    if (extras.size == 12) break
+                    if (extras.size == 40) break
                     if (!oldExtras.remove(lesson)) extras += sample.describe("extra", lesson)
                 }
             }
@@ -534,7 +540,7 @@ class TimetableComparisonTest {
             }
             appendLine("COMPARE|lost from 0.2.1|$lostFrom021")
             for ((bucket, count) in lost) appendLine("COMPARE|lost from 0.2.3|$bucket|$count")
-            for (example in rejections + misses + extras) appendLine("COMPARE|$example")
+            for (example in rejections + misses + extras + open.sortedBy { it.first }.take(60).map { it.second }) appendLine("COMPARE|$example")
         }
         return Summary(
             totals.getValue("present").getValue("ALL"),
