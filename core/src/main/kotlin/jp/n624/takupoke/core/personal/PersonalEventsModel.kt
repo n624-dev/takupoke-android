@@ -67,6 +67,10 @@ data class PersonalEventsState(
 ) {
     val active: Boolean get() = enabled && access == PersonalEventsAccess.allowed && chosen.isNotEmpty()
 
+    /** A widget checks the system permission itself, even before this model has read the calendars. */
+    fun allowsWidgetSelection(selection: String?): Boolean =
+        enabled && showsInWidgets && chosen.isNotEmpty() && selection != null && selection == PersonalEventSettings.widgetSelection(chosen)
+
     fun items(day: LocalDate): List<PersonalEventDay.Item> = if (active) days[day].orEmpty() else emptyList()
 
     /** What the timetable shows of one week. A prepared week page is built again only when this changes. */
@@ -256,7 +260,7 @@ class PersonalEventsModel(
         if (!accessKnown || !heldWeeks.containsAll(weeks)) return WidgetEvents.Pending
         widgetEventsRemoved = false
         val days = now.days.filter { (day, items) -> day.monday in weeks && items.isNotEmpty() }
-        return WidgetEvents.Events(WidgetPersonalEvents(days, now.exactStyle, now.widgetPriority))
+        return WidgetEvents.Events(WidgetPersonalEvents(days, now.exactStyle, now.widgetPriority, now.chosen))
     }
 
     /** Reads the widgets' weeks, also when no screen shows them, such as in the background. */

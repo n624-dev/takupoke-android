@@ -27,6 +27,7 @@ import jp.n624.takupoke.core.widget.WidgetSnapshot.Today
 import jp.n624.takupoke.core.personal.PersonalEvent
 import jp.n624.takupoke.core.personal.PersonalEventDay
 import jp.n624.takupoke.core.personal.PersonalEventExactStyle
+import jp.n624.takupoke.core.personal.PersonalEventSettings
 import jp.n624.takupoke.core.personal.PersonalEventWidgetPriority
 import jp.n624.takupoke.core.personal.WidgetPersonalEvents
 import jp.n624.takupoke.core.times.TimetableTimes
@@ -123,6 +124,58 @@ class WidgetSnapshotBuilderTest {
     }
 
     @Test
+    fun makeUpLessonsWithoutClocksStayInBothTimetables() {
+        val day = "2032-04-06"
+        val at = Instant.parse("2032-04-06T09:00:00Z")
+        val row = change(day, 1).copy(period = "9", changeKind = "補講")
+        val from = makeUpDay().copy(changes = changes(listOf(row)))
+        val snapshot = assertNotNull(WidgetAppGroup.decode(WidgetAppGroup.encode(build(at.toString(), from))))
+        assertEquals(Today.Unavailable(NextLessonWidgetText.unconfirmedTime), snapshot.upcoming(at))
+        val today = assertNotNull(snapshot.today(at))
+        val lesson = today.lessons.single()
+        assertEquals(9, lesson.startPeriod)
+        assertNull(lesson.start)
+        assertNull(lesson.end)
+        assertFalse(WidgetSnapshot.todayRows(today, at).single().ended)
+        assertEquals(lesson, WidgetSnapshot.weekCards(assertNotNull(snapshot.week(at))[1]).single().lesson)
+
+        val cancelled = build(at.toString(), from.copy(changes = changes(listOf(row.copy(changeKind = "休講")))))
+        assertTrue(assertNotNull(cancelled.today(at)).lessons.isEmpty())
+        assertIs<Today.NoLessons>(cancelled.upcoming(at))
+    }
+
+    private fun makeUpDay(): WidgetSnapshotSources {
+        val event = PDFSchoolEvent("2032-04-06", "全クラス", "架空補講日", page = 0, apiTag = "補講日",
+            classification = PDFEventClassification(PDFEventClassification.EventType.supplementary))
+        val events = saved(SchoolEventsPayload("v1", 2032, "0".repeat(64), null, emptyList()))
+        return sources.copy(timetable = timetable(), schoolEvents = events.copy(
+            analysis = timetable().copy(kind = MaterialKind.events, lessons = emptyList(), events = listOf(event)),
+        ))
+    }
+
+    @Test
+    fun makeUpDayTitlesDoNotHideMissingOrPendingChanges() {
+        val at = "2032-04-06T00:00:00Z"
+        val now = Instant.parse(at)
+        val pending = ChangeUnresolvedTargets(
+            1, "2032-04-06", "1", ChangeUnresolvedTargets.Scope(
+                2032, listOf("1"), ChangeUnresolvedTargets.Scope.Reason.undefinedGrade,
+            ), emptyList(), original = "", readableOriginal = "",
+        )
+        val from = makeUpDay()
+        for (workbook in listOf(null, changes(emptyList()).copy(unresolvedTargets = listOf(pending)))) {
+            val snapshot = build(at, from.copy(changes = workbook))
+            val issue = assertIs<Today.Unavailable>(snapshot.upcoming(now)).message
+            for (day in listOf(assertNotNull(snapshot.today(now)), assertNotNull(snapshot.week(now))[1])) {
+                assertNull(day.note)
+                assertEquals(issue, day.lessonIssue)
+            }
+        }
+        val confirmed = build(at, from.copy(changes = changes(emptyList())))
+        assertEquals(Today.NoLessons("架空補講日"), confirmed.upcoming(now))
+    }
+
+    @Test
     fun missingExamTimetablePreservesConfirmedHolidaysAndOtherLessons() {
         val at = "2032-04-05T00:00:00Z"
         val now = Instant.parse(at)
@@ -184,9 +237,12 @@ class WidgetSnapshotBuilderTest {
         val event = PersonalEvent("a", "架空予定", "", null, PersonalEvent.Span.Timed(start, start.plusSeconds(1200)))
         val personal = WidgetPersonalEvents(
             mapOf(monday to PersonalEventDay.items(listOf(event), monday)), PersonalEventExactStyle.frame, PersonalEventWidgetPriority.upcoming,
+            calendars = setOf("a"),
         )
         val input = sources.copy(timetable = timetable, times = times, personal = PersonalEventsModel.WidgetEvents.Events(personal))
-        val week = build(start.toString(), input).days.take(5)
+        val snapshot = build(start.toString(), input)
+        assertEquals(PersonalEventSettings.widgetSelection(personal.calendars), snapshot.personalSelection)
+        val week = snapshot.days.take(5)
         assertEquals(575 until 620, week[0].periods?.get(1)?.range)
         assertEquals(615 until 660, week[1].periods?.get(1)?.range)
         val layout = WidgetSnapshot.weekLayout(week, 238.0, 2.0, personal.style)

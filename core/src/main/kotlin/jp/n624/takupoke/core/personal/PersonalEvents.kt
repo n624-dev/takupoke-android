@@ -5,6 +5,7 @@ import jp.n624.takupoke.core.common.japanZone
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.l10n.tr
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -153,6 +154,7 @@ data class WidgetPersonalEvents(
     val days: Map<LocalDate, List<PersonalEventDay.Item>>,
     val style: PersonalEventExactStyle,
     val priority: PersonalEventWidgetPriority,
+    val calendars: Set<String>,
 )
 
 /**
@@ -181,4 +183,8 @@ object PersonalEventSettings {
         }
 
     fun encode(calendars: Set<String>): String = Json.encodeToString(calendars.sorted())
+
+    /** Lets a widget reject a previous selection after a restart without saving the calendar identifiers. */
+    fun widgetSelection(calendars: Set<String>): String = MessageDigest.getInstance("SHA-256")
+        .digest(encode(calendars).encodeToByteArray()).joinToString("") { "%02x".format(it) }
 }

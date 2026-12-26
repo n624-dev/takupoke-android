@@ -199,6 +199,7 @@ class PersonalEventsModelTest {
         setup.model.prepareWidgetEvents(setOf(monday))
         val events = assertIs<PersonalEventsModel.WidgetEvents.Events>(setup.model.widgetEvents(setOf(monday))).value
         assertEquals(setOf(monday), events.days.keys)
+        assertEquals(setOf("a"), events.calendars)
         assertEquals(0, setup.scheduled)
         setup.model.showsInWidgets = false
         assertEquals(1, setup.removed)
