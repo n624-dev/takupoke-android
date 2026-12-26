@@ -26,7 +26,18 @@ internal fun PDFPageLayout.withSpecialScheduleRules(): PDFPageLayout {
         fun anchored(rule: PDFRule) = rule.end() - rule.start() > 3 &&
             crossings.ceilingKey(rule.start() - 0.8)?.let { it <= rule.end() + 0.8 } == true
 
-        val parallel = lines.indices.filter { if (alongY) lines[it].vertical else lines[it].horizontal }
+        val parallel = lines.indices.filter { repaired[it] != null && (if (alongY) lines[it].vertical else lines[it].horizontal) }
+        // A stroke ending on the table bottom needs another column continuing past that border.
+        val reach = TreeMap<Double, Double>()
+        if (alongY) {
+            var end = Double.NEGATIVE_INFINITY
+            for (rule in parallel.map { lines[it] }.sortedBy { it.start() }) {
+                if (rule.end() > end) {
+                    end = rule.end()
+                    reach[rule.start()] = end
+                }
+            }
+        }
         for ((axis, group) in parallel.groupBy { lines[it].axis() }.toSortedMap()) {
             if (group.size < 2) continue
             // Sweep only perpendicular rules that actually reach this axis.
@@ -40,19 +51,29 @@ internal fun PDFPageLayout.withSpecialScheduleRules(): PDFPageLayout {
                 if (count == 1) crossings.remove(key) else crossings[key] = count - 1
             }
             val ordered = group.sortedBy { lines[it].start() }
-            var previous = ordered.first()
-            for (index in ordered.drop(1)) {
-                val last = requireNotNull(repaired[previous])
+            val chain = mutableListOf<Int>()
+            for (index in ordered) {
                 val rule = lines[index]
-                val gap = rule.start() - last.end()
-                // One crossing may interrupt the ink. Two borders enclose a separate cell.
-                if (gap > 0 && gap <= 3 && anchored(last) && anchored(rule) &&
-                    crossings.subMap(last.end(), true, rule.start(), true).keys.take(2).size <= 1
-                ) {
-                    repaired[previous] = if (alongY) last.copy(y2 = rule.y2) else last.copy(x2 = rule.x2)
-                    repaired[index] = null
-                } else if (rule.end() > last.end()) {
-                    previous = index
+                if (chain.isNotEmpty()) {
+                    val last = requireNotNull(repaired[chain.last()])
+                    if (rule.end() <= last.end()) continue
+                    val gap = rule.start() - last.end()
+                    val atBottom = alongY && crossings.containsKey(last.end()) &&
+                        (reach.lowerEntry(last.end())?.value ?: last.end()) < rule.start()
+                    // One crossing may interrupt the ink. Two borders enclose a separate cell.
+                    if (gap <= 0 || gap > 3 || atBottom ||
+                        crossings.subMap(last.end(), true, rule.start(), true).keys.take(2).size > 1
+                    ) chain.clear()
+                }
+                if (chain.isEmpty() && !anchored(rule)) continue
+                chain += index
+                if (chain.size > 1 && anchored(rule)) {
+                    val first = chain.first()
+                    val start = requireNotNull(repaired[first])
+                    repaired[first] = if (alongY) start.copy(y2 = rule.y2) else start.copy(x2 = rule.x2)
+                    for (part in chain.drop(1)) repaired[part] = null
+                    chain.clear()
+                    chain += first
                 }
             }
         }
