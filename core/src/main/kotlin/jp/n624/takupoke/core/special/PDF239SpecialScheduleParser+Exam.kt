@@ -47,8 +47,8 @@ private fun examBodyTop(page: PDFPageLayout, periods: List<PDFGlyph>, below: Dou
     return null
 }
 
-/** Follows the right border of the date column down from the first date row. */
-private fun dateColumnBottom(page: PDFPageLayout, firstRow: PDFBox): Double {
+/** Follows the right border of the label column down from the given row. */
+internal fun labelColumnBottom(page: PDFPageLayout, firstRow: PDFBox): Double {
     var bottom = firstRow.top
     for (rule in page.lines.filter { it.vertical && abs(it.x1 - firstRow.right) < 0.8 }.sortedBy { it.y1 }) {
         if (rule.y1 <= bottom + 0.8 && rule.y2 > bottom) bottom = rule.y2
@@ -62,7 +62,7 @@ internal fun examRowsReachBoundaries(page: PDFPageLayout, periods: List<PDFGlyph
     if (periods.size < 6 || rows.isEmpty()) return false
     val top = examBodyTop(page, periods) ?: return false
     val first = rows.first()
-    if (!adjoin(rows) || abs(rows.last().bottom - dateColumnBottom(page, first)) > 1) return false
+    if (!adjoin(rows) || abs(rows.last().bottom - labelColumnBottom(page, first)) > 1) return false
     val gap = first.top - top
     if (abs(gap) <= 1) return true
 
@@ -108,7 +108,7 @@ fun PDF239SpecialScheduleParser.examStructure(page: PDFPageLayout, schoolYear: I
         if (date(text, schoolYear, slash = false) != label.day) throw ambiguous(Stage.calendarDates, Branch.b438)
     }
     // A separate notes or clock table lower on the page must not extend the lesson body.
-    val tableBottom = dateColumnBottom(page, rows[0])
+    val tableBottom = labelColumnBottom(page, rows[0])
     val left = periods[0].cx - firstStep / 2
     val right = periods.last().cx + lastStep / 2
     val bodyTop = examBodyTop(page, periods) ?: rows[0].top

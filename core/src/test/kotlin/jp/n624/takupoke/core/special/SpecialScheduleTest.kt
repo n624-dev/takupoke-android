@@ -260,6 +260,24 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aFullWidthDividerCannotHideLessonsBesideAnExamDate() {
+        val base = flexibleExamPage(listOf("2-CN"), listOf(1, 2, 3))
+        val expected = parse(base)
+        assertEquals((1..6).toSet(), expected.periodTimes.keys)
+        assertEquals((1..3).map { "2026-04-0$it" to 1 }, expected.lessons.map { it.date to it.period })
+        for (row in 0..2) {
+            val top = 170.0 + row * 45
+            for (divider in listOf(top + 10, top + 35)) {
+                val y = if (divider == top + 10) top + 2 else top + 37
+                val page = base.copy(lines = base.lines + PDFRule(0.0, divider, 330.0, divider))
+                    .adding("架空追加", 292.0, y)
+                val error = failure(page)
+                assertEquals(Code.ambiguous to Stage.calendarDates, error.code to error.stage)
+            }
+        }
+    }
+
+    @Test
     fun blankRuledExamEdgeRowsCannotDisappearFromScope() {
         for (row in listOf(0, 2)) {
             val page = flexibleExamPage(listOf("2-CN"), listOf(1, 2, 3))
@@ -757,25 +775,99 @@ class SpecialScheduleTest {
         assertFalse(needed(analysisVersion = current, attemptVersion = null))
     }
 
-    /** Divides the class cell of 5_ES (row 13) and its first period; the label stays in the upper or the lower part. */
-    private fun returnPageWithDividedClassCell(labelBelow: Boolean, complete: Boolean = true): PDFPageLayout {
+    /** Stretch one row into two parts, moving only its class label when requested. */
+    private fun returnPageWithDividedClassCell(
+        labelBelow: Boolean, complete: Boolean = true, fullWidth: Boolean = false, row: Int = 13,
+    ): PDFPageLayout {
         val base = returnPageWithSplitCell()
-        fun stretch(y: Double) = if (y >= 470.0) y + 25 else y
+        val top = 120.0 + row * 25
+        val divider = top + 25
+        fun stretch(y: Double) = if (y >= divider) y + 25 else y
         val moved = base.copy(
             glyphs = base.glyphs.map {
-                val belowLabel = labelBelow && it.x >= 110 && it.y == 457.0
+                val belowLabel = labelBelow && it.x in 110.0..139.0 && it.y == top + 12
                 it.copy(y = if (belowLabel) it.y + 25 else stretch(it.y))
             },
             lines = base.lines.map { it.copy(y1 = stretch(it.y1), y2 = stretch(it.y2)) }
                 .flatMap { rule ->
-                    if (!rule.horizontal || rule.y1 != (if (labelBelow) 445.0 else 495.0)) return@flatMap listOf(rule)
+                    if (!rule.horizontal || rule.y1 != (if (labelBelow) top else top + 50)) return@flatMap listOf(rule)
                     // The border is interrupted between the days, as in real exports.
                     listOf(rule.copy(x2 = 459.5), rule.copy(x1 = if (complete) 460.5 else 500.0))
                 },
         )
-        return moved.copy(lines = moved.lines + PDFRule(110.0, 470.0, 180.0, 470.0))
-            .adding("架空上段科目", 142.0, 450.0, step = 3.0, height = 4.0)
-            .adding("架空下段科目", 142.0, 475.0, step = 3.0, height = 4.0)
+        val rule = PDFRule(110.0, divider, if (fullWidth) 1740.0 else 180.0, divider)
+        return moved.copy(lines = moved.lines + rule)
+            .adding("架空上段科目", 142.0, top + 5, step = 3.0, height = 4.0)
+            .adding("架空下段科目", 142.0, divider + 5, step = 3.0, height = 4.0)
+    }
+
+    @Test
+    fun aFullWidthDividerKeepsBothLessonsInsideTheGradeCell() {
+        val original = parse(returnPageWithSplitCell(), examReturn)
+        assertEquals(7, original.lessons.size)
+        for ((row, name) in listOf(0 to "1_1", 13 to "5_ES", 16 to "AI_2")) {
+            for (below in listOf(false, true)) {
+                val page = returnPageWithDividedClassCell(below, fullWidth = true, row = row)
+                val result = parse(page, examReturn)
+                assertEquals((1..8).toSet(), result.periodTimes.keys)
+                assertEquals(original.coveredClasses, result.coveredClasses)
+                assertEquals(original.coveredDates, result.coveredDates)
+                val (added, unchanged) = result.lessons.partition {
+                    it.className == name && it.date == "2026-04-01" && it.period == 1
+                }
+                assertEquals(original.lessons, unchanged)
+                assertEquals(listOf(listOf("架空上段科目"), listOf("架空下段科目")), added.map { it.lines })
+                assertTrue(added.all { it.spanStart == 1 && it.spanEnd == 1 && it.timeRange == result.periodTimes[1] })
+
+                val broken = returnPageWithDividedClassCell(below, complete = false, fullWidth = true, row = row)
+                val error = failure(broken, examReturn)
+                assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
+            }
+        }
+    }
+
+    @Test
+    fun textInTheHeadingsOrAMissingLastGradeRuleDoesNotRejectThePage() {
+        val page = returnPageWithSplitCell()
+        val expected = parse(page, examReturn)
+        for (text in listOf("8:50~9:40", "備考")) {
+            assertEquals(expected.lessons, parse(page.adding(text, 230.0, 112.0, height = 4.0), examReturn).lessons, text)
+        }
+        val open = page.copy(lines = page.lines.map { if (it.horizontal && it.y1 == 545.0) it.copy(x1 = 110.0) else it })
+        assertEquals(expected.lessons, parse(open, examReturn).lessons)
+    }
+
+    @Test
+    fun anUnnamedLessonRowWithItsOwnGradeBordersIsAmbiguous() {
+        for (row in listOf(0, 13, 16)) {
+            for (below in listOf(false, true)) {
+                val page = returnPageWithDividedClassCell(below, fullWidth = true, row = row)
+                val divider = 145.0 + row * 25
+                val separate = page.copy(
+                    lines = page.lines + PDFRule(0.0, divider, 110.0, divider),
+                    glyphs = page.glyphs.map {
+                        if (below && it.x < 110 && it.y == divider - 13) it.copy(y = it.y + 25) else it
+                    },
+                )
+                val error = failure(separate, examReturn)
+                assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
+            }
+        }
+    }
+
+    @Test
+    fun aGradeSpanningBothLabelsCannotResolveAnOccupiedGap() {
+        val page = returnPageWithDividedClassCell(labelBelow = false, fullWidth = true)
+        // Merge the grade across all three classes, leaving the unnamed part empty.
+        val empty = page.withoutGlyphs { it.y == 475.0 }.copy(lines = page.lines.map {
+            if (it.horizontal && it.x1 == 0.0 && it.y1 in listOf(445.0, 495.0)) it.copy(x1 = 110.0) else it
+        })
+        val result = parse(empty, examReturn)
+        assertEquals((1..8).toSet(), result.periodTimes.keys)
+        assertEquals(8, result.lessons.size)
+        assertEquals(listOf("架空上段科目"), result.lesson("5_ES", "2026-04-01", 1).lines)
+        val error = failure(empty.adding("架空末尾", 1720.0, 475.0), examReturn)
+        assertEquals(Code.ambiguous to Stage.classLabel, error.code to error.stage)
     }
 
     @Test
