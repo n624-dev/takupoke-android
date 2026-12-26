@@ -215,13 +215,13 @@ object PDF239SchoolParser {
             fun reaches(bottom: Double) = listOf(period.left, period.right).all { edge ->
                 grid.page.lines.any { it.vertical && it.x1 == edge && it.y1 < bottom && it.y2 >= bottom - 1 }
             }
-            if (shared && reaches(common)) return@mapIndexed row.copy(bottom = common)
             // Neighbouring columns can end higher, but anything clearly below them and the class label is a separate box.
-            val limit = maxOf(common + 10, row.bottom + 0.8)
+            val limit = if (shared) row.bottom + 0.8 else maxOf(common + 10, row.bottom + 0.8)
             val candidates = rules(x).filter { it > first && it <= limit && reaches(it) }.sorted().toList()
             val lowest = candidates.lastOrNull()
                 ?.let { end -> grid.glyphs(period.copy(top = first, bottom = end)).maxOfOrNull { it.cy } }
             val bottom = candidates.firstOrNull { lowest != null && it > lowest }
+            if (shared && reaches(common)) return@mapIndexed row.copy(bottom = maxOf(common, bottom ?: common))
             if (bottom != null) return@mapIndexed row.copy(bottom = bottom)
             // A lesson cell can start above the end of the class label and close below it.
             val straddling = if (row.bottom - first < 2) null else try {
