@@ -22,7 +22,7 @@ private val returnClassPattern = Regex("[1-3]|CN|ES|IT")
 // A line can end inside the note, also between the two digits of a number.
 private val ordinaryRange = "日は通常の授業日どおりの授業時間".toList().joinToString("\n*").let { ending ->
     val number = "([0-9](?:\n*[0-9])?)"
-    Regex("(?<![0-9])(?:([0-9])\n+)?([0-9]{1,2})\n*月\n*$number\n*日\n*~\n*$number\n*$ending")
+    Regex("(?:([0-9])\n+)?([0-9]{1,2})\n*月\n*$number\n*日\n*~\n*$number\n*$ending")
 }
 private val headingClockPattern = Regex("[0-9]{1,2}[:：][0-9]{2}")
 internal val periodAnnotationPattern = Regex("[1-8]コマ(?:目)?(?:\\([^\\r\\n]*\\))?")
@@ -339,9 +339,9 @@ private fun noteText(rows: List<List<PDFGlyph>>): String = rows.joinToString("\n
     parts.joinToString("\n") { PDF239SchoolParser.key(it.text()) }
 }.replace("～", "~").replace("〜", "~")
 
-/** A date must not be the end of another one, as 2月 is in 12月. */
+/** A date must not be the end of another one, as 2月 is in 12月. 02月 is the same month. */
 private fun noteStates(phrase: String, note: String): Boolean =
-    Regex("(?<![0-9])" + phrase.toList().joinToString("\n*") { Regex.escape(it.toString()) }).containsMatchIn(note)
+    Regex("(?<!1)" + phrase.toList().joinToString("\n*") { Regex.escape(it.toString()) }).containsMatchIn(note)
 
 internal fun PDF239SpecialScheduleParser.states(phrase: String, rows: List<List<PDFGlyph>>): Boolean =
     noteStates(phrase, noteText(rows))

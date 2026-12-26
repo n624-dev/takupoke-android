@@ -311,12 +311,13 @@ class SpecialScheduleTest {
         val dated = (0 until 5).fold(base) { page, day -> page.adding("2/${day + 1}", 150.0 + day * 320, 70.0, step = 4.0) }
         for ((scope, usual, before) in listOf(
             Triple("2", "2", ""), Triple("2", "12", ""), Triple("12", "2", ""), Triple("2", "2", "1"),
+            Triple("02", "02", ""),
         )) {
             // A number further left in the same row belongs to another text.
             val page = dated.adding("${scope}月1日の時間割は以下のとおりです。", 1300.0, 650.0, step = 4.0)
                 .adding("${usual}月2日~5日は通常の授業日どおりの授業時間です。", 1300.0, 670.0, step = 4.0)
                 .adding(before, 1200.0, 670.0, step = 4.0)
-            if (scope == "2" && usual == "2") {
+            if (scope.toInt() == 2 && usual.toInt() == 2) {
                 assertEquals(5, parse(page, examReturn).coveredDates.size, before)
             } else {
                 assertEquals(Branch.b400, failure(page, examReturn).branch, "$scope $usual")
