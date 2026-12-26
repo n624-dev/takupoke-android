@@ -18,6 +18,8 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.TestFactory
 
 private fun text(value: String, x: Double, y: Double, step: Double = 4.0) = value.mapIndexed { index, character ->
     PDFGlyph(character.toString(), x + index * step, y - 3, step, 6.0)
@@ -109,6 +111,105 @@ class TimetablePDFTest {
         val old = assertNotNull(analysis.copy(strictTimetableSlots = null).strictComparisonSnapshot())
         assertNull(old.entries[blank])
         assertFalse(RecoveryManualComparison.compare(previous, old).available)
+    }
+
+    private fun boundaryTable(): PDFPageLayout {
+        // Monday 1–2 share a cell. Periods 3 and 4 are separate, with 4 blank in the middle.
+        val page = timetable().replacing(
+            100.0, 280.0,
+            text("AA", 104.0, 130.0) + text("BB", 104.0, 190.0) + text("CC", 104.0, 250.0),
+        )
+        return page.copy(
+            lines = page.lines + v(160.0, 100.0, 280.0),
+            glyphs = page.glyphs +
+                text("A", 144.0, 130.0) + text("B", 144.0, 190.0) + text("C", 144.0, 250.0) +
+                text("X", 164.0, 130.0) + text("Y", 164.0, 250.0) +
+                text("U", 264.0, 130.0) + text("V", 264.0, 190.0),
+        )
+    }
+
+    private fun boundaryLessons(): List<PDFLesson> {
+        fun row(name: String, pair: String, third: String, fourth: String?, tuesday: String) = buildList<PDFLesson> {
+            fun lesson(day: Int, period: Int, subject: String) =
+                PDFLesson(name, day, period, TimetableLessonNames(subject), subject, 1)
+            add(lesson(1, 1, pair))
+            add(lesson(1, 2, pair))
+            add(lesson(1, 3, third))
+            if (fourth != null) add(lesson(1, 4, fourth))
+            add(lesson(2, 1, tuesday))
+            add(lesson(2, 2, tuesday))
+        }
+        return row("1_ZZ", "AA", "A", "X", "U") + row("2_YY", "BB", "B", null, "V") +
+            row("AI_3", "CC", "C", "Y", "架空科目Z")
+    }
+
+    private fun PDFPageLayout.shiftBoundary(y: Double, offset: Int, left: Double, right: Double): PDFPageLayout {
+        val shifted = y + offset
+        return copy(lines = lines.filterNot { it.horizontal && it.y1 == y } + listOf(
+            PDFRule(10.0, y, left, y), PDFRule(left, shifted, right, shifted), PDFRule(right, y, 1100.0, y),
+        ))
+    }
+
+    @Test
+    fun alignedClassAndPeriodLinesKeepAllLessonsAndProveTheBlanks() {
+        val result = parse(boundaryTable())
+        val expected = boundaryLessons()
+        val slots = listOf("1_ZZ", "2_YY", "AI_3").flatMap { name ->
+            (1..5).flatMap { day -> (1..8).map { period -> PDFTimetableSlot(name, day, period) } }
+        }
+        assertEquals(expected, result.lessons)
+        assertEquals(slots, result.strictTimetableSlots)
+        val occupied = expected.map { PDFTimetableSlot(it.className, it.weekday, it.period) }.toSet()
+        val blanks = (slots - occupied).map { it.comparisonSlot }.toSet()
+        assertEquals(blanks, assertNotNull(result.strictComparisonSnapshot()).entries.filterValues { it.isEmpty() }.keys)
+    }
+
+    @TestFactory
+    fun shiftedPeriodLinesKeepLessonsInTheirOwnClass(): List<DynamicTest> = buildList {
+        for (y in listOf(160.0, 220.0)) {
+            for (offset in listOf(-11, -8, -3, -2, -1, 1, 2, 3, 8, 11)) {
+                for ((columns, right) in listOf("all periods" to 900.0, "Monday 1–4" to 180.0)) {
+                    add(DynamicTest.dynamicTest("class $y, $columns at ${y + offset}") {
+                        val result = parse(boundaryTable().shiftBoundary(y, offset, 100.0, right))
+                        assertNull(result.strictTimetableSlots)
+                        assertEquals(boundaryLessons(), result.lessons)
+                    })
+                }
+            }
+        }
+    }
+
+    @TestFactory
+    fun textBetweenTheTwoLinesBelongsToItsPrintedCell(): List<DynamicTest> =
+        listOf("A" to 8, "B" to -8).map { (subject, offset) ->
+            DynamicTest.dynamicTest("Monday 3, $subject at ${160 + offset / 2}") {
+                val page = boundaryTable().shiftBoundary(160.0, offset, 140.0, 160.0)
+                // Fit the whole glyph between the class line and the period line.
+                val moved = page.glyphs.map {
+                    if (it.x == 144.0 && it.text == subject) it.copy(y = 160.0 + offset / 2 - it.height / 2) else it
+                }
+                val result = parse(page.copy(glyphs = moved))
+                assertNull(result.strictTimetableSlots)
+                assertEquals(boundaryLessons(), result.lessons)
+            }
+        }
+
+    @TestFactory
+    fun shiftedLinesBetweenBlankCellsDoNotProveEmptyPeriods(): List<DynamicTest> = buildList {
+        for (y in listOf(160.0, 220.0)) {
+            for (offset in listOf(-8, 8)) {
+                add(DynamicTest.dynamicTest("class $y, blank Monday 5–6 at ${y + offset}") {
+                    val result = parse(boundaryTable().shiftBoundary(y, offset, 180.0, 220.0))
+                    val expected = boundaryLessons()
+                    assertEquals(expected, result.lessons)
+                    assertNull(result.strictTimetableSlots)
+                    val snapshot = assertNotNull(result.strictComparisonSnapshot())
+                    val occupied = expected.map { RecoveryManualComparison.Slot(it.className, it.weekday.toString(), it.period) }
+                    assertEquals(occupied.toSet(), snapshot.entries.keys)
+                    assertTrue(snapshot.entries.values.all { it.isNotEmpty() })
+                })
+            }
+        }
     }
 
     @Test
