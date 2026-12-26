@@ -83,6 +83,30 @@ class PDF239Grid(val page: PDFPageLayout, private val check: () -> Unit = {}) {
         return horizontal.subList(start, end)
     }
 
+    internal fun hasRule(x: Double, y: Double) = rules(y, y).any {
+        inspect()
+        x in it.x1..it.x2
+    }
+
+    /** Join touching pieces of a horizontal line, stopping at a gap between cells. */
+    internal fun dividerRun(y: Double, x: Double): ClosedFloatingPointRange<Double>? {
+        val parts = rules(y, y).sortedWith { a, b ->
+            inspect()
+            a.x1.compareTo(b.x1)
+        }
+        var left = Double.POSITIVE_INFINITY
+        var right = Double.NEGATIVE_INFINITY
+        for (part in parts) {
+            inspect()
+            if (part.x1 > right + 0.8) {
+                if (x in left..right) break
+                left = part.x1
+            }
+            right = maxOf(right, part.x2)
+        }
+        return (left..right).takeIf { x in it }
+    }
+
     private fun reach(x: Double, top: Double): Double {
         var end = Double.NEGATIVE_INFINITY
         var index = vertical.lowerBound(x - 0.8) { it.first }

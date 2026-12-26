@@ -157,12 +157,13 @@ class SpecialSchedulesModel(
         kind: SpecialScheduleKind?,
         success: String?,
         succeeded: () -> Unit = {},
+        onStart: () -> Unit = {},
         work: (SpecialScheduleStore, AcquisitionControl) -> Unit,
     ) {
         if (operation.busy || isRetired) return
         reportedKind = kind
         mutableState.update { it.copy(returnPositions = null) }
-        perform(success, succeeded = { succeeded() }) { store, control ->
+        perform(success, succeeded = { succeeded() }, onStart = onStart) { store, control ->
             control.check()
             work(store, control)
         }
@@ -174,7 +175,9 @@ class SpecialSchedulesModel(
         select(selection, kind, finished)
 
     override fun startSelection(kind: SpecialScheduleKind, selection: ScopedMaterialSelection): Boolean {
-        start(kind, tr("%@を解析して保存しました。", kind.title)) { store, control ->
+        start(
+            kind, tr("%@を解析して保存しました。", kind.title), onStart = { bindChecks(setOf(kind.source), selection = true) },
+        ) { store, control ->
             pipeline(store, kind, FilePipeline.Reason.selection, control) { isolated, inner ->
                 acquire(isolated, kind, selection.url, null, inner, requestID = selection.requestID)
                 analyze(isolated, kind, inner)
@@ -218,7 +221,9 @@ class SpecialSchedulesModel(
         }
     }
 
-    override fun startCheck(requested: Set<Source>) = start(null, tr("選択済みファイルの更新を確認しました。")) { store, control ->
+    override fun startCheck(requested: Set<Source>) = start(
+        null, tr("選択済みファイルの更新を確認しました。"), onStart = { bindChecks(requested) },
+    ) { store, control ->
         refreshSelectedFiles(store, requested, control, FilePipeline.Reason.manual)
     }
 

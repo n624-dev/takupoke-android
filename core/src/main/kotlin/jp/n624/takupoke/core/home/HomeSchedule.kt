@@ -109,7 +109,7 @@ class HomeSchedule(
 
     fun selection(block: GridBlock, className: String): Selection = when (val content = block.content) {
         is GridBlock.Content.Normal ->
-            Selection.Lesson(LessonSelection(content.lesson, day, block.startPeriod, block.endPeriod))
+            Selection.Lesson(LessonSelection(content.lesson, day, block.startPeriod, block.endPeriod, block.continuation))
         is GridBlock.Content.Special -> Selection.Special(
             SpecialSelection(content.item, block.startPeriod, block.endPeriod, schedule.cardTime(block, day, className), block.continuation),
         )

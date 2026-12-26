@@ -37,6 +37,7 @@ import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.ChangePresentation
+import jp.n624.takupoke.core.materials.FileCheckRun.Outcome
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
@@ -166,6 +167,48 @@ class AnalysisContentTest {
         compose.runOnIdle { assertEquals("", data.preferences.changeDefaultSchoolYear.value) }
         waitUntil("the automatic school year is used") {
             !model.state.value.busy && model.state.value.library.changeAnalysis?.defaultYear == model.automaticChangeSchoolYear
+        }
+    }
+
+    @Test fun workbookCheckWaitsForYearEntryAndResumesOnCommitOrExit() = TestData().use { test ->
+        val data = test.data
+        val model = data.materials
+        val visible = mutableStateOf(true)
+        val navigator = Navigator()
+        val file = TestFile("draft.xlsx", syntheticWorkbook(listOf(
+            listOf("学 年", "学科・クラス", "月日", "時限", "変更後"),
+            listOf("3", "IT", "6/4", "1", "架空科目A"),
+        )))
+        data.preferences.changeDefaultSchoolYear.value = "2032"
+        runBlocking(Dispatchers.Main) { data.refreshInBackground() }
+        compose.setContent {
+            AppContent(data) {
+                CompositionLocalProvider(LocalNavigator provides navigator, LocalMaterialDocumentPicker provides {}) {
+                    if (visible.value) ChangeAnalysisView(model, data.mappings)
+                }
+            }
+        }
+        compose.runOnIdle {
+            data.selectDocument(Source.changes, ScopedMaterialSelection(file.uri.toString()), SchoolDataPeriod.current())
+        }
+        waitUntil("initial selection") { !model.state.value.busy && model.state.value.library.changeAnalysis != null }
+        val field = compose.onNodeWithTag("change-school-year")
+        fun outcome() = data.fileCheckCenter.state.value.singleFiles[Source.changes]?.outcome(Source.changes)
+        for (exit in listOf(false, true)) {
+            field.performTextReplacement("203")
+            compose.runOnIdle {
+                data.fileCheckCenter.check(Source.changes)
+                assertEquals(Outcome.WaitingForPrevious, outcome())
+                assertEquals(false, model.state.value.busy)
+            }
+            if (exit) compose.runOnIdle { visible.value = false } else field.performTextReplacement("2033")
+            waitUntil("deferred check") { !model.state.value.busy && outcome()?.isFinished == true }
+            assertEquals(if (exit) Outcome.Unchanged else Outcome.Reanalyzed, outcome())
+            val records = model.state.value.library.changeAnalysis?.scheduleRecords
+            assertEquals(
+                listOf(Triple("2033-06-04", listOf(1), "架空科目A")),
+                records?.map { Triple(it.changeDate, it.detailPeriods, it.afterSubject) },
+            )
         }
     }
 

@@ -53,7 +53,10 @@ object XLSXReader {
                 val skippable = reviewRows.filter { it.canSkip }.map { it.id }.toSet()
                 if (!skippable.containsAll(skippingRows)) throw ChangeParseError(Code.unsupported)
                 // Rows with contents must be valid even when they are skipped.
-                ChangeNormalizer.resolve(rowsExcluding(placeholderRows), defaultYear, check, allowEmptyPreview = true)
+                ChangeNormalizer.resolve(
+                    rowsExcluding(placeholderRows), defaultYear, check, allowEmptyPreview = true,
+                    sourceRows = workbook?.rows, workbook = workbook,
+                )
             }
             warnings.firstOrNull { it.row !in skippingRows && !(dateDerivedWeekdays && it.canCorrectWeekday) }?.let { throw it }
             return rowsExcluding(skippingRows)

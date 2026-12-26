@@ -82,9 +82,19 @@ data class LessonSelection(
     val date: LocalDate,
     val startPeriod: Int,
     val endPeriod: Int,
+    val continuation: List<TimetableSchedule.GridBlock.Content>,
     val classNames: List<String> = emptyList(),
     val id: UUID = UUID.randomUUID(),
-)
+) {
+    val originalCells = (listOf(lesson) + continuation.filterIsInstance<TimetableSchedule.GridBlock.Content.Normal>().map { it.lesson })
+        .groupBy({ it.sourceText }, { it.period })
+    val showsOriginalCells: Boolean get() = classNames.size > 1 || originalCells.size > 1
+}
+
+fun TimetableSchedule.DayCard.lessonSelection(day: LocalDate): LessonSelection {
+    val content = block.content as TimetableSchedule.GridBlock.Content.Normal
+    return LessonSelection(content.lesson, day, block.startPeriod, block.endPeriod, block.continuation, classNames)
+}
 
 data class ChangeSelection(
     val change: ScheduleChange,

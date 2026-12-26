@@ -70,6 +70,7 @@ internal fun selectedClassCards(
     period: SchoolDataPeriod?,
     today: LocalDate,
     now: Instant,
+    includesDay: (LocalDate) -> Boolean = { it >= today },
 ): List<CountdownCard> {
     fun placeholder(availability: CountdownAvailability) = listOf(placeholder(automatic, availability))
     val scope = selection.scope ?: return placeholder(CountdownAvailability.noClass)
@@ -109,7 +110,7 @@ internal fun selectedClassCards(
         sources.specialAnalyses, includesChanges = true, customTimes = sources.times, sourceIndex = sources.sourceIndex,
     )
     val days = record.analysis.coveredDates.mapNotNull { SchoolDate(iso8601 = it) }.distinct().sorted()
-    val cards = days.filter { day -> day >= today && day.dateInJapan()?.let { it < expiry } == true }.mapNotNull { day ->
+    val cards = days.filter { day -> includesDay(day) && day.dateInJapan()?.let { it < expiry } == true }.mapNotNull { day ->
         val subjects = schedule.examSubjects(day, selection.classes, selection.international) { subject, name, year ->
             sources.mapping?.isInternationalStudentChangeField(subject, name, year) == true
         }

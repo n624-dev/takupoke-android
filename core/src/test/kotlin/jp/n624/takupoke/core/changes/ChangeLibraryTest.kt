@@ -321,6 +321,41 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun legacyDigestWithoutEditsCannotConfirmRepeatedHeadersAfterAYearChange() = library { root, library ->
+        val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+        val rows = listOf(header, row, header, row)
+        library.acquire(workbook(rows))
+        val selected = library.changeEditor(year, headerRow = 3)
+        library.save(selected.copy(requiresLayoutConfirmation = false), emptyMap())
+        val confirmed = MaterialLibrary(root).changeEditor(year)
+        assertFalse(confirmed.requiresLayoutConfirmation)
+        assertEquals(3, confirmed.layout.headerRow)
+        assertEquals(listOf(4), confirmed.table.rowIDs)
+        library.save(confirmed, confirmed.edits, manual = false)
+        val reanalyzed = MaterialLibrary(root).changeEditor(year)
+        assertFalse(reanalyzed.requiresLayoutConfirmation)
+        assertEquals(3, reanalyzed.layout.headerRow)
+
+        val record = library.acquire(workbook(rows.replacing(1, 4, "架空科目B")))
+        val legacy = PersonalChangeSettings(year, confirmed.layout, history = emptyList(), reviewedDigest = record.digest)
+        library.persist(library.state.replacing(record.copy(source = record.source.copy(personalChanges = legacy))))
+        library.recordParseFailure(ChangeParseError(Code.staleConfirmation), year)
+        library.recordParseFailure(ChangeParseError(Code.date), year + 1)
+
+        val reopened = MaterialLibrary(root)
+        assertEquals(year + 1, reopened.state.changeParseAttempt?.defaultYear)
+        assertNull(reopened.record.source.personalChanges?.rows)
+        assertTrue(reopened.changeEditor(year).requiresLayoutConfirmation)
+        reopened.acquire(workbook(listOf(listOf("架空表"), header, row)))
+        val moved = reopened.changeEditor(year)
+        assertFalse(moved.requiresLayoutConfirmation)
+        assertEquals(2, moved.layout.headerRow)
+        reopened.save(moved, moved.edits, manual = false)
+        val result = assertNotNull(reopened.state.changeAnalysis).records.single()
+        assertEquals(Triple(3, "1", "架空科目A"), Triple(result.sourceRow, result.period, result.afterSubject))
+    }
+
+    @Test
     fun confirmedRepeatedHeaderIsUsedOnlyForTheReviewedWorkbook() = library { root, library ->
         val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
         val rows = listOf(header, row, header, row)
