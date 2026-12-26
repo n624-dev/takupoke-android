@@ -51,7 +51,7 @@ import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 import jp.n624.takupoke.core.personal.PersonalEventsState
 import jp.n624.takupoke.core.special.TimetableDisplayText
 import jp.n624.takupoke.core.timetable.ChangeRange
-import jp.n624.takupoke.core.timetable.LessonSelection
+import jp.n624.takupoke.core.timetable.lessonSelection
 import jp.n624.takupoke.core.timetable.SpecialSelection
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock
@@ -362,7 +362,7 @@ private class TimetableScreenContent(
         state.open(
             when (val shown = block.content) {
                 is GridBlock.Content.Normal ->
-                    TimetableDetail.Lesson(LessonSelection(shown.lesson, day, block.startPeriod, block.endPeriod, card.classNames))
+                    TimetableDetail.Lesson(card.lessonSelection(day))
                 is GridBlock.Content.Special -> TimetableDetail.Special(
                     SpecialSelection(
                         shown.item, block.startPeriod, block.endPeriod, content.cardTime(card, day), block.continuation, card.classNames,

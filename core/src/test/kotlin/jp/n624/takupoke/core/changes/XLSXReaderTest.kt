@@ -170,6 +170,41 @@ class XLSXReaderTest {
     }
 
     @Test
+    fun skippingAWeekdayUsesTheSameUpdateCellsAsPreviewAndImport() {
+        val header = listOf("学 年", "学科・クラス", "月日", "曜日", "時限", "変更後", "更新日時", "最終更新日時")
+        val row = listOf("1", "ZZ", "2032/7/10", "土", "2", "架空科目A")
+        val literal = "2032/07/09 15:30"
+        val other = "2032/07/09 16:00"
+        fun preview(left: String, right: String) = workbook(
+            listOf(header, row + listOf(left, right), listOf("", "", "", "日")),
+        ).apply {
+            if ("架空式" in listOf(left, right)) {
+                val cell = if (left == "架空式") "G2" else "H2"
+                replaceCell(cell, "架空式", """<c r="$cell" t="str"><f>A2</f><v>$other</v></c>""")
+            }
+        }.read { XLSXReader.readForPreview(it, 2032) }
+
+        for ((left, right) in listOf(literal to "-", "-" to literal, literal to "架空式", "架空式" to literal, literal to literal)) {
+            val table = preview(left, right)
+            assertEquals(setOf(3), table.placeholderRows)
+            val book = table.workbook
+            val shown = ChangeNormalizer.resolve(
+                table.rowsExcluding(table.placeholderRows), 2032, allowEmptyPreview = true, sourceRows = book?.rows, workbook = book,
+            )
+            val accepted = table.acceptedRows(2032, skippingRows = setOf(3))
+            assertEquals(table.rowsExcluding(setOf(3)), accepted)
+            assertEquals(shown, ChangeNormalizer.resolve(accepted, 2032, sourceRows = book?.rows, workbook = book))
+            assertTrue(shown.unresolved.isEmpty())
+            val record = shown.records.single()
+            assertEquals(Triple(2, "1_ZZ", "2032-07-10"), Triple(record.sourceRow, record.className, record.changeDate))
+            assertEquals("2" to "架空科目A", record.period to record.afterSubject)
+            assertEquals(ChangeTimestamp(literal, hasTime = true), record.updated)
+        }
+        val conflict = preview(literal, other)
+        assertCode(Code.conflictingColumns) { conflict.acceptedRows(2032, skippingRows = setOf(3)) }
+    }
+
+    @Test
     fun everyUpdateTimeAliasAllowsUnreadableCellsButReadableValuesMustAgree() {
         val header = listOf("学 年", "学科・クラス", "月日", "変更後", "更新日時", "最終更新日時")
         val row = listOf("2", "ZZ", "2032/6/4", "架空科目A", "", "架空日時")

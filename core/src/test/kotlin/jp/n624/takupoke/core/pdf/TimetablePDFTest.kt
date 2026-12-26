@@ -1,13 +1,20 @@
 package jp.n624.takupoke.core.pdf
 
+import java.time.LocalDate
+import jp.n624.takupoke.core.home.HomeSchedule
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.recovery.RecoveryManualComparison
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.timetable.TimetableDaySchedule
+import jp.n624.takupoke.core.timetable.TimetablePresentation
+import jp.n624.takupoke.core.timetable.TimetableSchedule
+import jp.n624.takupoke.core.timetable.lessonSelection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -70,6 +77,46 @@ class TimetablePDFTest {
         assertEquals(listOf("", "架空室Y", "", "架空室Y"), parallel.map { it.names.room })
         assertEquals(listOf("架空X", "架空Y", "架空X", "架空Y"), parallel.map { it.names.subject })
         assertEquals(listOf(2, 2), result.lessons.filter { it.className == "AI_3" }.map { it.weekday })
+    }
+
+    @Test
+    fun continuingParallelLessonKeepsEachOriginalCellOnHomeAndTimetable() {
+        val day = LocalDate.of(2032, 4, 5)
+        val classes = listOf("2_YY")
+        val first = listOf("数学・英語", "教員A・教員B", "101・102")
+        for (second in listOf(listOf("数学・物理", "教員A・教員C", "101・103"), first)) {
+            fun cell(fields: List<String>, x: Double) = fields.flatMapIndexed { i, value -> text(value, x, 172 + i * 18.0, 2.0) }
+            val page = timetable().replacing(160.0, 220.0, cell(first, 102.0) + cell(second, 122.0))
+            val parsed = parse(page.copy(lines = page.lines + v(120.0, 160.0, 220.0)))
+            assertEquals(8, parsed.lessons.size)
+            val parallel = parsed.lessons.filter { it.className == classes.single() }
+            assertEquals(
+                listOf(1 to "数学", 1 to "英語", 2 to "数学", 2 to if (second == first) "英語" else "物理"),
+                parallel.map { it.period to it.names.subject },
+            )
+            val schedule = TimetableDaySchedule(parsed, null, null, emptyList(), includesChanges = true)
+            val home = HomeSchedule(TimetablePresentation(schedule, null), day, classes, international = false)
+            val blocks = home.groups.single().blocks
+            val cards = TimetableSchedule.dayLayout(day, classes, parsed, null, true, null, emptyList(), false).placements.map { it.card }
+            val expected = if (second == first) listOf("数学" to 1..2, "英語" to 1..2)
+                else listOf("数学" to 1..2, "英語" to 1..1, "物理" to 2..2)
+            fun subject(block: TimetableSchedule.GridBlock) = assertIs<TimetableSchedule.GridBlock.Content.Normal>(block.content)
+                .lesson.names.subject
+            for (shown in listOf(blocks, cards.map { it.block })) {
+                val actual = shown.map { subject(it) to it.startPeriod..it.endPeriod }
+                assertEquals(expected.sortedBy { it.first }, actual.sortedBy { it.first })
+            }
+            val block = blocks.single { subject(it) == "数学" }
+            val fromHome = assertIs<HomeSchedule.Selection.Lesson>(home.selection(block, classes.single())).selection
+            val fromTimetable = cards.single { subject(it.block) == "数学" }.lessonSelection(day)
+            val originals = if (first == second) mapOf(first.joinToString("\n") to listOf(1, 2))
+                else mapOf(first.joinToString("\n") to listOf(1), second.joinToString("\n") to listOf(2))
+            for (detail in listOf(fromHome, fromTimetable)) {
+                assertEquals(1 to 2, detail.startPeriod to detail.endPeriod)
+                assertEquals(second != first, detail.showsOriginalCells)
+                assertEquals(originals, detail.originalCells)
+            }
+        }
     }
 
     @Test
