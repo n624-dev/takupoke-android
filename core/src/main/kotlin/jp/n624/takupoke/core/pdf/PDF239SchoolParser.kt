@@ -135,31 +135,24 @@ object PDF239SchoolParser {
             }
             // A blank strip shared by the whole table is outside the period rows. A blank
             // subdivision in just one column still contributes to its class height.
-            val blankBand = last && periods.all {
-                it.size > 1 && abs(it.last().bottom - row.bottom) <= halfStroke && grid.glyphs(it.last()).isEmpty()
+            val closing = periods.first().lastOrNull()?.bottom
+            val blankBand = last && closing != null && periods.all {
+                it.size > 1 && abs(it.last().bottom - closing) <= halfStroke && grid.glyphs(it.last()).isEmpty()
             }
-            // A short label can finish inside the lesson grid. Only the cells
-            // crossing that edge in every period establish a longer class row.
-            val crossing = if (last) periods.map { boxes ->
-                boxes.firstOrNull { it.top < row.bottom && it.bottom > row.bottom + halfStroke }
-            } else emptyList()
-            val extended = last && crossing.all { it != null }
             for ((column, physical) in periods.withIndex()) {
                 check()
                 val slot = PDFParseError.Cell(classIndex + 1, column / 8 + 1, column % 8 + 1)
                 val boxes = if (blankBand) physical.dropLast(1) else physical
                 regions += boxes
-                val periodRow = when {
-                    blankBand -> row.copy(bottom = boxes.last().bottom)
-                    extended -> row.copy(bottom = requireNotNull(crossing[column]).bottom)
-                    else -> row
-                }
+                // Measure the share against this period's connected cells. Coverage
+                // still uses the label, so an uneven end cannot prove a blank.
+                val periodRow = if (last && boxes.isNotEmpty()) row.copy(bottom = boxes.last().bottom) else row
                 for (box in boxes) {
                     val entries = lessons(grid, box, name, slot)
                     if (entries.isEmpty()) continue
                     lessonCount += entries.size
                     if (lessonCount > maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b371)
-                    output += LessonCell(lessonBounds(grid, box), box, periodRow, boxes, entries)
+                    output += LessonCell(lessonBounds(grid, box), box, header[column].cx, periodRow, boxes, entries)
                 }
             }
             fullScopeProven = fullScopeProven && !band.inferred && rightEdge != null && provenSlots.size <= maximumRecords - header.size &&
@@ -174,7 +167,7 @@ object PDF239SchoolParser {
         for (group in claims.values) {
             check()
             for (members in group.groupBy { it.row.top }.values) {
-                if (members.all { it.isSpillover(group) }) rejected += members
+                if (members.all { it.isSpillover(group, grid, header) }) rejected += members
             }
         }
         return output.filterNot { it in rejected }.flatMap { it.entries } to provenSlots.takeIf { fullScopeProven }
@@ -215,7 +208,8 @@ object PDF239SchoolParser {
     }
 
     private class LessonCell(
-        val bounds: PDFBox, box: PDFBox, val row: PDFBox, boxes: List<PDFBox>, val entries: List<PDFLesson>,
+        val bounds: PDFBox, private val box: PDFBox, private val x: Double,
+        val row: PDFBox, boxes: List<PDFBox>, val entries: List<PDFLesson>,
     ) {
         private val height = row.bottom - row.top
         private val overlap = minOf(row.bottom, bounds.bottom) - maxOf(row.top, bounds.top)
@@ -225,10 +219,29 @@ object PDF239SchoolParser {
                 overlap * 4 + epsilon >= (it.bottom - it.top) * 3
         }
 
-        fun isSpillover(claims: List<LessonCell>): Boolean =
-            !coversHalf && !isPart && (overlap + 0.3) * 10 + epsilon < height * 3 && claims.any {
+        fun isSpillover(claims: List<LessonCell>, grid: PDF239Grid, header: List<PDFGlyph>): Boolean {
+            if (coversHalf) return false
+            val neighbour = claims.firstOrNull {
                 it.coversHalf && (abs(row.bottom - it.row.top) < epsilon || abs(row.top - it.row.bottom) < epsilon)
+            } ?: return false
+            val fromAbove = neighbour.row.top < row.top
+            val boundary = if (fromAbove) row.top else row.bottom
+            val divider = if (fromAbove) box.bottom else box.top
+            // A divider beside a period that also draws the class boundary splits
+            // that class. Without the boundary, separate cells sharing one line
+            // instead show that the class line itself has moved.
+            val run = grid.dividerRun(divider, x)
+            if (run != null) {
+                var displaced = false
+                for (heading in header) {
+                    if (heading.cx in box.left..box.right || heading.cx !in run) continue
+                    if (grid.hasRule(heading.cx, boundary)) return false
+                    displaced = true
+                }
+                if (displaced) return true
             }
+            return !isPart && (overlap + 0.3) * 10 + epsilon < height * 3
+        }
     }
 
     private class Band(val row: PDFBox, val tops: List<Double>? = null, val inferred: Boolean = false)
@@ -356,8 +369,18 @@ object PDF239SchoolParser {
                         grid.connectedBorder(it, row.bottom, bottom - halfStroke - epsilon)
                 }
                 val shared = continuesBeside(grid, box, bottom)
-                if (top >= row.bottom - epsilon && (!crossing || !shared)) break
+                // An isolated subdivision below a short label needs both sides
+                // continuing through its top, not a new box starting there.
+                if (top >= row.bottom - epsilon) {
+                    if (!crossing) break
+                    if (!shared && !sides.all { grid.border(it, top - halfStroke, top + halfStroke) }) break
+                }
                 if (!crossing) {
+                    // A later table can supply a shared horizontal rule across
+                    // the notes, long after these period borders have stopped.
+                    val detached = previous != null && sides.any {
+                        !grid.connectedBorder(it, top, bottom - halfStroke - epsilon)
+                    }
                     val ends = grid.rules(row.bottom - 0.8, row.bottom + 0.8)
                     val left = ends.any {
                         grid.inspect()
@@ -367,8 +390,9 @@ object PDF239SchoolParser {
                         grid.inspect()
                         it.x2 > x && it.x1 <= box.right
                     }
-                    if (!shared || left && right) {
-                        if (row.bottom - top >= 2) result += box.copy(bottom = row.bottom)
+                    if (detached || !shared || left && right) {
+                        val clipped = box.copy(bottom = row.bottom)
+                        if (row.bottom - top >= 2 && (!detached || grid.glyphs(clipped).isNotEmpty())) result += clipped
                         break
                     }
                 }
