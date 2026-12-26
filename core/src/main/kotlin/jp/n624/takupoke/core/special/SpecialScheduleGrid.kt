@@ -70,23 +70,28 @@ internal class SpecialDividers(page: PDFPageLayout, private val pageNumber: Int,
     fun cell(x: Double, box: PDFBox): PDFBox {
         fun ambiguous(): Nothing = throw PDFParseError(Code.ambiguous, page = pageNumber, stage = Stage.gridCell)
         val height = box.bottom - box.top
+        val center = (box.top + box.bottom) / 2
         fun edge(positions: Iterable<Double>): Double {
             for (position in positions) {
                 var reached = box.top
                 var covered = 0.0
-                var continuous = true
+                var missing = 0.0
+                var centered = false
                 for (rule in verticals.getValue(position)) {
                     if (rule.y1 >= box.bottom || rule.y2 <= reached) continue
                     if (!isReturn && (rule.y1 >= box.bottom - 0.8 || rule.y2 <= box.top + 0.8)) continue
                     val end = minOf(rule.y2, box.bottom)
-                    val tolerance = if (reached == box.top) 0.8 else 0.0
-                    if (rule.y1 > reached + tolerance) continuous = false
+                    if (!isReturn && reached == box.top && rule.y1 > box.top + 0.8) ambiguous()
+                    missing += maxOf(0.0, rule.y1 - reached)
                     covered += end - maxOf(reached, rule.y1)
+                    if (rule.y1 - 0.8 <= center && center <= rule.y2 + 0.8) centered = true
                     reached = end
                 }
                 // A short mark inside a joint return lesson is not a period boundary.
                 if (covered == 0.0 || (isReturn && covered * 2 < height)) continue
-                if (abs(position - x) <= 0.5 || !continuous || reached < box.bottom - 0.8) ambiguous()
+                // A return divider through the middle may be clipped near the borders. Exam strokes must reach both.
+                val complete = if (isReturn) centered else reached >= box.bottom - 0.8 && missing + maxOf(0.0, box.bottom - reached) <= 2
+                if (abs(position - x) <= 0.5 || !complete) ambiguous()
                 return position
             }
             ambiguous()

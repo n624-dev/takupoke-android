@@ -346,7 +346,8 @@ class SpecialScheduleTest {
                         val sheet = RecoverySheet(input, 1, recovery) {}
                         val label = "$kind vertical=$vertical crossing=$crossing gap=$gap"
                         assertEquals(gap <= 3, rule in sheet.page.lines, label)
-                        if (gap <= 3) {
+                        // Clipped at a crossing, a return divider still passes through the middle of both cells.
+                        if (gap <= 3 || vertical && crossing && kind == examReturn) {
                             assertEquals(expected.lessons, parse(input, kind).lessons, label)
                             assertEquals(cell, sheet.grid.lessonBox(x, y), label)
                         } else if (vertical) {
@@ -398,7 +399,6 @@ class SpecialScheduleTest {
         for (pieces in listOf(
             listOf(stroke(120.0, 126.0), stroke(138.5, 145.0)),
             listOf(stroke(120.0, 127.0), stroke(138.0, 145.0)),
-            listOf(stroke(120.0, 133.0)),
         )) {
             val input = page.copy(lines = page.lines + pieces)
             val error = failure(input, examReturn)
