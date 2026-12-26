@@ -1,18 +1,32 @@
 package jp.n624.takupoke.android.e2e
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.database.sqlite.SQLiteDatabase
+import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
@@ -42,6 +56,7 @@ import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.countdown.CountdownReminder
 import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.widget.WidgetKind
@@ -49,9 +64,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -85,6 +102,33 @@ class AppFlowTest {
         compose.await(shows("架空リンク1"))
     }
 
+    @Test fun favoriteMenuReflectsTheSavedChoiceAfterRelaunch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val link = hasText("架空リンク2")
+        fun toggle(expected: Boolean, action: String) {
+            compose.tap("tab-links")
+            val star = hasContentDescription(tr("お気に入り"))
+            val row = link and if (expected) star else !star
+            compose.await(row, unmerged = false)
+            compose.onNode(row).assertIsEnabled().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnLongClick)
+            compose.tap(hasText(tr(action)))
+            compose.await(link and if (expected) !star else star, unmerged = false)
+            compose.onNode(link).assertIsEnabled().assertIsDisplayed()
+        }
+        LaunchedApp(test).use {
+            toggle(true, "お気に入りを解除")
+            assertEquals(setOf("sample-5"), test.data.links.preferences.value.preferences.favoriteIDs)
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        toggle(false, "お気に入りに追加")
+        val saved = restored.data.links.preferences.value.preferences
+        assertEquals(SampleData.favoriteLinks.toSet(), saved.favoriteIDs)
+        assertEquals(setOf("sample-hidden"), saved.hiddenIDs)
+    }
+
     @Test fun publicEventsCanBeDownloadedWhileThePeriodMarkerIsUnreadable() {
         val test = testData()
         val data = test.data
@@ -114,6 +158,129 @@ class AppFlowTest {
         compose.tap(shows(tr("あとで設定")))
         compose.await("home")
         waitUntil("the offer is remembered") { test.data.preferences.setupPresented.value }
+    }
+
+    @Test fun cancellingTheSystemChooserKeepsBothSetupAndSettingsUnselected() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        launch(test)
+        fun cancel(source: String, title: String) {
+            val choose = hasContentDescription(tr("%@のファイルを選ぶ", tr(title)))
+            val row = hasTestTag("material-row-$source") and choose
+            compose.await(row and isEnabled(), unmerged = false)
+            assertEquals(1, answeringFileChooser(null) { compose.tap(row) })
+            compose.onNode(row).assertIsEnabled()
+            compose.onNode(hasContentDescription(tr("%@の詳細を見る", tr(title)))).assertDoesNotExist()
+            assertNull(test.data.materials.state.value.record(MaterialKind.timetable))
+            assertNull(test.data.materials.state.value.record(MaterialKind.changes))
+        }
+        compose.tap("tab-settings")
+        compose.tap(hasText(tr("時間割ファイル")))
+        cancel("timetable", "通常時間割")
+        compose.tap(hasContentDescription(tr("戻る")))
+        compose.tap(hasText(tr("初期設定")))
+        compose.tap(hasText(tr("次へ")))
+        cancel("changes", "時間割変更")
+        compose.onNode(hasText("2 / 4")).assertExists()
+    }
+
+    @Test fun settingsClassIsSharedWithTheTimetableAndSurvivesRelaunch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        LaunchedApp(test).use {
+            compose.tap("tab-settings")
+            compose.tap(hasText(tr("クラス")))
+            compose.tap(hasText(tr("クラス")) and androidx.compose.ui.test.hasClickAction())
+            compose.onNode(hasText("4-IT")).performScrollTo().performClick()
+            compose.onNodeWithTag("class-international").assertIsEnabled()
+            compose.tap(hasContentDescription(tr("戻る")))
+            compose.tap("tab-timetable")
+            compose.await(hasTestTag("timetable-class-selection") and hasText("4-IT"), unmerged = false)
+            assertEquals("4_IT", test.data.preferences.timetableSelectedClasses.value)
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        compose.tap("tab-settings")
+        compose.await(hasText(tr("クラス")) and hasText("4-IT"), unmerged = false)
+        assertEquals("4_IT", restored.data.preferences.timetableSelectedClasses.value)
+    }
+
+    @Test fun countdownNotificationShowsTheCurrentTargetOrTheRemainingListAfterDeletion() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val data = test.data
+        val target = data.countdown.state.value.cards.single { it.title == "架空の提出日" }
+        val notice = ScheduleNotifications.CountdownDestination(target.noticeTarget)
+        launch(test)
+        compose.tap("tab-settings")
+        onMain { data.notifications.openedCountdown.value = notice }
+        compose.await(hasText(tr("予定の詳細")))
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+        compose.onNode(hasText("架空の提出日")).assertExists()
+        compose.onNodeWithTag("countdown-list-card").assertDoesNotExist()
+        compose.tap(hasContentDescription(tr("戻る")))
+        runBlocking { check(data.countdown.delete(target.id)) }
+        compose.tap("tab-settings")
+        onMain { data.notifications.openedCountdown.value = notice }
+        compose.await(hasText(tr("通知の対象は変更または削除されています。現在の予定を表示しています。")))
+        compose.onNodeWithTag("tab-home").assertIsSelected()
+        compose.onNode(hasText("架空の提出日")).assertDoesNotExist()
+        compose.onNode(hasText("架空の発表週間") and hasTestTag("countdown-list-card")).assertExists()
+        compose.onNodeWithTag("countdown-delete").assertDoesNotExist()
+    }
+
+    @Test fun notificationSwitchFollowsTheSystemPermission() {
+        val test = testData()
+        onMain { test.data.preferences.setupPresented.value = true }
+        launch(test)
+        compose.tap("tab-settings")
+        compose.tap(hasText(tr("通知")))
+        val changes = compose.onNode(hasText(tr("時間割変更")))
+        val exams = compose.onNode(hasText(tr("試験・返却")))
+        changes.assertIsOff()
+        exams.assertIsOff()
+        val center = test.data.notificationCenter
+        if (Build.VERSION.SDK_INT < 33) {
+            changes.performClick()
+            compose.waitUntil(10_000) { test.data.notifications.changesEnabled.value }
+            changes.assertIsOn()
+            exams.assertIsOff()
+            changes.performClick()
+            compose.waitUntil(10_000) { !test.data.notifications.changesEnabled.value }
+            changes.assertIsOff()
+            assertEquals(false, test.data.notifications.changesEnabled.value)
+            return
+        }
+        assertEquals(false, center.allowed())
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val info = checkNotNull(automation.serviceInfo)
+        val flags = info.flags
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+            var deny: AccessibilityNodeInfo? = null
+            changes.performClick()
+            compose.waitUntil(10_000) {
+                val root = automation.rootInActiveWindow ?: return@waitUntil false
+                val id = "${root.packageName}:id/permission_deny_button"
+                deny = root.findAccessibilityNodeInfosByViewId(id).singleOrNull()
+                deny != null
+            }
+            val button = checkNotNull(deny)
+            assertTrue(button.isVisibleToUser && button.isEnabled && button.isClickable)
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+        }
+        compose.await(hasText(tr("端末で通知が許可されていません。")))
+        changes.assertIsOff().assertIsEnabled()
+        exams.assertIsOff().assertIsEnabled()
+        compose.onNode(hasText(tr("端末の通知設定を開く"))).performScrollTo().assertIsEnabled()
+        assertEquals(false, center.allowed())
+        assertEquals(false, test.data.notifications.changesEnabled.value)
+        assertEquals(false, test.data.notifications.specialsEnabled.value)
     }
 
     @Test fun chosenDocumentsAppearOnHomeAndInTheTimetable() {
@@ -438,6 +605,190 @@ class AppFlowTest {
         compose.tap("countdown-home-card")
         compose.await(shows(tr("予定の詳細")))
         compose.onNode(warning).assertDoesNotExist()
+    }
+
+    private fun confirm(title: String, action: String) {
+        compose.await(hasText(tr(title)) and hasAnyAncestor(isDialog()))
+        val button = hasText(tr(action)) and hasAnyAncestor(isDialog())
+        compose.onNode(button).assertIsEnabled()
+        compose.tap(button)
+    }
+
+    /** Fail only the selected write in the isolated test database. */
+    private fun rejectingCountdownWrites(test: TestData, block: () -> Unit) {
+        val path = File(test.context.noBackupFilesDir, "personal.sqlite")
+        SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+            database.execSQL(
+                "CREATE TRIGGER reject_countdown BEFORE INSERT ON document WHEN NEW.key = 'countdown/library' " +
+                    "BEGIN SELECT RAISE(ABORT, 'fictional storage failure'); END",
+            )
+            try {
+                block()
+            } finally {
+                database.execSQL("DROP TRIGGER reject_countdown")
+            }
+        }
+    }
+
+    @Test fun failedCountdownDeletionKeepsTheDetailAndRetryRemovesOnlyTheSelectedEvent() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val before = test.data.countdown.state.value.library
+        val saved = test.data.database.personal.read("countdown/library")
+        val target = hasTestTag("countdown-home-card") and hasText("架空の提出日")
+        val other = hasTestTag("countdown-home-card") and hasText("架空の発表週間")
+        fun delete() {
+            compose.tap("countdown-delete")
+            confirm("この予定を削除しますか？", "削除")
+        }
+        LaunchedApp(test).use {
+            compose.tap(target)
+            rejectingCountdownWrites(test) {
+                delete()
+                compose.await(hasText(tr("予定を削除できませんでした。前の設定を保持しています。")))
+                compose.onNodeWithTag("countdown-delete").assertIsEnabled()
+                assertEquals(before, test.data.countdown.state.value.library)
+                assertArrayEquals(saved, test.data.database.personal.read("countdown/library"))
+            }
+            delete()
+            compose.await(other, unmerged = false)
+            compose.onNode(target).assertDoesNotExist()
+            compose.onNodeWithTag("countdown-delete").assertDoesNotExist()
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        compose.await(other, unmerged = false)
+        compose.onNode(target).assertDoesNotExist()
+        assertEquals(before.copy(registrations = before.registrations.drop(1)), restored.data.countdown.state.value.library)
+    }
+
+    @Test fun corruptCountdownRecoveryIsConfirmedAtomicAndAllowsNewRegistrations() {
+        val test = testData()
+        val original = "{broken".encodeToByteArray()
+        val storage = test.data.database.personal
+        storage.write("countdown/library", original)
+        onMain { test.data.preferences.setupPresented.value = true }
+        val reset = hasText(tr("元のファイルを保全して初期化"))
+        fun unchanged() {
+            assertArrayEquals(original, storage.read("countdown/library"))
+            assertEquals(emptyList<String>(), storage.keys("countdown/recovery/"))
+            compose.onNodeWithTag("countdown-add").assertIsNotEnabled()
+            compose.onNodeWithTag("countdown-automatic").assertDoesNotExist()
+        }
+        LaunchedApp(test).use {
+            compose.tap("tab-settings")
+            compose.tap("countdown-settings")
+            val warning = hasText(tr("保存したカウントダウンを読み込めません。端末内の登録は保持しています。"))
+            compose.await(warning)
+            unchanged()
+            compose.tap(hasText(tr("読み込みを再試行")))
+            compose.onNode(warning).assertExists()
+            unchanged()
+            compose.tap(hasText(tr("予約済み通知を取り消す")))
+            confirm("予約済み通知を取り消しますか？", "通知を取り消す")
+            compose.await(hasText(tr("予約済みのカウントダウン通知を取り消しました。元のファイルは保持しています。")))
+            unchanged()
+            compose.tap(reset)
+            compose.tap(hasText(tr("キャンセル")) and hasAnyAncestor(isDialog()))
+            unchanged()
+            rejectingCountdownWrites(test) {
+                compose.tap(reset)
+                confirm("カウントダウンを初期化しますか？", "初期化")
+                compose.await(hasText(tr("初期化できませんでした。元のファイルを保持しています。")))
+                unchanged()
+            }
+            compose.tap(reset)
+            confirm("カウントダウンを初期化しますか？", "初期化")
+            compose.await("countdown-automatic")
+            compose.onNode(reset).assertDoesNotExist()
+            compose.onNodeWithTag("countdown-add").assertIsEnabled()
+            assertArrayEquals(original, storage.read(storage.keys("countdown/recovery/").single()))
+            compose.tap("countdown-add")
+            compose.tap(hasText(tr("自分で入力")))
+            compose.onNodeWithTag("countdown-save").assertIsNotEnabled()
+            compose.onNodeWithTag("countdown-name").performTextReplacement("架空の新規予定")
+            compose.tap("countdown-save")
+            compose.await(hasTestTag("countdown-list-card") and hasText("架空の新規予定"), unmerged = false)
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        compose.await(hasTestTag("countdown-home-card") and hasText("架空の新規予定"), unmerged = false)
+        val personal = restored.data.database.personal
+        assertArrayEquals(original, personal.read(personal.keys("countdown/recovery/").single()))
+        assertEquals(listOf("架空の新規予定"), restored.data.countdown.state.value.cards.map { it.title })
+    }
+
+    @Test fun bothReminderEditorsRejectDuplicatesAndPersistBoundaryDays() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        val model = test.data.countdown
+        val original = model.state.value.library
+        val automatic = original.automatic
+        val personal = original.registrations.first()
+        runBlocking {
+            check(model.save(automatic.copy(enabled = true, preferences = automatic.preferences.copy(notifications = true)), original))
+            check(model.save(personal.copy(preferences = personal.preferences.copy(notifications = true)), personal))
+        }
+        val before = model.state.value.library
+        val save = compose.onNodeWithTag("countdown-save")
+        val first = compose.onNodeWithTag("countdown-reminder-days-0")
+        fun checkDay(value: String) {
+            compose.await("countdown-reminder-days-0")
+            first.performScrollTo().assertIsDisplayed().assertIsEnabled()
+            assertEquals(value, first.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        }
+        fun enter(value: String) {
+            first.performTextReplacement(value)
+            checkDay(value)
+        }
+        LaunchedApp(test).use {
+            compose.tap("tab-settings")
+            compose.tap("countdown-settings")
+            compose.tap("countdown-automatic")
+            checkDay("7")
+            enter("1")
+            save.assertIsNotEnabled()
+            compose.onNode(hasText(tr("通知の日数・時刻を確認し、同じ条件は一つにしてください。"))).performScrollTo().assertIsDisplayed()
+            for (invalid in listOf("", "365001")) {
+                enter(invalid)
+                save.assertIsNotEnabled()
+                assertEquals(before, model.state.value.library)
+            }
+            enter("365000")
+            save.assertIsEnabled().performClick()
+            compose.tap("countdown-automatic")
+            checkDay("365000")
+            compose.tap(hasContentDescription(tr("戻る")))
+            compose.tap(hasTestTag("countdown-list-card") and hasText("架空の提出日"))
+            compose.tap(shows(tr("編集")))
+            checkDay("7")
+            enter("")
+            save.assertIsNotEnabled()
+            enter("0")
+            save.assertIsEnabled().performClick()
+            compose.tap(shows(tr("編集")))
+            checkDay("0")
+            enter("2")
+            compose.tap("countdown-delete-reminder-0")
+            checkDay("1")
+            compose.onNodeWithTag("countdown-reminder-days-1").assertDoesNotExist()
+            save.assertIsEnabled().performClick()
+            compose.await(hasText(tr("予定の詳細")))
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        compose.tap("tab-settings")
+        compose.tap("countdown-settings")
+        compose.await("countdown-automatic")
+        val after = restored.data.countdown.state.value.library
+        val remaining = CountdownReminder(1, 20, 0)
+        assertEquals(listOf(CountdownReminder(365000, 20, 0), remaining), after.automatic.preferences.reminders)
+        assertEquals(before.registrations.map {
+            if (it.id == personal.id) it.copy(preferences = it.preferences.copy(reminders = listOf(remaining))) else it
+        }, after.registrations)
     }
 
     @Test fun unfinishedReminderStillBlocksSavingAfterTabSwitchAndRotation() {

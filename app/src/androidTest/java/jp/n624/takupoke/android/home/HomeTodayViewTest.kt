@@ -145,6 +145,34 @@ class HomeTodayViewTest {
     }
 
     @Test
+    fun clockChangesAtEachBoundaryUpdateTheSpokenAndVisibleLabel() {
+        show(today(timetable, now = "2032-04-04T23:49:59Z"))
+        val label = "科目、架空科目A、時刻、08:50〜09:35、教員、架空教員A、教室、架空教室A"
+        fun checkLabel(active: Boolean) {
+            val rows = compose.onAllNodesWithTag("home-lesson-row")
+            rows.assertCountEquals(2)
+            rows[0].assertContentDescriptionEquals(if (active) "$label、授業中" else label)
+            rows[1].assertContentDescriptionEquals("科目、架空科目B、時刻、10:30〜11:15、教員、架空教員B、教室、架空教室B")
+            compose.onAllNodesWithText("授業中", useUnmergedTree = true).assertCountEquals(if (active) 1 else 0)
+        }
+        checkLabel(false)
+        state = today(timetable, now = "2032-04-04T23:50:00Z")
+        checkLabel(true)
+        state = today(timetable, now = "2032-04-05T00:35:00Z")
+        checkLabel(false)
+    }
+
+    @Test
+    fun lateMakeupIsOneHomeLessonWithNoInventedClock() {
+        val original = changes("補講")
+        val late = original.records.single().copy(period = "9,10", beforeSubject = "", afterSubject = "架空夜間科目")
+        show(today(timetable, changes = original.copy(records = listOf(late))))
+        val rows = compose.onAllNodesWithTag("home-lesson-row")
+        rows.assertCountEquals(3)
+        rows[2].assertContentDescriptionEquals("補講、科目、架空夜間科目、時刻未確認、教員、架空教員C、教室、架空教室C")
+    }
+
+    @Test
     fun cancelledAndMakeupLessonsAreLabelled() {
         show(today(timetable, changes("休講")))
         compose.onNodeWithText("休講", useUnmergedTree = true).assertIsDisplayed()

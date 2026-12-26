@@ -3,6 +3,8 @@ package jp.n624.takupoke.core.pdf
 import java.time.LocalDate
 import jp.n624.takupoke.core.home.HomeSchedule
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.pdf.PDFParseError.Branch
+import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.recovery.RecoveryManualComparison
 import jp.n624.takupoke.core.special.TimetableLessonNames
@@ -66,6 +68,78 @@ private fun PDFAnalysis.lesson(className: String) = lessons.first { it.className
 private data class ReferencePage(val width: Double, val height: Double, val glyphs: List<PDFGlyph>, val lines: List<PDFRule>)
 
 class TimetablePDFTest {
+    @Test
+    fun invalidPageScopeAndTableLabelsHaveDistinctDiagnostics() {
+        val base = timetable()
+        fun reject(pages: List<PDFPageLayout>, expected: PDFParseError) {
+            val error = assertFailsWith<PDFParseError> { PDFSchoolParser.parse(pages, MaterialKind.timetable, "made-up", "table.pdf") }
+            assertEquals(expected, error)
+        }
+        for (count in listOf(0, 13)) reject(List(count) { base }, PDFParseError(Code.unsupported, branch = Branch.b369))
+        reject(List(2) { base }, PDFParseError(Code.unsupported, 1, Stage.documentHeading, branch = Branch.b365))
+        for (invalid in listOf(
+            base.copy(width = 5000.1), base.copy(height = 0.0), base.copy(glyphs = emptyList()),
+            base.copy(glyphs = base.glyphs + base.glyphs.first().copy(text = "A".repeat(65))),
+            base.copy(lines = base.lines + h(Double.NaN)), base.copy(arrows = listOf(PDFArrow(123.0, 42.0, 42.0))),
+        )) reject(listOf(base, invalid), PDFParseError(Code.limit, 2, branch = Branch.b368))
+        fun omit(predicate: (PDFGlyph) -> Boolean) = base.copy(glyphs = base.glyphs.filterNot(predicate))
+        reject(listOf(omit { it.cy == 20.0 }), PDFParseError(Code.unsupported, 1, Stage.yearHeading, branch = Branch.b367))
+        reject(listOf(omit { it.cy == 70.0 }), PDFParseError(Code.unsupported, 1, Stage.periodHeading, branch = Branch.b380))
+        reject(listOf(omit { it.cy > 100 && it.x >= 100 }), PDFParseError(Code.unsupported, 1, branch = Branch.b370))
+        reject(listOf(omit { it.x == 30.0 && it.cy == 130.0 }), PDFParseError(Code.ambiguous, 1, Stage.gradeLabel, branch = Branch.b377))
+        val damaged = base.copy(glyphs = base.glyphs + text("?", 80.0, 130.0))
+        reject(listOf(damaged), PDFParseError(Code.ambiguous, 1, Stage.classLabel, branch = Branch.b378))
+        val duplicate = base.copy(glyphs = base.glyphs.map {
+            if (it.cy == 190.0 && it.x < 100) it.copy(text = if (it.x < 50) "1" else "Z") else it
+        })
+        reject(listOf(duplicate), PDFParseError(Code.ambiguous, 1, Stage.duplicateClass, branch = Branch.b376))
+        val accepted = parse(base.copy(width = 5000.0))
+        assertEquals(8, accepted.lessons.size)
+        assertEquals(parse(base).lessons, accepted.lessons)
+    }
+
+    @Test
+    fun everyOccupiedPeriodCountsTowardTheTimetableLimit() {
+        fun label(index: Int) = "${'K' + index / 26}${'A' + index % 26}"
+        fun page(rows: Int): PDFPageLayout {
+            val base = timetable()
+            val bottom = 100.0 + rows * 16
+            val glyphs = base.glyphs.filter { it.cy < 100 } + (0 until rows).flatMap { index ->
+                val y = 108.0 + index * 16
+                text("2", 30.0, y) + text(label(index), 70.0, y) + text("Q", 104.0, y)
+            }
+            val lines = base.lines.filter { it.y2 <= 80 } +
+                listOf(20.0, 50.0, 100.0, 900.0).map { v(it, 60.0, bottom) } +
+                (0..rows).map { h(100.0 + it * 16) }
+            return base.copy(height = bottom + 10, glyphs = glyphs, lines = lines)
+        }
+        val result = parse(page(250))
+        assertEquals(10_000, result.lessons.size)
+        assertEquals((0 until 250).flatMap { index ->
+            (1..5).flatMap { day ->
+                (1..8).map { period -> PDFLesson("2_${label(index)}", day, period, TimetableLessonNames("Q", "", ""), "Q", 1) }
+            }
+        }, result.lessons)
+        assertEquals(PDFParseError(Code.limit, branch = Branch.b371, page = 1), assertFailsWith<PDFParseError> { parse(page(251)) })
+    }
+
+    @Test
+    fun damagedParallelCellReportsTheFirstAffectedPeriodAndLineCount() {
+        fun reject(input: PDFPageLayout, lines: Int, stage: Stage, branch: Branch) {
+            val error = assertFailsWith<PDFParseError> { parse(input) }
+            assertEquals(PDFParseError(Code.ambiguous, 1, stage, PDFParseError.Cell(2, 1, 1, lines), branch = branch), error)
+        }
+        reject(parallelFields(listOf("架空X・架空Y", "教員X・教員Y", "室X")), 3, Stage.parallelLessons, Branch.b373)
+        for (subject in listOf("・架空Y", "架空X・")) {
+            reject(parallelFields(listOf(subject, "教員X・教員Y", "室X・室Y")), 3, Stage.emptySubject, Branch.b372)
+        }
+        val four = (0..3).flatMap { text("項目$it", 104.0, 167.0 + it * 14) }
+        reject(timetable().replacing(160.0, 220.0, four), 4, Stage.lessonLines, Branch.b374)
+        val good = parse(parallelFields(listOf("架空X・架空Y", "教員X・教員Y", "・架空室Y")))
+        assertEquals(parse(timetable()).lessons, good.lessons)
+        assertEquals(8, good.lessons.size)
+    }
+
     @Test
     fun readsPeriodsParallelLessonsAndEmptyRooms() {
         val result = parse(timetable())

@@ -16,6 +16,7 @@ import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import jp.n624.takupoke.core.pdf.PDFRule
 import jp.n624.takupoke.core.recovery.RecoveryConversion
+import jp.n624.takupoke.core.recovery.RecoveryDocumentBuilder
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoveryEngine
 import jp.n624.takupoke.core.recovery.RecoveryFixtures
@@ -470,6 +471,159 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun examDiagnosticsDistinguishMissingAndMisplacedHeadingsFromMissingRows() {
+        val page = flexibleExamPage(listOf("2-CN"), listOf(1, 2))
+        fun rejected(input: PDFPageLayout, expected: Branch, code: Code, stage: Stage?, number: Int? = 1) {
+            assertEquals(PDFParseError(code, page = number, stage = stage, branch = expected), failure(input), expected.rawValue)
+        }
+        rejected(page.copy(width = 5000.01), Branch.b395, Code.limit, null)
+        rejected(page.copy(height = Double.NaN), Branch.b395, Code.limit, null)
+        rejected(page.withoutGlyphs { it.y == 150.0 }, Branch.b387, Code.unsupported, Stage.periodHeading, null)
+        rejected(page.withoutGlyphs { it.y == 110.0 }, Branch.b404, Code.unsupported, Stage.classLabel)
+        rejected(page.withoutLines { it.vertical }, Branch.b429, Code.unsupported, Stage.gridRow)
+        rejected(flexibleExamPage(listOf("2-CN"), listOf(1, 1)), Branch.b403, Code.unsupported, Stage.calendarDates)
+        rejected(page.withoutGlyphs { it.y > 215 && it.y < 260 && it.x < 90 }, Branch.b430, Code.ambiguous, Stage.calendarDates)
+        rejected(page.withoutGlyphs { it.y > 215 && it.y < 260 }, Branch.b435, Code.ambiguous, Stage.calendarDates)
+        rejected(page.withoutGlyphs { it.y in 170.0..260.0 && it.x > 90 }, Branch.b388, Code.unsupported, null, null)
+        val misplaced = page.copy(glyphs = page.glyphs.map { if (it.y == 110.0) it.copy(x = it.x + 300) else it })
+        rejected(misplaced, Branch.b431, Code.ambiguous, Stage.classLabel)
+        val adjacent = flexibleExamPage(listOf("2-CN", "2-ES"), listOf(1, 2))
+        rejected(adjacent.withoutLines { it.vertical && it.x1 == 330.0 }, Branch.b432, Code.ambiguous, Stage.gridCell)
+        for (text in listOf("7時限目14:00~14:40", "1時限目8:00~8:40", "1時限目8:40~8:00")) {
+            rejected(page.adding(text, 20.0, 620.0), Branch.b407, Code.ambiguous, Stage.periodHeading)
+        }
+        for (text in listOf("2・1時限連続8:00~9:40", "1・7時限連続8:00~14:40")) {
+            rejected(page.adding(text, 20.0, 620.0), Branch.b406, Code.ambiguous, Stage.periodHeading)
+        }
+        val base = parse(page)
+        assertEquals(base.lessons, parse(page.copy(width = 5000.0)).lessons)
+        assertEquals(listOf("2026-04-01", "2026-04-02"), base.coveredDates)
+        assertEquals(listOf("2_CN"), base.coveredClasses)
+        assertEquals(2, base.lessons.size)
+        assertEquals(6, base.periodTimes.size)
+    }
+
+    @Test
+    fun examPagesMustAgreeOnTheYearAndAllSixClocks() {
+        val first = flexibleExamPage(listOf("2-CN"), listOf(1, 2))
+        val second = flexibleExamPage(listOf("2-ES"), listOf(1, 2))
+        val changedYear = second.copy(glyphs = second.glyphs.map {
+            if (it.y == 20.0 && it.text == "8") it.copy(text = "9") else it
+        })
+        val changedTime = second.withoutGlyphs { it.y == 496.0 }.adding("1時限目8:01~8:40", 20.0, 496.0)
+        assertEquals(PDFParseError(Code.ambiguous, 2, Stage.yearHeading, branch = Branch.b393), failure(listOf(first, changedYear)))
+        assertEquals(PDFParseError(Code.ambiguous, 2, Stage.periodHeading, branch = Branch.b392), failure(listOf(first, changedTime)))
+        val result = parse(listOf(first, second))
+        val expected = parse(first).lessons.flatMap { listOf(it, it.copy(className = "2_ES", page = 2)) }
+        assertEquals(expected, result.lessons)
+        assertEquals((1..6).associateWith { "%02d:00〜%02d:40".format(java.util.Locale.ROOT, it + 7, it + 7) }, result.periodTimes)
+    }
+
+    @Test
+    fun returnDiagnosticsSeparateDateLabelsFromClockNotesAndDuplicateClasses() {
+        val base = returnPageWithSplitCell()
+        fun rejected(page: PDFPageLayout, branch: Branch, stage: Stage, code: Code = Code.unsupported) {
+            assertEquals(PDFParseError(code, 1, stage, branch = branch), failure(page, examReturn))
+        }
+        rejected(base.withoutGlyphs { it.y == 650.0 }, Branch.b400, Stage.periodHeading)
+        rejected(returnPageWithSplitCell(listOf(1, 2, 3, 4, 4)), Branch.b401, Stage.calendarDates)
+        val narrow = base.copy(glyphs = base.glyphs.map { if (it.y == 100.0) it.copy(x = it.x / 10) else it })
+        rejected(narrow, Branch.b402, Stage.periodHeading)
+        val displaced = base.copy(glyphs = base.glyphs.map {
+            if (it.x == 30.0 && it.y == 157.0) it.copy(y = 307.0) else it
+        })
+        rejected(displaced, Branch.b398, Stage.gradeLabel, Code.ambiguous)
+        val duplicate = base.copy(glyphs = base.glyphs.map { if (it.x == 124.0 && it.y == 157.0) it.copy(text = "1") else it })
+        rejected(duplicate, Branch.b397, Stage.duplicateClass, Code.ambiguous)
+        val full = (0..7).fold(base) { page, i -> page.adding("字", 142.0, 121.0 + i * 2.75, height = 1.0) }
+        val expected = parse(base, examReturn).lessons
+        val accepted = parse(full, examReturn).lessons
+        assertEquals(listOf(SpecialScheduleLesson("2026-04-01", "1_1", 1, 1, 1, "07:00〜07:40", List(8) { "字" }, 1)) + expected, accepted)
+        rejected(full.adding("字", 142.0, 144.0, height = 0.5), Branch.b386, Stage.lessonLines, Code.ambiguous)
+    }
+
+    @Test
+    fun examCellMustCoverTheRequestedPeriodEvenAtTheEdge() {
+        val page = flexibleExamPage(listOf("2-CN"), listOf(1, 2))
+        val date = LocalDate.of(2026, 4, 1)
+        val times = PDF239SpecialScheduleParser.Times(parse(page).periodTimes, emptyMap())
+        fun read(right: Double) = PDF239SpecialScheduleParser.lessons(
+            PDF239Grid(page), PDFBox(90.0, 170.0, right, 215.0), date, "2_CN", 2,
+            listOf(110.0, 150.0, 190.0, 230.0, 270.0, 310.0), times, 1,
+        )
+        val expected = SpecialScheduleLesson(
+            date.toString(), "2_CN", 2, 1, 2, "08:00〜09:40", listOf("架空科目甲", "架空教員乙", "架空教室丙"), 1,
+        )
+        assertEquals(listOf(expected), read(150.51))
+        assertEquals(PDFParseError(Code.ambiguous, 1, Stage.gridCell, branch = Branch.b385), assertFailsWith<PDFParseError> { read(150.5) })
+    }
+
+    @Test
+    fun examRecordLimitCountsAllPeriodsOfAllPages() {
+        val groups = ('A'..'T').map { "2-A$it" }
+        val base = flexibleExamPage(groups, (1..7).toList())
+        val page = base.withoutLines { it.vertical && it.x1 > 90 && (it.x1 - 90) % 240 != 0.0 }
+        val one = parse(page)
+        assertEquals(840, one.lessons.size)
+        assertEquals((1..7).flatMap { day ->
+            groups.flatMap { group ->
+                (1..6).map { period ->
+                    SpecialScheduleLesson(
+                        "2026-04-0$day", group.replace('-', '_'), period, 1, 6, "08:00〜13:40",
+                        listOf("架空科目甲", "架空教員乙", "架空教室丙"), 1,
+                    )
+                }
+            }
+        }, one.lessons)
+        assertEquals(PDFParseError(Code.limit, branch = Branch.b389), failure(List(12) { page }))
+    }
+
+    @Test
+    fun interruptedExamDividerDoesNotExtendTheFirstPeriod() {
+        val base = flexibleExamPage(listOf("2-CN"), listOf(1, 2))
+        val divider = base.lines.single { it.vertical && it.x1 == 130.0 }
+        fun split(gap: Double) = base.copy(
+            lines = base.lines - divider + divider.copy(y2 = 192.5 - gap / 2) + divider.copy(y1 = 192.5 + gap / 2),
+        )
+        val original = parse(base)
+        val expected = (1..2).map { day ->
+            SpecialScheduleLesson(
+                "2026-04-0$day", "2_CN", 1, 1, 1, "08:00〜08:40",
+                listOf("架空科目甲", "架空教員乙", "架空教室丙"), 1,
+            )
+        }
+        assertEquals(expected, original.lessons)
+        assertEquals((1..6).toList(), original.periodTimes.keys.sorted())
+        for (gap in listOf(0.5, 2.0, 3.0)) {
+            val result = parse(split(gap))
+            assertEquals(expected, result.lessons, "gap=$gap")
+            assertEquals(original.periodTimes, result.periodTimes)
+            assertEquals(original.strictComparisonCoverage, result.strictComparisonCoverage)
+        }
+        val error = failure(split(12.0))
+        assertEquals(Code.ambiguous, error.code)
+        assertEquals(Stage.gridCell, error.stage)
+        assertEquals(1, error.page)
+    }
+
+    @Test
+    fun smallGapsAndOverlapsKeepReturnHeadingsOutOfLessons() {
+        val expected = parse(returnPageWithMergedClassHeader(includeHeadings = false), examReturn)
+        val base = returnPageWithMergedClassHeader()
+        val rule = base.lines.single { it.horizontal && it.y1 == 120.0 }
+        for (end in listOf(458.0, 460.0, 461.0)) {
+            val pieces = (0..4).map {
+                rule.copy(x1 = 140.0 + it * 320, x2 = if (it == 4) 1740.0 else end + it * 320)
+            }
+            val result = parse(base.copy(lines = base.lines - rule + pieces), examReturn)
+            assertEquals(expected.lessons, result.lessons, "end=$end")
+            assertEquals(expected.periodTimes, result.periodTimes)
+            assertEquals(expected.coveredClasses, result.coveredClasses)
+            assertFalse(result.lessons.flatMap { it.lines }.any { "ｺﾏ" in it || "コマ" in it })
+        }
+    }
+
+    @Test
     fun specialRulesCloseGapsThroughThreePointsAtCrossingsAndInsideCells() {
         for (kind in listOf(exam, examReturn)) {
             val page = if (kind == exam) examPage(1) else returnPageWithSplitCell().adding("架空甲", 148.0, 128.0)
@@ -758,24 +912,121 @@ class SpecialScheduleTest {
     }
 
     /** Divides the class cell of 5_ES (row 13) and its first period; the label stays in the upper or the lower part. */
-    private fun returnPageWithDividedClassCell(labelBelow: Boolean, complete: Boolean = true): PDFPageLayout {
+    private fun returnPageWithDividedClassCell(
+        labelBelow: Boolean, complete: Boolean = true, row: Int = 13,
+        interruption: Double = 0.5, fullMiddle: Boolean = false,
+    ): PDFPageLayout {
         val base = returnPageWithSplitCell()
-        fun stretch(y: Double) = if (y >= 470.0) y + 25 else y
+        val top = 120.0 + row * 25
+        val middle = top + 25
+        val border = if (labelBelow) top else middle + 25
+        fun stretch(y: Double) = if (y >= middle) y + 25 else y
         val moved = base.copy(
             glyphs = base.glyphs.map {
-                val belowLabel = labelBelow && it.x >= 110 && it.y == 457.0
+                val belowLabel = labelBelow && it.x >= 110 && it.y == top + 12
                 it.copy(y = if (belowLabel) it.y + 25 else stretch(it.y))
             },
             lines = base.lines.map { it.copy(y1 = stretch(it.y1), y2 = stretch(it.y2)) }
                 .flatMap { rule ->
-                    if (!rule.horizontal || rule.y1 != (if (labelBelow) 445.0 else 495.0)) return@flatMap listOf(rule)
-                    // The border is interrupted between the days, as in real exports.
-                    listOf(rule.copy(x2 = 459.5), rule.copy(x1 = if (complete) 460.5 else 500.0))
+                    if (!rule.horizontal || rule.y1 != border) return@flatMap listOf(rule)
+                    listOf(rule.copy(x2 = 460 - interruption), rule.copy(x1 = if (complete) 460 + interruption else 500.0))
                 },
         )
-        return moved.copy(lines = moved.lines + PDFRule(110.0, 470.0, 180.0, 470.0))
-            .adding("架空上段科目", 142.0, 450.0, step = 3.0, height = 4.0)
-            .adding("架空下段科目", 142.0, 475.0, step = 3.0, height = 4.0)
+        val divider = PDFRule(110.0, middle, if (fullMiddle) 1740.0 else 180.0, middle)
+        return moved.copy(lines = moved.lines + divider)
+            .adding("架空上段科目", 142.0, top + 5, step = 3.0, height = 4.0)
+            .adding("架空下段科目", 142.0, middle + 5, step = 3.0, height = 4.0)
+    }
+
+    @Test
+    fun dividedReturnRowsKeepEveryPeriodIncludingTheLastClass() {
+        val usual = parse(returnPageWithSplitCell(), examReturn)
+        for ((row, below) in listOf(13 to false, 13 to true, 16 to false)) {
+            val page = returnPageWithDividedClassCell(below, row = row, interruption = 2.0)
+            val variants = if (row == 16) listOf(page, page.copy(lines = page.lines + PDFRule(110.0, 548.0, 180.0, 548.0)))
+                else listOf(page)
+            for (variant in variants) {
+                val result = parse(variant, examReturn)
+                val group = if (row == 13) "5_ES" else usual.coveredClasses.last()
+                val added = listOf("架空上段科目", "架空下段科目").map {
+                    SpecialScheduleLesson("2026-04-01", group, 1, 1, 1, "07:00〜07:40", listOf(it), 1)
+                }
+                assertEquals(added, result.lessons.filter { it.subject.endsWith("段科目") })
+                assertEquals(usual.lessons, result.lessons.filterNot { it.subject.endsWith("段科目") })
+                assertEquals(17, result.coveredClasses.size)
+                assertEquals(usual.coveredClasses, result.coveredClasses)
+                assertEquals(8, result.periodTimes.size)
+                assertEquals(usual.periodTimes, result.periodTimes)
+                assertTrue(result.validScopes)
+            }
+        }
+    }
+
+    @Test
+    fun unassignedReturnLessonsCannotDisappearFromTheMiddleOrEnd() {
+        for ((row, below) in listOf(13 to false, 13 to true, 16 to false)) {
+            for (both in listOf(false, true)) {
+                val page = returnPageWithDividedClassCell(below, complete = both, row = row, interruption = 2.0, fullMiddle = both)
+                val error = failure(page, examReturn, "row=$row below=$below both=$both")
+                assertEquals(Code.ambiguous, error.code)
+                assertEquals(Stage.classLabel, error.stage)
+                assertEquals(1, error.page)
+                assertEquals(Branch.b399, error.branch)
+                assertFailsWith<PDFParseError> {
+                    RecoveryDocumentBuilder.build(listOf(page), examReturn.recoveryKind, RecoveryFixtures.digest)
+                }
+            }
+        }
+    }
+
+    private fun returnWithoutLowerLesson() = returnPageWithDividedClassCell(false, complete = false, interruption = 2.0)
+        .withoutGlyphs { it.x >= 142 && it.y == 475.0 }
+
+    @Test
+    fun incompleteBorderWithNoLostLessonKeepsBothOwnersOfASharedLesson() {
+        val usual = parse(returnPageWithSplitCell(), examReturn)
+        val page = returnWithoutLowerLesson().adding("合", 470.0, 480.0, step = 4.0).adding("注", 1760.0, 475.0, step = 4.0)
+        val result = parse(page, examReturn)
+        val extra = listOf(
+            SpecialScheduleLesson("2026-04-01", "5_ES", 1, 1, 1, "07:00〜07:40", listOf("架空上段科目"), 1),
+            SpecialScheduleLesson("2026-04-02", "5_ES", 1, 1, 1, "08:50〜09:35", listOf("合"), 1),
+            SpecialScheduleLesson("2026-04-02", "5_IT", 1, 1, 1, "08:50〜09:35", listOf("合"), 1),
+        )
+        assertEquals(extra, result.lessons.filter { it !in usual.lessons })
+        assertEquals(usual.lessons, result.lessons.filterNot { it in extra })
+        assertEquals(usual.coveredClasses, result.coveredClasses)
+        assertEquals(usual.periodTimes, result.periodTimes)
+    }
+
+    @Test
+    fun mergedLessonWithAnUncertainOwnerIsRejectedAtEveryVerticalPosition() {
+        val base = returnWithoutLowerLesson()
+        val page = base.copy(lines = base.lines + PDFRule(460.0, 470.0, 500.0, 470.0))
+        for (y in listOf(480.0, 493.0, 505.0)) {
+            val error = failure(page.adding("合", 470.0, y, step = 4.0), examReturn)
+            assertEquals(Code.ambiguous, error.code)
+            assertEquals(Stage.classLabel, error.stage)
+            assertEquals(Branch.b399, error.branch)
+        }
+        val usual = parse(returnPageWithSplitCell(), examReturn)
+        assertEquals(usual.lessons + SpecialScheduleLesson(
+            "2026-04-01", "5_ES", 1, 1, 1, "07:00〜07:40", listOf("架空上段科目"), 1,
+        ), parse(base, examReturn).lessons.sortedBy { it.subject == "架空上段科目" })
+    }
+
+    @Test
+    fun notesAndRulesBeyondTheLastReturnRowDoNotExtendIt() {
+        val base = returnPageWithSplitCell()
+        val usual = parse(base, examReturn)
+        for ((bottom, y) in listOf(545.5 to 740.0, 570.0 to 570.0)) {
+            val lines = base.lines.map { if (it.vertical) it.copy(y2 = bottom) else it }
+            val page = base.copy(lines = lines + PDFRule(0.0, y, 1740.0, y))
+            val input = if (y == bottom) page.adding("注", 120.0, 555.0, step = 4.0).adding("注", 230.0, 555.0, step = 4.0) else page
+            val result = parse(input, examReturn)
+            assertEquals(usual.lessons, result.lessons)
+            assertEquals(usual.coveredClasses, result.coveredClasses)
+            assertEquals(usual.periodTimes, result.periodTimes)
+        }
     }
 
     @Test

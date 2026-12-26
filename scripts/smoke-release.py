@@ -122,8 +122,12 @@ def main():
     scroll_down()
     tap("Countdown", "カウントダウン")
     print("Opened Countdown", flush=True)
+    original_pid = adb("shell", "pidof", APP).strip()
     adb("shell", "am", "force-stop", APP)
     start()
+    current_pid = adb("shell", "pidof", APP).strip()
+    if not original_pid or not current_pid or original_pid == current_pid:
+        sys.exit("Expected a new application process after the forced stop")
     # The saved settings are read again, so the first setup does not return.
     tap("Home", "ホーム")
     time.sleep(5)

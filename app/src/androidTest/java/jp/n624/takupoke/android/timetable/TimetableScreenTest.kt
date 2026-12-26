@@ -7,6 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DarkMode
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -19,6 +25,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -381,6 +389,110 @@ class TimetableScreenTest {
         show(personal = PersonalEventsState(enabled = true))
         compose.onNodeWithTag("timetable-layer-personal").performClick()
         assertEquals(listOf(false), destinations.personal)
+    }
+
+    @Test
+    fun lateMakeupAddsExactlyTwoRowsOnlyToItsOwnWeek() {
+        val original = checkNotNull(sources.materials.changeAnalysis)
+        val late = original.records.single().copy(period = "9,10", beforeSubject = "", afterSubject = "架空夜間科目", note = "補講")
+        show(sources.copy(materials = sources.materials.copy(changeAnalysis = original.copy(records = listOf(late)))))
+        fun checkWeek(day: LocalDate, last: Int) {
+            scrollTo("timetable-week-grid")
+            for (period in 1..12) {
+                val count = if (period <= last) 1 else 0
+                compose.onAllNodesWithTag("timetable-period-$period", useUnmergedTree = true).assertCountEquals(count)
+                val cards = if (period in listOf(1, 3) || period == 9 && last == 10) 1 else 0
+                compose.onAllNodesWithTag("timetable-card-$day-$period").assertCountEquals(cards)
+            }
+            if (last == 10) {
+                val group = className.replace('_', '-')
+                compose.onNodeWithTag("timetable-card-$day-9").assertContentDescriptionEquals(
+                    "4月12日、$group、9限から10限、補講、科目、架空夜間科目、時刻未確認、教員、架空教員C、教室、架空教室C",
+                )
+            }
+        }
+        checkWeek(monday, 10)
+        scrollTo("timetable-week-next")
+        compose.onNodeWithTag("timetable-week-next").performClick()
+        checkWeek(monday.plusWeeks(1), 8)
+        scrollTo("timetable-week-previous")
+        compose.onNodeWithTag("timetable-week-previous").performClick()
+        checkWeek(monday, 10)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun wideWindowsShowTheLessonBesideTheWeekAndNarrowWindowsUseASheet() {
+        val size = mutableStateOf(DpSize(390.dp, 844.dp))
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+                AppContent(app.data) {
+                    CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                        TimetableScreen(sources, settings, PersonalEventsState(), destinations, { monday }, state)
+                    }
+                }
+            }
+        }
+        for ((width, height, pane) in listOf(
+            Triple(390, 844, false), Triple(700, 980, true), Triple(820, 1180, true),
+            Triple(1180, 820, true), Triple(600, 800, false), Triple(400, 844, false),
+        )) {
+            size.value = DpSize(width.dp, height.dp)
+            scrollTo("timetable-week-grid")
+            compose.onAllNodesWithTag("timetable-side-pane").assertCountEquals(if (pane) 1 else 0)
+            compose.onNodeWithTag("timetable-card-$monday-1").performClick()
+            compose.onNodeWithTag("timetable-detail").assertIsDisplayed()
+            if (pane) {
+                val list = compose.onNodeWithTag("timetable-list").fetchSemanticsNode()
+                val side = compose.onNodeWithTag("timetable-side-pane").fetchSemanticsNode()
+                val detail = compose.onNodeWithTag("timetable-detail").fetchSemanticsNode()
+                assertEquals(list.boundsInRoot.right, side.boundsInRoot.left, 1f)
+                assertTrue(detail.boundsInRoot.left >= side.boundsInRoot.left)
+                assertTrue(detail.boundsInRoot.right <= side.boundsInRoot.right)
+            }
+            compose.onNodeWithTag("timetable-detail-close").performClick()
+            compose.onNodeWithTag("timetable-detail").assertDoesNotExist()
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun enlargedWeekAndHolidayCardsGrowAndRestoreTheirOriginalSize() {
+        val scale = mutableStateOf(1f)
+        val dark = mutableStateOf(false)
+        val shown = mutableStateOf(sources)
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(dark.value)) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale.value)) {
+                    AppContent(app.data) {
+                        CompositionLocalProvider(LocalNavigator provides Navigator()) {
+                            TimetableScreen(shown.value, settings, PersonalEventsState(), destinations, { monday }, state)
+                        }
+                    }
+                }
+            }
+        }
+        fun size(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().size
+        for (holiday in listOf(false, true)) {
+            shown.value = if (holiday) holidays(0L..4L) else sources
+            scrollTo("timetable-week-grid")
+            val card = if (holiday) "timetable-event-架空休業0" else "timetable-card-$monday-1"
+            val tags = listOf("timetable-day-$monday", card, "timetable-week-grid")
+            val initial = tags.map(::size)
+            dark.value = true
+            scale.value = 2f
+            val enlarged = tags.map(::size)
+            assertTrue(enlarged[0].width > initial[0].width)
+            assertTrue(enlarged[1].width > initial[1].width)
+            assertTrue(enlarged[1].height > initial[1].height)
+            assertTrue(enlarged[2].height > initial[2].height)
+            for (period in 1..8) {
+                compose.onAllNodesWithTag("timetable-period-$period", useUnmergedTree = true).assertCountEquals(if (holiday) 0 else 1)
+            }
+            scale.value = 1f
+            dark.value = false
+            assertEquals(initial, tags.map(::size))
+        }
     }
 
     @Test
