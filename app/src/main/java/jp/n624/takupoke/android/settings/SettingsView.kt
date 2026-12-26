@@ -14,6 +14,7 @@ import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.NavigationRow
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.PickerRow
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.timetable.TimetablePrimaryClassSelection
@@ -59,7 +60,8 @@ fun SettingsView(destinations: SettingsDestinations) {
         PDFRecoverySettingSection(LocalApplicationData.current.preferences.usePDFRecovery)
         Section(tr("サポート")) {
             ButtonRow(tr("初期設定")) {
-                navigator.push("settings/setup") { SetupView(destinations, finish = navigator::pop) }
+                val setup = Navigator()
+                navigator.push("settings/setup", setup::popToRoot) { SetupView(destinations, setup, finish = navigator::pop) }
             }
             NavigationRow(tr("使い方")) { navigator.push("settings/help") { UsageHelpView() } }
             NavigationRow(tr("このアプリについて")) { navigator.push("settings/about") { AboutView() } }

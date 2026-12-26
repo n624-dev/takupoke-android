@@ -52,7 +52,7 @@ private const val LAST_STEP = 3
 
 /** The first setup: data, files, class, notifications. Leaving early keeps what was already set. */
 @Composable
-fun SetupView(destinations: SettingsDestinations, finish: () -> Unit) {
+fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: () -> Unit) {
     var step by rememberSaveable { mutableIntStateOf(0) }
     val completed by LocalApplicationData.current.preferences.notificationsSetupCompleted.flow.collectAsState()
     var permission by remember { mutableStateOf<Job?>(null) }
@@ -64,9 +64,13 @@ fun SetupView(destinations: SettingsDestinations, finish: () -> Unit) {
         permission = null
         finish()
     }
+    fun changeStep(next: Int) {
+        navigator.popToRoot()
+        step = next
+    }
     fun next() {
         when {
-            step < LAST_STEP -> step += 1
+            step < LAST_STEP -> changeStep(step + 1)
             completed -> finish()
             else -> permission = scope.launch {
                 destinations.enableNotificationsFromSetup()
@@ -76,7 +80,7 @@ fun SetupView(destinations: SettingsDestinations, finish: () -> Unit) {
         }
     }
 
-    BackHandler { if (step == 0) leave() else if (!busy) step -= 1 }
+    BackHandler { if (step == 0) leave() else if (!busy) changeStep(step - 1) }
     Surface(Modifier.fillMaxSize()) {
         Column {
             Row(Modifier.fillMaxWidth().statusBarsPadding(), horizontalArrangement = Arrangement.End) {
@@ -84,7 +88,7 @@ fun SetupView(destinations: SettingsDestinations, finish: () -> Unit) {
             }
             Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars).consumeWindowInsets(WindowInsets.navigationBars)) {
                 // Each step has its own sub-screens.
-                key(step) { NavigationHost(remember { Navigator() }) { SetupStep(step, destinations) } }
+                key(step) { NavigationHost(navigator) { SetupStep(step, destinations) } }
             }
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 SetupBar(
@@ -95,7 +99,7 @@ fun SetupView(destinations: SettingsDestinations, finish: () -> Unit) {
                         else -> tr("通知をオンにする")
                     },
                     enabled = !busy,
-                    back = { step -= 1 },
+                    back = { changeStep(step - 1) },
                     next = ::next,
                 )
             }

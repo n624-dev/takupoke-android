@@ -1,6 +1,9 @@
 package jp.n624.takupoke.core.special
 
+import jp.n624.takupoke.core.pdf.PDF239DisplayTransform
 import jp.n624.takupoke.core.pdf.PDF239Grid
+import jp.n624.takupoke.core.pdf.PDF239PathReader
+import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFClassAssignment
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFPageLayout
@@ -269,6 +272,20 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aDividerClippedBelowTheFirstDateKeepsTheMergedExamClock() {
+        val pages = replacingFirstTime(examPages(), "", consecutive = true)
+        val first = pages.first().withoutLines { it.vertical && it.x1 == 140.0 }
+        val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, first.width, first.height, 0))
+        reader.operation("m", listOf(140.0, first.height - 110))
+        reader.operation("l", listOf(140.0, first.height - 310))
+        reader.operation("S", clip = PDFBox(0.0, 150.0, first.width, first.height), strokeRadius = 0.5)
+        val result = parse(listOf(first.copy(lines = first.lines + reader.lines)) + pages.drop(1))
+        assertEquals("08:50〜10:35", result.lesson("1_1", "2026-04-01", 1).timeRange)
+        assertEquals(1, result.lesson("1_1", "2026-04-01", 2).spanStart)
+        assertEquals(1, result.lesson("1_1", "2026-04-02", 1).spanEnd)
+    }
+
+    @Test
     fun separateExamCellsUseOnlyThePrintedContinuousClock() {
         val times = listOf("8:10~8:55", "9:20~10:00", "10:15~10:55", "11:50~12:35", "13:20~14:05", "14:20~15:05")
         val pages = examPages(times = times, separateContinuousExam = true)
@@ -467,6 +484,22 @@ class SpecialScheduleTest {
         return moved.copy(lines = moved.lines + PDFRule(110.0, 470.0, 180.0, 470.0))
             .adding("架空上段科目", 142.0, 450.0, step = 3.0, height = 4.0)
             .adding("架空下段科目", 142.0, 475.0, step = 3.0, height = 4.0)
+    }
+
+    @Test
+    fun firstDividedClassStartsAtTheCompleteBorderBelowTheHeading() {
+        val base = returnPageWithSplitCell()
+        val page = base.copy(lines = base.lines + PDFRule(110.0, 130.0, 180.0, 130.0))
+            .adding("架空上段", 150.0, 122.0).adding("架空下段", 150.0, 135.0)
+        val result = parse(page, examReturn)
+        val first = result.lessons.filter { it.className == "1_1" && it.date == "2026-04-01" && it.period == 1 }
+        assertEquals(listOf("架空上段", "架空下段"), first.map { it.subject })
+        assertEquals(120.0, geometry(page, first.first()).snapshot?.contentTop)
+
+        val incomplete = page.copy(lines = page.lines.map {
+            if (it.horizontal && it.y1 == 120.0) it.copy(x2 = 460.0) else it
+        })
+        assertEquals(Stage.classLabel, failure(incomplete, examReturn).stage)
     }
 
     @Test

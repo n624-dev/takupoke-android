@@ -112,6 +112,37 @@ class TimetablePDFTest {
     }
 
     @Test
+    fun aDividerAboveTheClassLabelKeepsBothLessonsAndChecksTheWholeRow() {
+        for ((top, name) in listOf(100.0 to "1_ZZ", 160.0 to "2_YY")) {
+            val page = timetable().replacing(top, top + 60, text("架空上段", 104.0, top + 12) + text("架空下段", 104.0, top + 42))
+            for (end in listOf(140.0, 900.0)) {
+                val split = page.copy(lines = page.lines + PDFRule(100.0, top + 25, end, top + 25))
+                val result = parse(split)
+                val first = result.lessons.filter { it.className == name && it.weekday == 1 && it.period == 1 }
+                assertEquals(listOf("架空上段", "架空下段"), first.map { it.names.subject })
+                assertNotNull(result.strictTimetableSlots)
+                val unread = split.copy(lines = split.lines + v(103.0, top, top + 25))
+                assertNull(parse(unread).strictTimetableSlots)
+            }
+        }
+    }
+
+    @Test
+    fun onlySupplementaryPeriodHeadingsAreSkippedInTheFirstClass() {
+        val page = timetable().replacing(100.0, 160.0, text("架空上段", 104.0, 112.0) + text("架空下段", 104.0, 142.0))
+        val merged = page.copy(
+            lines = page.lines.filterNot { it.horizontal && it.y1 == 100.0 } + listOf(
+                PDFRule(100.0, 100.0, 420.0, 100.0), PDFRule(420.0, 100.0, 900.0, 100.0), PDFRule(100.0, 125.0, 140.0, 125.0),
+            ),
+            glyphs = page.glyphs + text("1ｺﾏ", 104.0, 90.0) + text("1コマ目", 264.0, 90.0),
+        )
+        val result = parse(merged)
+        val first = result.lessons.filter { it.className == "1_ZZ" && it.period == 1 }
+        assertEquals(listOf("架空上段", "架空下段"), first.map { it.names.subject })
+        assertNotNull(result.strictTimetableSlots)
+    }
+
+    @Test
     fun anUnreadStripDoesNotProveAnEmptySlot() {
         val complete = parse(timetable())
         val page = timetable()

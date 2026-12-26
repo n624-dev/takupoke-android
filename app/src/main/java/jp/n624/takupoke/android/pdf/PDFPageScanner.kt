@@ -45,12 +45,16 @@ internal class PDFPageScanner(
     private val forRecovery: Boolean,
     private val check: () -> Unit,
 ) {
-    private data class PageState(val visible: PDFBox?, val fillAlpha: Double = 1.0, val strokeAlpha: Double = 1.0)
+    private data class PageState(
+        val visible: PDFBox?, val fillAlpha: Double = 1.0, val strokeAlpha: Double = 1.0, val lineWidth: Double = 1.0,
+        val rectangularClip: Boolean = true,
+    )
 
     private val text = PDF239TextGeometry(keepSpaces = forRecovery, lenient = !timetable, check = check)
     private val paths = PDF239PathReader(transform, check)
     private val visibility = if (forRecovery) PDFPaintVisibility(check) else null
     private val fonts = mutableMapOf<String, PDFDrawnFont>()
+    private val widths = FontWidthBudget()
     private val pageArea = page.cropBox.let {
         transform.box(PDFBox(it.lowerLeftX.toDouble(), it.lowerLeftY.toDouble(), it.upperRightX.toDouble(), it.upperRightY.toDouble()))
     }
@@ -116,6 +120,7 @@ internal class PDFPageScanner(
                 show(string(operands, Branch.b281))
             }
             "gs" -> graphicsState(resource("ExtGState", name(operands)))
+            "w" -> lineWidth(textNumbers(operands, 1)[0])
             "W", "W*" -> clipping = true
             "BMC", "BDC" -> beginMarkedContent(name, operands)
             "EMC" -> markedContent = maxOf(0, markedContent - 1)
@@ -148,7 +153,7 @@ internal class PDFPageScanner(
         val font = fonts.getOrPut(key) {
             if (fonts.size >= 128) throw PDFParseError(Code.limit, branch = Branch.b304)
             val dictionary = resource("Font", key)
-            if (timetable) StrictFontReader(dictionary, check).read() else LibraryFont.read(dictionary)
+            if (timetable) StrictFontReader(dictionary, widths, check).read() else LibraryFont.read(dictionary)
         }
         text.font(font, size)
     }
@@ -204,7 +209,12 @@ internal class PDFPageScanner(
             if (visible == null) throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b010)
             visibility.paths(shapes, name !in strokeOnly, name !in fillOnly, text.state.ctm.strokeScale, curved, visible)
         }
-        paths.operation(name, numbers)
+        val priorRules = paths.lines.size
+        if (visible == null) paths.operation("n")
+        else paths.operation(name, numbers, visible, state.lineWidth * text.state.ctm.strokeScale / 2)
+        if (!state.rectangularClip && paths.lines.size != priorRules) {
+            throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b020)
+        }
         // A clipping path takes effect after the painting operator that ends it.
         if (clipping) clip(shapes)
         clipping = false
@@ -213,22 +223,30 @@ internal class PDFPageScanner(
 
     private fun shapes(closed: Boolean) = paths.currentPath.mapIndexed { index, points ->
         val last = index == paths.currentPath.lastIndex
-        if (closed && last && points.isNotEmpty()) points + points.first() else points.toList()
+        if (closed && last && points.firstOrNull() != points.lastOrNull()) points + points.first() else points.toList()
     }
 
     private fun clip(shapes: List<List<PDFPoint>>) {
         val rectangle = shapes.singleOrNull()?.let(::rectangleBounds)
-        if (forRecovery && (curved || rectangle == null)) {
-            throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b020)
+        if (rectangle != null && !curved) {
+            state = state.copy(visible = state.visible?.intersection(rectangle))
+            return
         }
+        if (forRecovery) throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b020)
+        // A bounding box can exclude a glyph, but cannot establish the visible length of a rule.
+        state = state.copy(rectangularClip = false)
         val points = shapes.flatten()
-        // The extent of a curve is unknown here, so it cannot prove that anything is hidden.
         if (curved || points.isEmpty()) return
         val bounds = PDFBox(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
         state = state.copy(visible = state.visible?.intersection(bounds))
     }
 
     // Graphics state and content tags
+
+    private fun lineWidth(width: Double) {
+        if (width < 0) throw unsupportedText(Branch.b195)
+        state = state.copy(lineWidth = width)
+    }
 
     private fun graphicsState(entry: COSDictionary) {
         val fill = entry.number("ca", state.fillAlpha)
@@ -239,7 +257,10 @@ internal class PDFPageScanner(
             val mask = entry.value("SMask")
             if (mask != null && (mask as? COSName)?.name != "None") throw unsupportedText(Branch.b278)
             if (!hasNormalBlendMode(entry)) throw unsupportedText(Branch.b279)
-            if (entry.value("LW") != null) visibility?.operation("w", listOf(entry.number("LW")))
+        }
+        if (entry.value("LW") != null) {
+            lineWidth(entry.number("LW"))
+            visibility?.operation("w", listOf(state.lineWidth))
         }
         if ((timetable || forRecovery) && (fill != 1.0 || stroke != 1.0)) throw unsupportedText(Branch.b279)
         state = state.copy(fillAlpha = fill, strokeAlpha = stroke)

@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.pdf
 
 import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
+import jp.n624.takupoke.core.pdf.PDFParseError.Stage
 import kotlin.math.abs
 
 data class PDFPoint(val x: Double, val y: Double)
@@ -56,7 +57,7 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
     /** The path under construction, in displayed coordinates. */
     val currentPath: List<List<PDFPoint>> get() = paths
 
-    fun operation(name: String, numbers: List<Double> = emptyList()) {
+    fun operation(name: String, numbers: List<Double> = emptyList(), clip: PDFBox? = null, strokeRadius: Double = 0.0) {
         operations += 1
         if (operations > 1_000_000) throw PDFParseError(Code.limit, branch = Branch.b353)
         if (operations % 128 == 0) check()
@@ -81,16 +82,16 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
             "c", "v", "y" -> paths.lastOrNull()?.clear()
             "h" -> close()
             "n" -> paths.clear()
-            "S" -> paint(fill = false, stroke = true)
+            "S" -> paint(fill = false, stroke = true, clip, strokeRadius)
             "s" -> {
                 close()
-                paint(fill = false, stroke = true)
+                paint(fill = false, stroke = true, clip, strokeRadius)
             }
-            "f", "F", "f*" -> paint(fill = true, stroke = false)
-            "B", "B*" -> paint(fill = true, stroke = true)
+            "f", "F", "f*" -> paint(fill = true, stroke = false, clip, strokeRadius)
+            "B", "B*" -> paint(fill = true, stroke = true, clip, strokeRadius)
             "b", "b*" -> {
                 close()
-                paint(fill = true, stroke = true)
+                paint(fill = true, stroke = true, clip, strokeRadius)
             }
         }
     }
@@ -110,7 +111,7 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
 
     private fun close() {
         val path = paths.lastOrNull()
-        if (!path.isNullOrEmpty()) path += path.first()
+        if (!path.isNullOrEmpty() && path.last() != path.first()) path += path.first()
     }
 
     /** Operator limits do not cover the work within one paint; count points, paths and comparisons over the page. */
@@ -120,14 +121,30 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
         if (paintWork % 128 == 0) check()
     }
 
-    private fun line(a: PDFPoint, b: PDFPoint) {
-        if (abs(a.x - b.x) < 0.2 && abs(a.y - b.y) > 0.1) {
-            val x = (a.x + b.x) / 2
-            rules += PDFRule(x, minOf(a.y, b.y), x, maxOf(a.y, b.y))
-        } else if (abs(a.y - b.y) < 0.2 && abs(a.x - b.x) > 0.1) {
-            val y = (a.y + b.y) / 2
-            rules += PDFRule(minOf(a.x, b.x), y, maxOf(a.x, b.x), y)
+    private fun line(a: PDFPoint, b: PDFPoint, clip: PDFBox?, radius: Double) {
+        val vertical = when {
+            abs(a.x - b.x) < 0.2 && abs(a.y - b.y) > 0.1 -> true
+            abs(a.y - b.y) < 0.2 && abs(a.x - b.x) > 0.1 -> false
+            else -> return
         }
+        val p = if (vertical) a.x else a.y
+        val q = if (vertical) b.x else b.y
+        val centre = (p + q) / 2
+        var start = if (vertical) minOf(a.y, b.y) else minOf(a.x, b.x)
+        var end = if (vertical) maxOf(a.y, b.y) else maxOf(a.x, b.x)
+        if (clip != null) {
+            start = maxOf(start, if (vertical) clip.top else clip.left)
+            end = minOf(end, if (vertical) clip.bottom else clip.right)
+            if (end - start <= 0.1) return
+            val low = if (vertical) clip.left else clip.top
+            val high = if (vertical) clip.right else clip.bottom
+            if (minOf(p, q) < low || maxOf(p, q) > high) {
+                if (maxOf(p, q) + radius <= low || minOf(p, q) - radius >= high) return
+                // The clip cuts across the centre line or leaves only an edge of the ink.
+                throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b010)
+            }
+        }
+        rules += if (vertical) PDFRule(centre, start, centre, end) else PDFRule(start, centre, end, centre)
         if (rules.size > 100_000) throw PDFParseError(Code.limit, branch = Branch.b351)
     }
 
@@ -138,33 +155,33 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
         return PDFBox(path.minOf { it.x }, path.minOf { it.y }, path.maxOf { it.x }, path.maxOf { it.y })
     }
 
-    private fun paint(fill: Boolean, stroke: Boolean) {
+    private fun paint(fill: Boolean, stroke: Boolean, clip: PDFBox?, strokeRadius: Double) {
         check()
         val boxes = if (fill) paths.map { bounds(it) } else emptyList()
         if (fill) collectArrows(boxes)
         for ((index, path) in paths.withIndex()) {
             consumePaintWork()
             if (path.size < 2) continue
-            boxes.getOrNull(index)?.let { thinFill(it) }
+            boxes.getOrNull(index)?.let { thinFill(it, clip) }
             if (!stroke) continue
             for (point in 1 until path.size) {
                 consumePaintWork()
-                line(path[point - 1], path[point])
+                line(path[point - 1], path[point], clip, strokeRadius)
             }
         }
         paths.clear()
     }
 
     /** Thin painted rectangles form the grid; broad fills are backgrounds. */
-    private fun thinFill(box: PDFBox) {
+    private fun thinFill(box: PDFBox, clip: PDFBox?) {
         val width = box.right - box.left
         val height = box.bottom - box.top
         if (width <= 2.1 && height > 3) {
             val x = (box.left + box.right) / 2
-            line(PDFPoint(x, box.top), PDFPoint(x, box.bottom))
+            line(PDFPoint(x, box.top), PDFPoint(x, box.bottom), clip, width / 2)
         } else if (height <= 2.1 && width > 3) {
             val y = (box.top + box.bottom) / 2
-            line(PDFPoint(box.left, y), PDFPoint(box.right, y))
+            line(PDFPoint(box.left, y), PDFPoint(box.right, y), clip, height / 2)
         }
     }
 

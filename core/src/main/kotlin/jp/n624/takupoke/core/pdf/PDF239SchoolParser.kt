@@ -6,7 +6,9 @@ import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.special.periodAnnotationPattern
 import kotlin.math.abs
 import kotlin.math.floor
 
@@ -99,10 +101,11 @@ object PDF239SchoolParser {
             val y = glyphs.sumOf { it.cy } / glyphs.size
             val name = className(grid, classBox, glyphs, y)
             if (!classes.add(name)) throw PDFParseError(Code.ambiguous, page = 1, stage = Stage.duplicateClass, branch = Branch.b376)
-            // The first class spans the supplementary period header as well. The top of
-            // its first actual subject cell excludes that header.
             val classCell = grid.box((classBox.left + classBox.right) / 2, y)
-            val row = classCell.copy(top = maxOf(classCell.top, grid.box(header[0].cx, y).top))
+            val row = if (classIndex == 0 && rightEdge != null) {
+                val belowPeriods = if (classCell.top < header[0].cy) classCell.copy(top = first.bottom) else classCell
+                firstLessonRow(grid, belowPeriods, header, rightEdge, glyphs.minOf { it.y })
+            } else classCell
             val regions = mutableSetOf<PDFBox>()
             for ((column, heading) in header.withIndex()) {
                 check()
@@ -119,6 +122,23 @@ object PDF239SchoolParser {
         }
         if (classes.isEmpty() || output.isEmpty()) throw PDFParseError(Code.unsupported, page = 1, branch = Branch.b370)
         return output to provenSlots.takeIf { fullScopeProven }
+    }
+
+    /** Only a band of period headings across multiple days can shorten the first class row. */
+    private fun firstLessonRow(grid: PDF239Grid, row: PDFBox, header: List<PDFGlyph>, right: Double, labelTop: Double): PDFBox {
+        val rules = grid.page.lines.filter { it.horizontal && row.top + 0.3 < it.y1 && it.y1 < labelTop }
+        val bottom = rules.filter {
+            it.x1 <= row.right + 0.8 && it.x2 > row.right
+        }.minOfOrNull { it.y1 } ?: return row
+        var reached = row.right
+        for (rule in rules.filter { abs(it.y1 - bottom) <= 0.5 }.sortedBy { it.x1 }) {
+            if (rule.x1 <= reached + 0.8) reached = maxOf(reached, rule.x2)
+        }
+        if (reached < right - 0.8) return row
+        val labels = PDF239SpecialScheduleParser.runs(grid.glyphs(PDFBox(row.right, row.top, right, bottom)))
+        if (labels.any { !periodAnnotationPattern.matches(it.text) }) return row
+        val days = labels.map { label -> header.indices.minBy { abs(header[it].cx - label.cx) } / 8 }
+        return if (days.distinct().size > 1) row.copy(top = bottom) else row
     }
 
     private fun className(grid: PDF239Grid, classBox: PDFBox, glyphs: List<PDFGlyph>, y: Double): String {

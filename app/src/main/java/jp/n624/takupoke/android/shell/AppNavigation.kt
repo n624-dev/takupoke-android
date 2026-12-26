@@ -18,11 +18,17 @@ class AppNavigation : ViewModel() {
     var selected by mutableStateOf(AppTab.home)
         private set
     var showingSetup by mutableStateOf(false)
+    val setup = Navigator()
     var todayRequest by mutableStateOf(false)
     var updateRequest by mutableStateOf<ScheduleUpdateNotice?>(null)
     private val navigators = AppTab.entries.associateWith { Navigator() }
 
     fun navigator(tab: AppTab): Navigator = navigators.getValue(tab)
+
+    override fun onCleared() {
+        navigators.values.forEach { it.popToRoot() }
+        setup.popToRoot()
+    }
 
     /** A tab that is already shown returns to its first screen. */
     fun select(tab: AppTab) {
