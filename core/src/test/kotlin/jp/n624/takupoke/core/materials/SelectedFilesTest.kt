@@ -689,6 +689,36 @@ class SelectedFilesTest {
     }
 
     @Test
+    fun unchangedChecksKeepThePendingHeaderWithoutParsingAgain() {
+        val models = awaitingHeader(repeatedHeader)
+        val waiting = storedWorkbook()
+        val edits = assertNotNull(waiting.record.source.personalChanges)
+        val diagnostics = models.files.diagnostics
+        diagnostics.clear()
+        fun analyses() = diagnostics.snapshot.entries.count {
+            it.source == Source.changes && it.stage == FilePipeline.Stage.parsing
+        }
+        repeat(2) {
+            assertEquals(FileCheckRun.Outcome.Unchanged, models.checkAll().outcome(Source.changes))
+            assertEquals(0, analyses())
+            val saved = storedWorkbook()
+            assertEquals(waiting.state.changeParseAttempt, saved.state.changeParseAttempt)
+            assertEquals(waiting.state.changeAnalysis, saved.state.changeAnalysis)
+            assertEquals(edits, saved.record.source.personalChanges)
+            assertTrue(models.materials.canPreviewChanges)
+        }
+        assertTrue(storedWorkbook().changeEditor(2032).requiresLayoutConfirmation)
+
+        provider.documents[workbookUrl] = workbook(listOf(header, lessonB, lessonA, lessonC)).read { it.readBytes() }
+        assertEquals(FileCheckRun.Outcome.Updated, models.checkAll().outcome(Source.changes))
+        assertEquals(1, analyses())
+        storedWorkbook().assertWorkbook(
+            1, mapOf(2 to exclusion, 3 to correction),
+            Triple(3, "1", "架空科目X"), Triple(4, "3", "架空科目C"),
+        )
+    }
+
+    @Test
     fun confirmingTheSuggestedHeaderKeepsEditsAndHistory() {
         val models = awaitingHeader(repeatedHeader)
         models.confirmHeader(1, mapOf(3 to exclusion))
@@ -1298,6 +1328,42 @@ class SelectedFilesTest {
         models.settle()
         assertEquals(before.digest, model.state.value.record(MaterialKind.timetable)?.digest)
         assertEquals(before.digest, open().materials.state.value.record(MaterialKind.timetable)?.digest)
+    }
+
+    @Test
+    fun clearingACancelledAnswerBetweenPollsKeepsTheNextCheckIndependent() {
+        val models = open()
+        models.selectTimetable()
+        val source = Source.timetable
+        val pipeline = models.files.pipeline
+        val center = models.center
+        provider.documents[TIMETABLE] = pdf("B")
+        val gate = CountDownLatch(1)
+        provider.blocked = gate
+        val id = assertNotNull(onMain { center.checkSelectedFiles() })
+        try {
+            waitFor("running check") {
+                provider.reads.get() == 2 && center.run(id)?.outcome(source) is FileCheckRun.Outcome.Running
+            }
+            onMain { models.materials.cancelCurrentOperation() }
+            waitFor("model cancellation") { !models.materials.state.value.busy }
+            onMain {
+                // Let the worker exit and clear its answer before the center can poll again.
+                assertTrue(center.isRunning(id))
+                gate.countDown()
+                val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (source in pipeline.activeSources && System.nanoTime() < limit) Thread.sleep(5)
+                assertEquals(FilePipeline.Stage.cancelled, pipeline.observation.completed[source]?.stage)
+                pipeline.clearTerminalStatus(source)
+                center.check(source)
+            }
+        } finally {
+            gate.countDown()
+        }
+        waitFor("both checks") { !center.isRunning(id) && center.state.value.singleFiles[source]?.isFinished == true }
+        models.settle()
+        assertEquals(FileCheckRun.Outcome.Cancelled, center.run(id)?.outcome(source))
+        assertEquals(FileCheckRun.Outcome.Updated, center.state.value.singleFiles[source]?.outcome(source))
     }
 
     @Test
