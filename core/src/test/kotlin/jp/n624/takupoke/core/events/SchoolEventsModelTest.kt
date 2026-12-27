@@ -772,4 +772,33 @@ class SchoolEventsModelTest {
         assertEquals(before, model.saved)
         assertEquals(before[2032], f.store.loadAll()[2032])
     }
+
+    @Test fun repeatedLoadsJoinAndDiscardedLoadsCannotPublish() = runTest {
+        val network = ProjectionNetwork()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = SchoolEventsStore(root.resolve(SchoolEventsStore.directoryName))
+        val saved = network.payload(2032)
+        store.save(saved)
+        fun model() = SchoolEventsModel(
+            root, network, CoroutineScope(backgroundScope.coroutineContext + dispatcher), "https://events.example.invalid/events",
+            SchoolEventsFormat.v1, io = dispatcher, startsActive = false,
+        )
+        val first = model()
+        first.loadIfNeeded()
+        first.loadIfNeeded()
+        first.waitForLoad()
+        assertEquals(1, first.projectionBuildCount)
+        assertEquals(saved, first.saved[2032]?.payload)
+        val second = model()
+        second.loadIfNeeded()
+        second.resetForRetention()
+        val latest = network.payload(2032, updated = true)
+        store.save(latest)
+        second.loadIfNeeded()
+        second.waitForLoad()
+        runCurrent()
+        assertEquals(1, second.projectionBuildCount)
+        assertEquals(setOf(2032), second.saved.keys)
+        assertEquals(latest, second.saved[2032]?.payload)
+    }
 }

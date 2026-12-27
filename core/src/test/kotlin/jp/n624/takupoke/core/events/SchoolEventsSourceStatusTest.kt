@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.events
 
+import java.util.stream.IntStream
 import jp.n624.takupoke.core.status.StatusPresentation
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import kotlinx.serialization.json.JsonElement
@@ -347,5 +348,15 @@ class SchoolEventsSourceStatusTest {
         assertEquals(Tone.attention, status(cacheFailed = true))
         assertEquals(Tone.neutral, status(acquired = false))
         assertEquals(SchoolEventsSourcePresentation.Evidence.matched, source.evidence)
+    }
+
+    @Test fun concurrentDatesKeepOffsetsAndFractionsIndependent() {
+        val inputs = listOf(null, "", success, "2032-05-01T12:04:05+09:00", "2032-05-01T03:04:05Z", "invalid", "0".repeat(41))
+        val whole = Instant.parse("2032-05-01T03:04:05Z")
+        val expected = listOf(null, null, instant, whole, whole, null, null)
+        IntStream.range(0, 256).parallel().forEach {
+            val index = it % inputs.size
+            assertEquals(expected[index], SchoolEventsSourceStatus.date(inputs[index]))
+        }
     }
 }

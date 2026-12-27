@@ -78,9 +78,33 @@ class FileCheckRunTest {
             status(Stage.succeeded, request = UUID.randomUUID()),
         )
         for (other in others) assertEquals(Outcome.Pending, run(Source.exam).update(mapOf(Source.exam to other)).outcome(Source.exam))
-        val replaced = run(Source.exam).update(mapOf(Source.exam to status(Stage.acquiring, false, Reason.selection, UUID.randomUUID())))
+        val foreign = status(Stage.acquiring, false, Reason.selection, UUID.randomUUID())
+        assertEquals(Outcome.Pending, run(Source.exam).update(mapOf(Source.exam to foreign)).outcome(Source.exam))
+        val acquiring = status(Stage.acquiring, false, Reason.selection)
+        val waiting = run(Source.exam).adopt(mapOf(Source.exam to FileCheckOperation(operation, start, selection = true)))
+            .update(mapOf(Source.exam to acquiring))
+        assertEquals(Outcome.Running(Stage.acquiring), waiting.outcome(Source.exam))
+        assertFalse(waiting.isFinished)
+        val accepted = status(Stage.succeeded, reason = Reason.selection).copy(acquiredThisAttempt = true)
+        val replaced = waiting.update(mapOf(Source.exam to accepted))
         assertEquals(Outcome.Replaced, replaced.outcome(Source.exam))
         assertEquals(Tone.neutral, replaced.resultTone)
+    }
+
+    @Test
+    fun onlyACommittedSelectionCanReplaceTheFile() {
+        val source = Source.changes
+        val selection = run(source).adopt(mapOf(source to FileCheckOperation(operation, start, selection = true)))
+        for (stage in listOf(Stage.access, Stage.acquiring, Stage.parsing, Stage.timedOut, Stage.queued)) {
+            val current = status(stage, finished = false, reason = Reason.selection)
+            assertEquals(Outcome.Running(stage), selection.update(mapOf(source to current)).outcome(source))
+        }
+        for (stage in listOf(Stage.failed, Stage.cancelled, Stage.timedOut)) {
+            val failed = status(stage, reason = Reason.selection)
+            assertEquals(Outcome.WaitingForPrevious, selection.update(mapOf(source to failed)).outcome(source))
+        }
+        val saved = status(Stage.failed, reason = Reason.selection).copy(acquiredThisAttempt = true)
+        assertEquals(Outcome.Replaced, selection.update(mapOf(source to saved)).outcome(source))
     }
 
     @Test

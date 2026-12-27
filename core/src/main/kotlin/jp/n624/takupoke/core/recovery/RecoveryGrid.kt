@@ -19,8 +19,10 @@ internal class RecoveryGrid(
     private val dividers = specialPage?.let { SpecialDividers(page, it, isReturn) }
     private var visits = 0
     private val byHeight: List<Int> by lazy {
-        visit(page.glyphs.size)
-        page.glyphs.indices.sortedBy { page.glyphs[it].cy }
+        page.glyphs.indices.sortedWith { a, b ->
+            visit()
+            page.glyphs[a].cy.compareTo(page.glyphs[b].cy)
+        }
     }
     private val baselines = HashMap<PDFBox, List<Double>?>()
 
@@ -120,8 +122,13 @@ internal class RecoveryGrid(
         return dividers.cell(x, cell)
     }
 
+    fun contentBox(x: Double, y: Double, contentTop: Double?): PDFBox {
+        val part = lessonBox(x, y)
+        return if (contentTop != null && part.top < contentTop) part.copy(top = contentTop) else part
+    }
+
     /** Every lesson cell inside the identified class rows and period columns; notes elsewhere cannot set the field positions. */
-    fun lessonBoxes(rows: List<PDFBox>, columns: List<Double>): List<PDFBox> {
+    fun lessonBoxes(rows: List<PDFBox>, columns: List<Double>, contentTop: Double?): List<PDFBox> {
         val boxes = LinkedHashSet<PDFBox>()
         for (row in rows) {
             for (x in columns) {
@@ -131,7 +138,7 @@ internal class RecoveryGrid(
                 }.map { it.y1 }.distinct().sorted()
                 for ((top, bottom) in (listOf(row.top) + cuts + row.bottom).zipWithNext()) {
                     if (bottom - top < 2) continue
-                    val cell = lessonBox(x, (top + bottom) / 2)
+                    val cell = contentBox(x, (top + bottom) / 2, contentTop)
                     if (cell.top < row.top - 0.8 || cell.bottom > row.bottom + 0.8) throw ambiguous(Stage.gridCell)
                     boxes += cell
                     if (boxes.size > 10_000) throw overLimit()
@@ -150,8 +157,11 @@ internal class RecoveryGrid(
         if (lines.size == 3) return lines
         if (lines.isEmpty() || lines.size > 3) throw ambiguous(Stage.lessonLines)
         val height = box.bottom - box.top
+        val seen = HashSet<PDFBox>()
         val references = referenceBoxes.mapNotNull { other ->
             visit()
+            if (!seen.add(other)) return@mapNotNull null
+            if (seen.size > 10_000) throw PDFParseError(Code.limit, stage = Stage.gridCell)
             if (abs(other.bottom - other.top - height) < 0.5) baselines(other) else null
         }
         val rows = rows(glyphs(box))

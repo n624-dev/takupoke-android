@@ -43,10 +43,17 @@ class PDF239DisplayTransform(
 }
 
 /** Collects the painted rules of a page, drawn either as strokes or as thin filled rectangles. */
-class PDF239PathReader(private val transform: PDF239DisplayTransform, private val check: () -> Unit = {}) {
+class PDF239PathReader(
+    private val transform: PDF239DisplayTransform,
+    /** Also reads a divider that is drawn as a row of small filled squares. */
+    private val dottedRules: Boolean = false,
+    private val check: () -> Unit = {},
+) {
     private var ctm = PDF239TextMatrix()
     private val stack = ArrayDeque<PDF239TextMatrix>()
     private val paths = mutableListOf<MutableList<PDFPoint>>()
+    private val dots = PDFDottedRules(::consumePaintWork)
+    private val dottedRows = mutableListOf<PDFDottedRules.Row>()
     private val rules = mutableListOf<PDFRule>()
     private val foundArrows = mutableListOf<PDFArrow>()
     private var operations = 0
@@ -57,7 +64,14 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
     /** The path under construction, in displayed coordinates. */
     val currentPath: List<List<PDFPoint>> get() = paths
 
-    fun operation(name: String, numbers: List<Double> = emptyList(), clip: PDFBox? = null, strokeRadius: Double = 0.0) {
+    /** Without [certainClip], [clip] is only the outline of the visible area. */
+    fun operation(
+        name: String,
+        numbers: List<Double> = emptyList(),
+        clip: PDFBox? = null,
+        strokeRadius: Double = 0.0,
+        certainClip: Boolean = true,
+    ) {
         operations += 1
         if (operations > 1_000_000) throw PDFParseError(Code.limit, branch = Branch.b353)
         if (operations % 128 == 0) check()
@@ -82,16 +96,16 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
             "c", "v", "y" -> paths.lastOrNull()?.clear()
             "h" -> close()
             "n" -> paths.clear()
-            "S" -> paint(fill = false, stroke = true, clip, strokeRadius)
+            "S" -> paint(fill = false, stroke = true, clip, strokeRadius, certainClip)
             "s" -> {
                 close()
-                paint(fill = false, stroke = true, clip, strokeRadius)
+                paint(fill = false, stroke = true, clip, strokeRadius, certainClip)
             }
-            "f", "F", "f*" -> paint(fill = true, stroke = false, clip, strokeRadius)
-            "B", "B*" -> paint(fill = true, stroke = true, clip, strokeRadius)
+            "f", "F", "f*" -> paint(fill = true, stroke = false, clip, strokeRadius, certainClip)
+            "B", "B*" -> paint(fill = true, stroke = true, clip, strokeRadius, certainClip)
             "b", "b*" -> {
                 close()
-                paint(fill = true, stroke = true, clip, strokeRadius)
+                paint(fill = true, stroke = true, clip, strokeRadius, certainClip)
             }
         }
     }
@@ -155,7 +169,7 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
         return PDFBox(path.minOf { it.x }, path.minOf { it.y }, path.maxOf { it.x }, path.maxOf { it.y })
     }
 
-    private fun paint(fill: Boolean, stroke: Boolean, clip: PDFBox?, strokeRadius: Double) {
+    private fun paint(fill: Boolean, stroke: Boolean, clip: PDFBox?, strokeRadius: Double, certainClip: Boolean) {
         check()
         val boxes = if (fill) paths.map { bounds(it) } else emptyList()
         if (fill) collectArrows(boxes)
@@ -169,7 +183,38 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
                 line(path[point - 1], path[point], clip, strokeRadius)
             }
         }
+        if (dottedRules && fill) dottedFill(boxes.filterNotNull(), clip, certainClip)
         paths.clear()
+    }
+
+    /** Which rows are dividers is only known at the end of the page. A clip across a row matters only for a divider. */
+    private fun dottedFill(boxes: List<PDFBox>, clip: PDFBox?, certainClip: Boolean) {
+        for (row in dots.rows(boxes)) {
+            val rule = row.rule
+            val vertical = rule.vertical
+            val start = maxOf(if (vertical) rule.y1 else rule.x1, if (vertical) clip?.top ?: rule.y1 else clip?.left ?: rule.x1)
+            val end = minOf(if (vertical) rule.y2 else rule.x2, if (vertical) clip?.bottom ?: rule.y2 else clip?.right ?: rule.x2)
+            if (end - start <= 0.1) continue
+            val centre = if (vertical) rule.x1 else rule.y1
+            val low = if (vertical) clip?.left ?: centre else clip?.top ?: centre
+            val high = if (vertical) clip?.right ?: centre else clip?.bottom ?: centre
+            if (clip != null && (centre + row.reach <= low || centre - row.reach >= high)) continue
+            dottedRows += PDFDottedRules.Row(
+                if (vertical) PDFRule(centre, start, centre, end) else PDFRule(start, centre, end, centre),
+                row.reach,
+                uncertain = !certainClip || centre < low || centre > high,
+            )
+            if (dottedRows.size > 100_000) throw PDFParseError(Code.limit, branch = Branch.b351)
+        }
+    }
+
+    /** All rules of the page, with its dotted dividers. */
+    fun finish(): List<PDFRule> {
+        val dividers = dots.dividers(dottedRows, rules)
+        if (dividers.any { it.uncertain }) {
+            throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b010)
+        }
+        return rules + dividers.map { it.rule }
     }
 
     /** Thin painted rectangles form the grid; broad fills are backgrounds. */

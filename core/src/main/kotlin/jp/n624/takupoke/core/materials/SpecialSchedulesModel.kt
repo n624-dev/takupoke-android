@@ -52,7 +52,7 @@ data class SpecialSchedulesModelState(
     val wasPartiallyRecovered: Boolean get() = operation.wasPartiallyRecovered
 
     val availability: SpecialScheduleAvailability
-        get() = SpecialScheduleAvailability(ready, busy, failed, sources, records, acquisitionAttempts)
+        get() = SpecialScheduleAvailability(operation.savedFilesAvailable, busy, failed, sources, records, acquisitionAttempts)
 }
 
 /**
@@ -92,7 +92,7 @@ class SpecialSchedulesModel(
     override fun project(worker: SpecialScheduleStore): Projection {
         val display = worker.displayableRecords()
         fun urls(kinds: Collection<SpecialScheduleKind>, url: (SpecialScheduleKind) -> File?) =
-            kinds.mapNotNull { kind -> url(kind)?.let { kind to it } }.toMap()
+            kinds.mapNotNull { kind -> url(kind)?.takeIf { it.isFile }?.let { kind to it } }.toMap()
         return Projection(
             display, worker.sources, worker.acquisitionAttempts, urls(SpecialScheduleKind.entries, worker::selectedURL),
             urls(display.records.keys, worker::savedURL),
@@ -129,7 +129,7 @@ class SpecialSchedulesModel(
 
     override fun outdatedAnalyses(worker: SpecialScheduleStore): Map<Source, SpecialScheduleKind> =
         worker.records.filter { (kind, record) ->
-            record.analysis.recovery == null && record.analysis.version < SpecialScheduleAnalysis.parserVersion &&
+            MaterialRecovery.outdated(record.analysis) &&
                 record.failedUpgradeVersion != SpecialScheduleAnalysis.parserVersion &&
                 (record.digest != worker.sources[kind]?.digest || needsAnalysis(worker, kind))
         }.keys.associateBy { it.source }
@@ -157,12 +157,13 @@ class SpecialSchedulesModel(
         kind: SpecialScheduleKind?,
         success: String?,
         succeeded: () -> Unit = {},
+        onStart: () -> Unit = {},
         work: (SpecialScheduleStore, AcquisitionControl) -> Unit,
     ) {
         if (operation.busy || isRetired) return
         reportedKind = kind
         mutableState.update { it.copy(returnPositions = null) }
-        perform(success, succeeded = { succeeded() }) { store, control ->
+        perform(success, succeeded = { succeeded() }, onStart = onStart) { store, control ->
             control.check()
             work(store, control)
         }
@@ -174,7 +175,9 @@ class SpecialSchedulesModel(
         select(selection, kind, finished)
 
     override fun startSelection(kind: SpecialScheduleKind, selection: ScopedMaterialSelection): Boolean {
-        start(kind, tr("%@を解析して保存しました。", kind.title)) { store, control ->
+        start(
+            kind, tr("%@を解析して保存しました。", kind.title), onStart = { bindChecks(setOf(kind.source), selection = true) },
+        ) { store, control ->
             pipeline(store, kind, FilePipeline.Reason.selection, control) { isolated, inner ->
                 acquire(isolated, kind, selection.url, null, inner, requestID = selection.requestID)
                 analyze(isolated, kind, inner)
@@ -212,13 +215,15 @@ class SpecialSchedulesModel(
     }
 
     override fun refresh(kind: SpecialScheduleKind) {
-        if (!operation.ready || isRetired || mutableState.value.sources[kind]?.grant == null || defersRefresh(kind)) return
+        if (!operation.savedFilesAvailable || isRetired || mutableState.value.sources[kind]?.grant == null || defersRefresh(kind)) return
         start(null, tr("%@を再取得して解析しました。", kind.title)) { store, control ->
             refreshSelectedFiles(store, setOf(kind.source), control, FilePipeline.Reason.manual, force = true)
         }
     }
 
-    override fun startCheck(requested: Set<Source>) = start(null, tr("選択済みファイルの更新を確認しました。")) { store, control ->
+    override fun startCheck(requested: Set<Source>) = start(
+        null, tr("選択済みファイルの更新を確認しました。"), onStart = { bindChecks(requested) },
+    ) { store, control ->
         refreshSelectedFiles(store, requested, control, FilePipeline.Reason.manual)
     }
 
@@ -240,7 +245,7 @@ class SpecialSchedulesModel(
 
     // Removing
 
-    fun canRemoveSelection(kind: SpecialScheduleKind): Boolean = operation.ready && !operation.busy && !isRetired &&
+    fun canRemoveSelection(kind: SpecialScheduleKind): Boolean = operation.savedFilesAvailable && !operation.busy && !isRetired &&
         kind in mutableState.value.sources && !files.pipeline.isRecovering(kind.source)
 
     /** Deletes this app's copy, its analysis and the permission. The original stays where it is. */
@@ -298,7 +303,7 @@ class SpecialSchedulesModel(
             budgetStartedAt = started,
             expectedIntent = control.intentSnapshot[source],
             commit = { outcome, ticket ->
-                store.acceptPipeline(outcome.store, kind, expected, ticket, files.currentPeriod())
+                storing { store.acceptPipeline(outcome.store, kind, expected, ticket, files.currentPeriod()) }
                 outcome.acquired.forEach(control::recordProviderAcquisition)
                 outcome.failure?.let { throw it }
             },
@@ -399,7 +404,7 @@ class SpecialSchedulesModel(
     private fun needsAnalysis(store: SpecialScheduleStore, kind: SpecialScheduleKind): Boolean {
         val source = store.sources[kind] ?: return false
         val saved = store.records[kind]?.takeIf { MaterialRecovery.trustsAcquisitionCache(it.analysis, source.digest) }
-        val lacksClocks = kind == SpecialScheduleKind.exam && source.failure == null && saved?.digest == source.digest &&
+        val lacksClocks = kind == SpecialScheduleKind.exam && source.failure?.isTerminal != true && saved?.digest == source.digest &&
             saved.analysis.consecutiveTimes == null && saved.analysis.recoveredExamClockEvidence == null
         return lacksClocks || PDFParseAttempt.needsAnalysis(
             digest = source.digest, parserVersion = SpecialScheduleAnalysis.parserVersion, analysisDigest = saved?.digest,

@@ -58,7 +58,7 @@ internal fun ApplicationData.widgetSources(): WidgetSnapshotSources {
     val lessonTimes = times.state.value
     val cards = countdown.state.value
     return WidgetSnapshotSources(
-        scheduleReady = regular.ready && !regular.busy && special.ready && !special.busy,
+        scheduleReady = regular.operation.widgetReady && special.operation.widgetReady,
         countdownsLoaded = cards.storageState != CountdownState.StorageState.unloaded,
         namesSettled = names.ready || names.failed,
         timesSettled = lessonTimes.ready || lessonTimes.failed,

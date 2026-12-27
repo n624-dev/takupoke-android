@@ -52,6 +52,11 @@ internal class DocumentReads {
         }
     }
 
+    fun discardPending(url: String) {
+        val state = states[url] ?: return
+        synchronized(state) { state.gate.discardPendingRead() }
+    }
+
     fun ended(url: String) {
         val state = state(url)
         synchronized(state) { state.gate.readFailed() }
@@ -84,9 +89,10 @@ internal class SelectedFileObservation(
     private val events: ObservationEvents,
 ) : SelectedFileObserving {
     private val url = source.bookmark
-    private val lock = Any()
+    // Serialize the version decision with invalidation, never the provider query.
+    private val lock = events
     private var stopped = false
-    private var waiting = false
+    private var waiting: ObservationEvents.Change? = null
     private var observer: ContentObserver? = null
 
     override fun start() = threads.execute {
@@ -98,7 +104,10 @@ internal class SelectedFileObservation(
     private fun register(): Boolean {
         val address = url ?: return false
         val created = object : ContentObserver(null) {
-            override fun onChange(selfChange: Boolean) = threads.execute(::check)
+            override fun onChange(selfChange: Boolean) {
+                val change = events.changed
+                threads.execute { check(change) }
+            }
         }
         return runCatching {
             resolver.registerContentObserver(Uri.parse(address), false, created)
@@ -106,21 +115,33 @@ internal class SelectedFileObservation(
         }.isSuccess
     }
 
-    private fun check() {
+    private fun check(change: ObservationEvents.Change) {
         val address = url ?: return
-        if (synchronized(lock) { stopped }) return
+        if (synchronized(lock) { stopped || events.changed !== change }) return
         // A failed query says nothing about the contents. The read that follows reports the problem.
         val version = runCatching { resolver.describe(Uri.parse(address)).version }.getOrNull()
-        val delay = reads.delayBeforeRead(address, version) ?: return
-        if (delay == 0L) {
-            if (!synchronized(lock) { stopped }) events.changed()
-            return
+        val delay = synchronized(lock) {
+            if (stopped || events.changed !== change) return
+            val delay = reads.delayBeforeRead(address, version) ?: return
+            if (delay > 0) {
+                if (waiting === change) return
+                waiting = change
+            }
+            delay
         }
-        val schedule = synchronized(lock) { !waiting.also { waiting = true } }
-        if (schedule) timer.schedule({
-            synchronized(lock) { waiting = false }
-            threads.execute(::check)
+        if (delay == 0L) change()
+        else timer.schedule({
+            synchronized(lock) {
+                if (waiting !== change) return@schedule
+                waiting = null
+            }
+            threads.execute { check(change) }
         }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    override fun discardPendingChanges() {
+        waiting = null
+        url?.let(reads::discardPending)
     }
 
     override fun stop() {

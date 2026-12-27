@@ -72,19 +72,33 @@ internal class CountdownEvaluation(
                 if (year in index.completeYears) CountdownAvailability.noExam else CountdownAvailability.missingYear
             return CountdownEvaluated(CountdownAutomaticCards(listOf(placeholder(automatic, availability))), emptyList())
         }
-        val cards = candidates.map { event ->
-            val evidence = evidence(event.reference.year)
-            CountdownCard(
-                automatic.id, event.dates.title, event.dates, automatic.preferences, evidence.availability,
-                reference = event.reference,
-                examProgress = progress(
-                    CountdownExamProgressKey.School(event.reference), event.dates.start, event.dates.start,
-                    automatic.customOrigins.orEmpty(),
-                ),
-                publicSourceFreshUntil = evidence.freshUntil,
-            )
-        }
+        val cards = candidates.map { schoolCard(automatic, it) }
         return CountdownEvaluated(CountdownAutomaticCards(cards, fixedReferences), candidates)
+    }
+
+    /** Earlier days belong only to the widget snapshot, never to today's cards or reminders. */
+    fun earlierExams(automatic: CountdownAutomatic, first: LocalDate): List<CountdownCard> {
+        if (!automatic.enabled || first >= today) return emptyList()
+        if (automatic.mode == CountdownExamMode.school) {
+            return index.events.filter { it.tag == "テスト" && it.dates.end >= first && it.dates.end < today }
+                .map { schoolCard(automatic, it) }
+        }
+        return selectedClassCards(automatic, inputs.selection, inputs.exams, inputs.loadedPeriod, today, now) {
+            it >= first && it < today && SchoolDataPeriod(it) == inputs.loadedPeriod
+        }.filter { it.dates != null }
+    }
+
+    private fun schoolCard(automatic: CountdownAutomatic, event: CountdownPublicEvent): CountdownCard {
+        val evidence = evidence(event.reference.year)
+        return CountdownCard(
+            automatic.id, event.dates.title, event.dates, automatic.preferences, evidence.availability,
+            reference = event.reference,
+            examProgress = progress(
+                CountdownExamProgressKey.School(event.reference), event.dates.start, event.dates.start,
+                automatic.customOrigins.orEmpty(),
+            ),
+            publicSourceFreshUntil = evidence.freshUntil,
+        )
     }
 
     private fun withClassProgress(card: CountdownCard, classProgress: CountdownClassProgress?): CountdownCard {

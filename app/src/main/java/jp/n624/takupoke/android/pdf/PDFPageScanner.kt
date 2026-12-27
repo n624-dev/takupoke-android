@@ -47,11 +47,11 @@ internal class PDFPageScanner(
 ) {
     private data class PageState(
         val visible: PDFBox?, val fillAlpha: Double = 1.0, val strokeAlpha: Double = 1.0, val lineWidth: Double = 1.0,
-        val rectangularClip: Boolean = true,
+        val rectangularClip: Boolean = true, val dashed: Boolean = false,
     )
 
     private val text = PDF239TextGeometry(keepSpaces = forRecovery, lenient = !timetable, check = check)
-    private val paths = PDF239PathReader(transform, check)
+    private val paths = PDF239PathReader(transform, dottedRules = !timetable, check = check)
     private val visibility = if (forRecovery) PDFPaintVisibility(check) else null
     private val fonts = mutableMapOf<String, PDFDrawnFont>()
     private val widths = FontWidthBudget()
@@ -81,7 +81,9 @@ internal class PDFPageScanner(
         val glyphs = text.finish().map(transform::glyph)
         visibility?.validate()
         if (glyphs.isEmpty() || paths.lines.isEmpty()) throw PDFParseError(Code.unreadable, branch = Branch.b408)
-        val layout = PDFPageLayout(transform.width, transform.height, glyphs, paths.lines, paths.arrows)
+        val layout = PDFPageLayout(
+            transform.width, transform.height, glyphs, paths.finish(), paths.arrows, visibility?.inkAreas().orEmpty(),
+        )
         if (forRecovery) layout.requireVisibleBounds(check)
         return layout
     }
@@ -91,12 +93,16 @@ internal class PDFPageScanner(
         if (name == "Do" || forRecovery && name in embedded) {
             throw PDFParseError(Code.unsupported, stage = Stage.vectorObjects, branch = Branch.b343)
         }
-        PDF239TextGeometry.operands(name)?.let { text.operation(name, textNumbers(operands, it)) }
+        val textCount = PDF239TextGeometry.operands(name)
+        if (textCount != null) text.operation(name, textNumbers(operands, textCount))
         PDF239PathReader.operands(name)?.let { count ->
             val numbers = numbers(operands, count) ?: throw PDFParseError(Code.unreadable, branch = Branch.b352)
             path(name, numbers)
         }
         val colours = visibility?.operands(name)
+        if (visibility != null && textCount == null && (colours != null || name == "cs" || name == "CS" || name == "d")) {
+            text.countOperation()
+        }
         if (visibility != null && colours != null) {
             val numbers = numbers(operands, colours)
                 ?: throw PDFParseError(Code.unsupported, stage = Stage.paintVisibility, branch = Branch.b019)
@@ -120,6 +126,7 @@ internal class PDFPageScanner(
                 show(string(operands, Branch.b281))
             }
             "gs" -> graphicsState(resource("ExtGState", name(operands)))
+            "d" -> if (forRecovery) dash(operands.getOrNull(0), operands.getOrNull(1))
             "w" -> lineWidth(textNumbers(operands, 1)[0])
             "W", "W*" -> clipping = true
             "BMC", "BDC" -> beginMarkedContent(name, operands)
@@ -173,7 +180,10 @@ internal class PDFPageScanner(
     private fun show(string: COSString) {
         val bytes = string.bytes
         if (bytes.size > 200_000) throw PDFParseError(Code.limit, branch = Branch.b284)
-        if (bytes.isEmpty()) return
+        if (bytes.isEmpty()) {
+            check()
+            return
+        }
         val first = text.glyphs.size
         text.show(bytes)
         for (index in first until text.glyphs.size) requireVisible(transform.glyph(text.glyphs[index]))
@@ -185,6 +195,7 @@ internal class PDFPageScanner(
         val mode = text.state.rendering
         // Later modes paint nothing or clip to the outlines of the letters.
         if (mode > 2) throw unsupportedText(Branch.b312)
+        if (forRecovery && mode != 0 && state.dashed) throw unsupportedDash(Branch.b208)
         val opaque = mode != 1 && state.fillAlpha > 0 || mode != 0 && state.strokeAlpha > 0
         if (!opaque) throw unsupportedText(Branch.b279)
         val box = PDFBox(glyph.x, glyph.y, glyph.x + glyph.width, glyph.y + glyph.height)
@@ -207,11 +218,12 @@ internal class PDFPageScanner(
         val visible = state.visible
         if (visibility != null && name != "n") {
             if (visible == null) throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b010)
+            if (state.dashed && name !in fillOnly && shapes.isNotEmpty()) throw unsupportedDash(Branch.b121)
             visibility.paths(shapes, name !in strokeOnly, name !in fillOnly, text.state.ctm.strokeScale, curved, visible)
         }
         val priorRules = paths.lines.size
         if (visible == null) paths.operation("n")
-        else paths.operation(name, numbers, visible, state.lineWidth * text.state.ctm.strokeScale / 2)
+        else paths.operation(name, numbers, visible, state.lineWidth * text.state.ctm.strokeScale / 2, state.rectangularClip)
         if (!state.rectangularClip && paths.lines.size != priorRules) {
             throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b020)
         }
@@ -248,12 +260,32 @@ internal class PDFPageScanner(
         state = state.copy(lineWidth = width)
     }
 
+    private fun unsupportedDash(branch: Branch) = PDFParseError(Code.unsupported, stage = Stage.paintVisibility, branch = branch)
+
+    private fun dash(pattern: COSBase?, phase: COSBase?) {
+        fun valid(value: COSBase?) = (value as? COSNumber)?.doubleValue()?.let { it.isFinite() && it >= 0 } == true
+        if (pattern !is COSArray) throw unsupportedDash(Branch.b070)
+        if (pattern.size() > 256 || !valid(phase)) throw unsupportedDash(Branch.b011)
+        var positive = false
+        for (index in 0 until pattern.size()) {
+            val length = pattern.getObject(index) as? COSNumber ?: throw unsupportedDash(Branch.b012)
+            if (!valid(length)) throw unsupportedDash(Branch.b012)
+            if (length.doubleValue() > 0) positive = true
+        }
+        if (pattern.size() > 0 && !positive) throw unsupportedDash(Branch.b013)
+        state = state.copy(dashed = positive)
+    }
+
     private fun graphicsState(entry: COSDictionary) {
         val fill = entry.number("ca", state.fillAlpha)
         val stroke = entry.number("CA", state.strokeAlpha)
         val changesText = if (timetable) listOf("Font", "SMask", "TR", "TR2") else listOf("Font")
         if (changesText.any { entry.value(it) != null }) throw unsupportedText(Branch.b278)
         if (forRecovery) {
+            entry.value("D")?.let {
+                if (it !is COSArray || it.size() != 2) throw unsupportedDash(Branch.b065)
+                dash(it.getObject(0), it.getObject(1))
+            }
             val mask = entry.value("SMask")
             if (mask != null && (mask as? COSName)?.name != "None") throw unsupportedText(Branch.b278)
             if (!hasNormalBlendMode(entry)) throw unsupportedText(Branch.b279)
@@ -276,6 +308,15 @@ internal class PDFPageScanner(
         markedContent += 1
         if (markedContent > 64) throw PDFParseError(Code.limit, branch = Branch.b021)
         val tag = operands.getOrNull(operands.size - if (name == "BDC") 2 else 1) as? COSName
+        if (forRecovery && name == "BDC") {
+            val properties = when (val value = operands.lastOrNull()) {
+                is COSName -> (page.resources?.cosObject?.value("Properties") as? COSDictionary)?.value(value.name)
+                else -> value
+            }
+            if (properties !is COSDictionary || properties.value("ActualText") != null) {
+                throw PDFParseError(Code.unsupported, stage = Stage.contentTags, branch = Branch.b028)
+            }
+        }
         if (tag?.name != "OC") return
         val key = (operands.last() as? COSName)?.name
         val group = key?.let { (page.resources?.cosObject?.value("Properties") as? COSDictionary)?.value(it) } as? COSDictionary

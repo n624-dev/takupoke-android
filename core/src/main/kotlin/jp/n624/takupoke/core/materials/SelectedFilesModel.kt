@@ -30,16 +30,35 @@ data class FileOperationState(
     /** The user stopped automatic checks until the app is opened again (iOS: `fileRefreshQueue.suspended`). */
     val automaticChecksSuspended: Boolean = false,
     val pendingUpgrades: Set<Source> = emptySet(),
+    /** Explicit stop for this opening, independent of later operations on other files. */
+    val upgradesStopped: Boolean = false,
 ) {
+    // Retry remains available even when we can already show the saved results.
+    val savedFilesAvailable: Boolean get() = ready || (upgradesStopped && pendingUpgrades.isNotEmpty())
+    val widgetReady: Boolean get() = ready && !busy && pendingUpgrades.isEmpty()
+
     // A cancelled opening offers Retry, but has not established a document failure.
     val documentFailed: Boolean get() = failed && !lastOperationWasCancelled && pendingUpgrades.isEmpty()
     val countdownReady: Boolean get() = ready && Source.changes !in pendingUpgrades && Source.exam !in pendingUpgrades
 }
 
 /** The files of one manual check: those started now, and those that wait for an earlier operation first. */
-data class FileCheckRequest(val requested: Set<Source>, val deferred: Set<Source>)
+class FileCheckRequest internal constructor(
+    val requested: Set<Source>,
+    val deferred: Set<Source>,
+    internal val checks: Map<Source, FileCheck>,
+)
 
-data class FileCheckOperation(val id: UUID, val startedAt: Instant)
+/** One consumer, even when several checks share the same queued read. Main thread only. */
+internal class FileCheck(val source: Source) {
+    var operation: FileCheckOperation? = null
+    var queued = true
+}
+
+class FileCheckOperation(val id: UUID, val startedAt: Instant, val selection: Boolean = false) {
+    @Volatile
+    internal var result: FilePipeline.Status? = null
+}
 
 /**
  * The operations both file models have in common. One operation runs at a time; selections and manual checks made
@@ -69,34 +88,37 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private val cancelledSelections = mutableListOf<Pair<SelectionCompletion, Deferred<Boolean>>>()
     private val failedCancellations = mutableListOf<SelectionCompletion>()
     private val pendingManualRefresh = linkedSetOf<Kind>()
-    private val pendingManualChecks = linkedSetOf<Kind>()
+    private val checks = mutableListOf<FileCheck>()
+    private val selections = mutableMapOf<Source, FileCheckOperation>()
     private val fileRefreshQueue = FileRefreshQueue(files.preferences?.boolean("$queueName.automaticChecksPaused"))
 
     val fileMonitor: SelectedFileMonitor = SelectedFileMonitor(
         files.scope, files.diagnostics, files.observe, files.waitForRegistration,
         registrationChanged = {
-            if (!retired) {
-                runPendingSelection()
-                runPendingFileRefresh()
-            }
+            if (!retired) resumeChecks()
         },
         changed = { id ->
-            if (!operation.cancellationRequested) {
+            if (!operation.cancellationRequested && !(operation.upgradesStopped && id in operation.pendingUpgrades)) {
                 fileRefreshQueue.request(id)
                 runPendingFileRefresh()
             }
         },
     )
 
-    /** The operation each manual check last started per file, so a check knows which pipeline requests are its own. */
+    /** The most recently dispatched manual operation per file, for diagnostics. */
     var checkOperations: Map<Source, FileCheckOperation> = emptyMap()
         private set
 
     /** The operation that is running now, if any. */
     val currentOperationID: UUID? get() = if (operation.busy) control?.operationID else null
     internal val isBusy: Boolean get() = operation.busy
-    internal val pendingChecks: Set<Source> get() = pendingManualChecks.map(::source).toSet()
     protected val isRetired: Boolean get() = retired
+    protected open val postponedChecks: Set<Source> get() = emptySet()
+
+    protected fun resumeChecks() {
+        runPendingSelection()
+        runPendingFileRefresh()
+    }
 
     init {
         files.register(this)
@@ -152,8 +174,15 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     private val needsLoad: Boolean
         get() = (!operation.ready && pendingLoad.isEmpty()) || operation.pendingUpgrades.any { it !in pendingLoad }
 
+    fun loadAutomatically() {
+        if (!operation.upgradesStopped) loadIfNeeded()
+    }
+
+    /** Explicit retry, including when the original provider is no longer available. */
     fun loadIfNeeded() {
-        if (!operation.busy && !retired && needsLoad) load()
+        if (operation.busy || retired || !needsLoad) return
+        if (operation.upgradesStopped) operation = operation.copy(upgradesStopped = false)
+        load()
     }
 
     internal fun grantsInUse(completed: Map<Source, FilePipeline.Status>): Set<String>? {
@@ -168,8 +197,17 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     protected fun select(selection: ScopedMaterialSelection, kind: Kind, finished: SelectionCompletion = { null }) {
         if (retired) return
         files.protectGrant(selection.url)
-        files.pipeline.cancel(source(kind))
+        // Detach before invalidating even a reservation that has not reached the provider yet.
+        val source = source(kind)
+        selections.remove(source)
+        for (check in checks.filter { it.source == source }) {
+            val result = check.operation?.result
+            if (result != null && (result.reason != FilePipeline.Reason.selection || result.acquiredThisAttempt)) continue
+            check.operation = null
+            check.queued = true
+        }
         pendingSelections.append(selection, kind, finished)
+        files.pipeline.cancel(source)
         runPendingSelection()
     }
 
@@ -182,7 +220,21 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     }
 
     private fun runPendingSelection() {
-        if (!retired && !operation.busy) pendingSelections.finishIdle { files.pipeline.isRecovering(source(it)) }
+        if (retired || operation.busy) return
+        // A retry still owns its source after the model becomes idle.
+        val active = files.pipeline.activeSources
+        selections.keys.retainAll(active)
+        checks.removeAll { check ->
+            val bound = check.operation ?: return@removeAll false
+            if (check.source in active) return@removeAll false
+            if (bound.selection && bound.result?.acquiredThisAttempt != true) {
+                // The previous document remains. Check it once for all waiting consumers.
+                check.operation = null
+                check.queued = true
+                false
+            } else true
+        }
+        pendingSelections.finishIdle { source(it) in active }
         while (!retired) {
             val (kind, selection) = pendingSelections.take(operation.busy, ::isBlocked) ?: break
             if (startSelection(kind, selection)) return
@@ -196,9 +248,14 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             refresh(refreshed)
             return
         }
-        val checked = pendingManualChecks.firstOrNull { !fileMonitor.isRegistering(source(it)) } ?: return
-        pendingManualChecks.remove(checked)
-        checkForUpdates(checked)
+        val waiting = checks.filter { it.queued }
+        if (waiting.isEmpty()) return
+        val present = if (operation.savedFilesAvailable) selected().keys.map(::source).toSet() else emptySet()
+        for (check in waiting) if (check.source !in present) release(check)
+        val checked = kinds.keys.firstOrNull { kind ->
+            waiting.any { it.queued && it.source == source(kind) } && !blocksCheck(kind)
+        } ?: return
+        startCheck(setOf(source(checked)))
     }
 
     /** True when a new download of this file has to wait. It then starts by itself. */
@@ -210,43 +267,81 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
 
     /** Null when nothing could start. While another operation runs, the check waits instead of being dropped. */
     fun checkForUpdates(kind: Kind? = null): FileCheckRequest? {
-        if (!operation.ready || retired) return null
+        if (!operation.savedFilesAvailable || retired) return null
         val present = selected().keys
         val wanted = kinds.keys.filter { it in present && (kind == null || it == kind) }
-        val (deferred, requested) = wanted.partition { operation.busy || fileMonitor.isRegistering(source(it)) }
-        pendingManualChecks.addAll(deferred)
-        val waiting = deferred.map(::source).toSet()
-        val started = requested.map(::source).toSet()
-        if (started.isEmpty()) return if (waiting.isEmpty()) null else FileCheckRequest(emptySet(), waiting)
-        val previous = currentOperationID
-        startCheck(started)
-        val id = currentOperationID
-        if (id != null && id != previous) {
-            checkOperations = checkOperations + started.associateWith { FileCheckOperation(id, Instant.now()) }
+        if (wanted.isEmpty()) return null
+        val observation = files.pipeline.observation
+        val (deferred, requested) = wanted.partition { operation.busy || blocksCheck(it) }
+        val entries = wanted.associate { kind ->
+            val source = source(kind)
+            val check = FileCheck(source)
+            selections[source]?.takeIf { it.result == null }?.let {
+                check.operation = it
+                check.queued = false
+            }
+            // Retention can leave an old worker holding the file without a status. It cannot serve this period.
+            if (source in observation.activeSources && source !in observation.statuses && kind !in pendingSelections) {
+                check.queued = false
+            } else checks += check
+            source to check
         }
-        return FileCheckRequest(started, waiting)
+        val started = requested.map(::source).toSet()
+        if (started.isNotEmpty()) startCheck(started)
+        return FileCheckRequest(started, deferred.map(::source).toSet(), entries)
     }
 
-    /** Makes the running operation skip these files if it has not reached them yet. */
-    fun skipInCurrentOperation(sources: Set<Source>) {
-        if (operation.busy && sources.isNotEmpty()) control?.skip(sources)
+    private fun blocksCheck(kind: Kind): Boolean =
+        isBlocked(kind) || source(kind) in postponedChecks || source(kind) in selections
+
+    /** Bind before the owner queue can reserve a ticket or finish the read. */
+    protected fun bindChecks(requested: Set<Source>, selection: Boolean = false) {
+        val id = checkNotNull(currentOperationID)
+        for (source in requested) {
+            val bound = FileCheckOperation(id, Instant.now(), selection)
+            files.pipeline.bind(source, bound)
+            if (selection) selections[source] = bound else checkOperations = checkOperations + (source to bound)
+            for (check in checks.filter { it.source == source && it.queued }) {
+                check.operation = bound
+                check.queued = false
+            }
+        }
     }
 
-    /** Drops only waiting manual checks; running work and waiting selections stay. */
-    internal fun forgetPendingChecks(sources: Set<Source>) {
-        pendingManualChecks.removeAll { source(it) in sources }
+    /** Release only this consumer. A selection has an owner independent of the check. */
+    internal fun release(check: FileCheck, cancelling: Boolean = false) {
+        if (!checks.remove(check)) return
+        check.queued = false
+        val bound = check.operation
+        if (bound?.result != null) return
+        val id = check.source
+        if (cancelling && bound?.selection != true && checks.none { it.source == id }) {
+            fileRefreshQueue.discardPending(id)
+            pendingManualRefresh.removeAll { source(it) == id }
+            fileMonitor.discardPendingRefreshes(id)
+            // A deferred check can be waiting behind a retry of an earlier refresh.
+            if (bound == null) files.pipeline.cancelRefreshRetry(id)
+        }
+        if (bound == null) return
+        if (bound.selection || checks.any { it.operation === bound }) {
+            check.operation = null
+            return
+        }
+        if (!cancelling && files.pipeline.abandonTimedOutRetry(id, bound.id)) return
+        if (currentOperationID == bound.id) control?.skip(setOf(check.source))
+        files.pipeline.cancelCheck(check.source, bound.id)
     }
 
     protected fun forgetPending(kind: Kind) {
         pendingSelections.clear(kind)
         pendingManualRefresh.remove(kind)
-        pendingManualChecks.remove(kind)
+        for (check in checks.filter { it.source == source(kind) && it.queued }) release(check)
         fileRefreshQueue.discardPending(source(kind))
     }
 
     private fun runPendingFileRefresh() {
         val requested = fileRefreshQueue.take(
-            operation.ready && !retired, operation.busy, files.pipeline.activeSources + fileMonitor.blockedSources,
+            operation.ready && !retired, operation.busy, files.pipeline.activeSources + fileMonitor.blockedSources + postponedChecks,
         )
         if (requested.isNotEmpty()) startAutomaticRefresh(requested)
     }
@@ -287,7 +382,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         val current = files.pipeline.observation.restricting(sources)
         if (pendingLoad.any { it !in current.activeSources }) {
             pendingLoad = emptySet()
-            load()
+            loadAutomatically()
             return
         }
         val previous = pipelineObservation
@@ -299,8 +394,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
             // Retention cleared the old ticket's status, so its exit has no completion to project.
             files.releaseUnusedGrants()
         }
-        runPendingSelection()
-        runPendingFileRefresh()
+        resumeChecks()
     }
 
     /** A retried job finishes without a running operation, so its result is read again here. */
@@ -317,7 +411,9 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                     apply(projection)
                     if (waiting != pending) {
                         pendingLoad = pendingLoad intersect waiting
-                        operation = operation.copy(pendingUpgrades = waiting)
+                        operation = operation.copy(
+                            pendingUpgrades = waiting, upgradesStopped = operation.upgradesStopped && waiting.isNotEmpty(),
+                        )
                     }
                     projectedCompletions = outcomes
                     updateFileMonitoring(claimMonitorRegistrations(outcomes))
@@ -358,6 +454,7 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         success: String?,
         completion: ((Boolean) -> Unit)? = null,
         succeeded: (Projection) -> Unit = {},
+        onStart: () -> Unit = {},
         work: (Worker, AcquisitionControl) -> Unit,
     ) {
         if (operation.busy || retired) {
@@ -373,17 +470,21 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
         val captured = generation
         val control = AcquisitionControl(files.provider, files.pipeline.intentSnapshot, files.currentPeriod())
         this.control = control
+        onStart()
         pendingPipelineRequest = null
         // Jobs and their retries can finish after foreground monitoring stops.
         observePipeline()
         queue.async {
             val result = runCatching { work(worker ?: open().also { worker = it }, control) }
-            // Foreground activation retries an interrupted upgrade before using the old analyses.
             val interrupted = result.exceptionOrNull()?.let(FileOperationOutcome::isCancellation) == true
-            val projection = if (opening && interrupted) null else worker?.let { value -> runCatching { project(value) }.getOrNull() }
+            val projection = worker?.let { value -> runCatching { project(value) }.getOrNull() }
             val deferred = control.deferredUpgrades?.takeUnless { interrupted }
-            val remaining = if (projection != null) remainingUpgrades(pending) else pending
-            val waiting = remaining + deferred.orEmpty()
+            // Cancellation can precede upgradeStored or stop its loop before later files are visited.
+            val remaining = when {
+                projection == null -> pending
+                opening && interrupted -> remainingUpgrades(sources)
+                else -> remainingUpgrades(pending)
+            }
             val recovered = worker?.let(::wasPartiallyRecovered) == true
             val outcomes = files.pipeline.observation
             files.scope.launch {
@@ -391,15 +492,22 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
                 if (retired || generation != captured) {
                     completion?.invoke(false)
                 } else {
-                    if (projection != null) {
+                    // A system interruption leaves the opening to the next activation.
+                    val resumeOpening = opening && interrupted && !operation.upgradesStopped
+                    val waiting = if (resumeOpening) pending else remaining + deferred.orEmpty()
+                    if (projection != null && !resumeOpening) {
                         apply(projection)
                         projectedCompletions = outcomes.completed.filterKeys { it in sources }
                     }
                     val blocked = deferred ?: (pendingLoad intersect waiting)
                     pendingLoad = if (operation.cancellationRequested) emptySet() else blocked
-                    // Only files another job still holds keep the model closed: a failed upgrade can need the user.
-                    val ready = projection != null && (blocked.isEmpty() || selected().keys.any { source(it) !in blocked })
-                    operation = operation.copy(ready = ready, wasPartiallyRecovered = recovered, pendingUpgrades = waiting)
+                    // Keep Retry available when every file is blocked or the opening was interrupted.
+                    val ready = projection != null && !(opening && interrupted) &&
+                        (blocked.isEmpty() || selected().keys.any { source(it) !in blocked })
+                    operation = operation.copy(
+                        ready = ready, wasPartiallyRecovered = recovered, pendingUpgrades = waiting,
+                        upgradesStopped = operation.upgradesStopped && (!ready || waiting.isNotEmpty()),
+                    )
                     val error = result.exceptionOrNull()
                         ?: FilePipeline.Failure.cancelled.takeIf { operation.cancellationRequested && !ready }
                     val end = Finished(success, control, outcomes, error, projection, cancellationSaved)
@@ -491,16 +599,26 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
 
     /** @param userInitiated false when the app stops the work itself, because of a period change. */
     fun cancelCurrentOperation(userInitiated: Boolean = true) {
-        val hadPendingChecks = pendingManualChecks.isNotEmpty()
-        pendingManualChecks.clear()
+        val hadPendingChecks = checks.isNotEmpty()
+        checks.forEach {
+            it.queued = false
+            if (it.operation?.selection == true && it.operation?.result?.acquiredThisAttempt != true) it.operation = null
+        }
+        checks.clear()
+        selections.clear()
+        // Even an idle model can have a provider query, a debounce or a blocked automatic check.
+        fileRefreshQueue.discardPending()
+        fileMonitor.discardPendingRefreshes()
         val busy = operation.busy
-        if (!busy && !hadPendingChecks && pendingLoad.isEmpty() && pendingSelections.isEmpty && failedCancellations.isEmpty() &&
+        if (!busy && !hadPendingChecks && pendingManualRefresh.isEmpty() && pendingLoad.isEmpty() &&
+            pendingSelections.isEmpty && failedCancellations.isEmpty() &&
             cancelledSelections.isEmpty() && sources.none(files.pipeline::isRecovering)
         ) return
         files.diagnostics.record(Step.cancelled)
+        if (userInitiated && (!operation.ready || operation.pendingUpgrades.isNotEmpty())) {
+            operation = operation.copy(upgradesStopped = true)
+        }
         pendingLoad = emptySet()
-        fileRefreshQueue.discardPending()
-        fileMonitor.discardPendingRefreshes()
         if (!retired) {
             val removals = failedCancellations + pendingSelections.clearAll()
             failedCancellations.clear()
@@ -538,10 +656,13 @@ abstract class SelectedFilesModel<Kind : Any, Worker : Any, Projection : Any> in
     /** False when nothing was checked or a check failed. Cancelling the caller stops the work and waits for its end. */
     suspend fun refreshInBackground(): Boolean = withContext(files.main) {
         if (fileRefreshQueue.suspended || operation.busy || retired) return@withContext false
-        val check = backgroundCheck()
-        if (needsLoad) performAndWait(success = null, work = check.load)
+        if (needsLoad && !operation.upgradesStopped) {
+            performAndWait(success = null, work = backgroundCheck().load)
+            if (operation.upgradesStopped || operation.lastOperationWasCancelled) return@withContext false
+        }
         if (!operation.ready || fileRefreshQueue.suspended || operation.busy || retired) return@withContext false
-        val blocked = fileMonitor.blockedSources + operation.pendingUpgrades
+        val check = backgroundCheck()
+        val blocked = fileMonitor.blockedSources + operation.pendingUpgrades + postponedChecks
         performAndWait(check.success) { worker, control -> check.refresh(worker, check.granted(worker) - blocked, control) }
     }
 

@@ -75,6 +75,13 @@ class FileContentChangeGate {
         }
     }
 
+    fun discardPendingRead() {
+        if (!awaitingRead) return
+        awaitingRead = false
+        observed = null
+        retryAfter = null
+    }
+
     fun readFailed(now: Double = uptimeSeconds()) {
         if (!awaitingRead) return
         awaitingRead = false
@@ -110,6 +117,7 @@ class PendingFileSelections<Kind, Selection> {
 
     private val items = linkedMapOf<Kind, Pick<Selection>>()
     val isEmpty: Boolean get() = items.isEmpty()
+    operator fun contains(kind: Kind): Boolean = kind in items
 
     fun append(selection: Selection, kind: Kind, finished: SelectionCompletion) {
         clear(kind)

@@ -3,6 +3,8 @@ package jp.n624.takupoke.core.recovery
 import java.time.LocalDate
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.PDF239SpecialScheduleParser
+import jp.n624.takupoke.core.special.states
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /** The clock chart of an exam or return page, and the note that gives the other return days their ordinary times. */
@@ -37,7 +39,9 @@ internal class RecoveryClockReader(private val builder: RecoveryDocumentBuilder)
         val days = (if (isReturn) sheet.horizontal else sheet.vertical).map { it.value }.sorted()
         val first = LocalDate.parse(days[0])
         val heading = if (isReturn) "${first.monthValue}月${first.dayOfMonth}日の時間割は以下のとおりです。" else "試験時間割"
-        val headingRow = remaining.firstOrNull { heading in RecoveryText.joined(it) } ?: throw unsupported(Stage.periodHeading)
+        val headingRow = remaining.firstOrNull {
+            heading in RecoveryText.joined(it) && (!isReturn || PDF239SpecialScheduleParser.states(heading, listOf(it)))
+        } ?: throw unsupported(Stage.periodHeading)
         val headingGlyphs = builder.extract(heading, headingRow)
         val headingId = builder.add(sheet, headingGlyphs)
         commonEvidence += headingId

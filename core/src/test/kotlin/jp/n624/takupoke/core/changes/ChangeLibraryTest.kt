@@ -1,7 +1,10 @@
 package jp.n624.takupoke.core.changes
 
 import java.io.File
+import java.io.IOException
+import java.time.Instant
 import jp.n624.takupoke.core.changes.ChangeParseError.Code
+import jp.n624.takupoke.core.mapping.fictionalChange
 import jp.n624.takupoke.core.materials.MaterialFileReader
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibrary
@@ -10,6 +13,7 @@ import jp.n624.takupoke.core.materials.MaterialSource
 import jp.n624.takupoke.core.materials.excludedChangeRows
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -321,6 +325,41 @@ class ChangeLibraryTest {
     }
 
     @Test
+    fun legacyDigestWithoutEditsCannotConfirmRepeatedHeadersAfterAYearChange() = library { root, library ->
+        val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
+        val rows = listOf(header, row, header, row)
+        library.acquire(workbook(rows))
+        val selected = library.changeEditor(year, headerRow = 3)
+        library.save(selected.copy(requiresLayoutConfirmation = false), emptyMap())
+        val confirmed = MaterialLibrary(root).changeEditor(year)
+        assertFalse(confirmed.requiresLayoutConfirmation)
+        assertEquals(3, confirmed.layout.headerRow)
+        assertEquals(listOf(4), confirmed.table.rowIDs)
+        library.save(confirmed, confirmed.edits, manual = false)
+        val reanalyzed = MaterialLibrary(root).changeEditor(year)
+        assertFalse(reanalyzed.requiresLayoutConfirmation)
+        assertEquals(3, reanalyzed.layout.headerRow)
+
+        val record = library.acquire(workbook(rows.replacing(1, 4, "架空科目B")))
+        val legacy = PersonalChangeSettings(year, confirmed.layout, history = emptyList(), reviewedDigest = record.digest)
+        library.persist(library.state.replacing(record.copy(source = record.source.copy(personalChanges = legacy))))
+        library.recordParseFailure(ChangeParseError(Code.staleConfirmation), year)
+        library.recordParseFailure(ChangeParseError(Code.date), year + 1)
+
+        val reopened = MaterialLibrary(root)
+        assertEquals(year + 1, reopened.state.changeParseAttempt?.defaultYear)
+        assertNull(reopened.record.source.personalChanges?.rows)
+        assertTrue(reopened.changeEditor(year).requiresLayoutConfirmation)
+        reopened.acquire(workbook(listOf(listOf("架空表"), header, row)))
+        val moved = reopened.changeEditor(year)
+        assertFalse(moved.requiresLayoutConfirmation)
+        assertEquals(2, moved.layout.headerRow)
+        reopened.save(moved, moved.edits, manual = false)
+        val result = assertNotNull(reopened.state.changeAnalysis).records.single()
+        assertEquals(Triple(3, "1", "架空科目A"), Triple(result.sourceRow, result.period, result.afterSubject))
+    }
+
+    @Test
     fun confirmedRepeatedHeaderIsUsedOnlyForTheReviewedWorkbook() = library { root, library ->
         val row = listOf("3", "ZZ", "2032/6/4", "1", "架空科目A")
         val rows = listOf(header, row, header, row)
@@ -465,5 +504,38 @@ class ChangeLibraryTest {
         assertFalse(library.needsStoredChangeAnalysis(year))
         library.persist(accepted.copy(changeAnalysis = accepted.changeAnalysis?.copy(version = ChangeAnalysis.parserVersion - 1)))
         assertTrue(library.needsStoredChangeAnalysis(year))
+    }
+
+    @Test fun weekdayAndRowSkipConsentCommitOrRollBackWithTheAcceptedRows() = library { root, library ->
+        val record = library.acquire(workbook(skipRowsFixture))
+        val version = ChangeAnalysis.parserVersion
+        val weekday = ChangeWeekdayConsent(record.digest, year, version)
+        val skipped = ChangeRowSkipConsent(record.selectionIdentity, record.digest, year, version, listOf(3, 4))
+        val rows = listOf(fictionalChange("架空科目A", period = "1,2", sourceRow = 2))
+        val original = ChangeAnalysis(sourceDigest = record.digest, sourceName = record.originalName, defaultYear = year,
+            parsedAt = Instant.EPOCH, records = rows)
+        for (analysis in listOf(original.copy(weekdayConsent = weekday), original.copy(weekdayConsent = weekday, rowSkipConsent = skipped))) {
+            val before = library.state
+            val blocked = MaterialLibrary(root) { _, _ -> throw IOException() }
+            assertFailsWith<IOException> {
+                blocked.saveChangeAnalysis(analysis, authorizeWeekdayCorrection = true, authorizeRowSkip = true)
+            }
+            assertEquals(before, blocked.state)
+            assertEquals(before, MaterialLibrary(root).state)
+            library.saveChangeAnalysis(analysis, authorizeWeekdayCorrection = true, authorizeRowSkip = true)
+            val reopened = MaterialLibrary(root)
+            assertEquals(analysis.copy(sourceSelectionIdentity = record.selectionIdentity), reopened.state.changeAnalysis)
+            assertEquals(analysis.weekdayConsent, reopened.record.source.weekdayConsent)
+            assertEquals(analysis.rowSkipConsent, reopened.record.source.rowSkipConsent)
+            assertEquals(library.state, reopened.state)
+        }
+        library.recordParseFailure(ChangeParseError(Code.date), year + 1)
+        assertEquals(year + 1, MaterialLibrary(root).state.changeParseAttempt?.defaultYear)
+        library.acquire(workbook(skipRowsFixture), reuse = false)
+        val replacement = MaterialLibrary(root)
+        assertNotEquals(record.selectionIdentity, replacement.record.selectionIdentity)
+        assertNull(replacement.record.source.weekdayConsent)
+        assertNull(replacement.record.source.rowSkipConsent)
+        assertNull(replacement.state.changeParseAttempt)
     }
 }

@@ -1,5 +1,8 @@
 package jp.n624.takupoke.core.changes
 
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import jp.n624.takupoke.core.changes.ChangeParseError.Code
 import jp.n624.takupoke.core.common.storageJson
@@ -60,6 +63,29 @@ class XLSXReaderTest {
         assertCode(Code.invalidArchive) { XLSXReader.read(file) }
         file.writeText("not a workbook")
         assertCode(Code.invalidArchive) { XLSXReader.read(file) }
+    }
+
+    @Test
+    fun selectedEntryChecksumAndLinkMetadataAreCheckedIndependently() = temporary { root ->
+        val path = "xl/workbook.xml"
+        val parts = mutableMapOf(path to "架空データ")
+        val file = parts.write(root.resolve("original.xlsx"))
+        val bytes = file.readBytes()
+        // One entry and no archive comment. The final record points to its central header.
+        val directory = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val header = directory.getInt(bytes.size - 22 + 16)
+        assertEquals(0x02014b50, directory.getInt(header))
+        fun read(input: File) = XLSXArchive(input) {}.use { it.read(path, XLSXReader.maximumXMLBytes).decodeToString() }
+        assertEquals("架空データ", read(file))
+        val crc = root.resolve("checksum.xlsx")
+        crc.writeBytes(bytes.copyOf().apply { this[header + 16] = (this[header + 16].toInt() xor 1).toByte() })
+        assertCode(Code.invalidArchive) { read(crc) }
+        val link = root.resolve("link.xlsx")
+        link.writeBytes(bytes.copyOf().apply {
+            this[header + 5] = 3 // Unix
+            this[header + 41] = 0xa0.toByte() // S_IFLNK
+        })
+        assertCode(Code.invalidArchive) { XLSXArchive(link) {}.close() }
     }
 
     @Test
@@ -167,6 +193,41 @@ class XLSXReaderTest {
         assertCode(Code.mergedCells) { workbook(skipRowsFixture).apply { merge("A3:B3") }.changes(2032, setOf(3, 4)) }
         val outside = skipRowsFixture.mapIndexed { index, row -> if (index == 3) row + listOf("", "", "", "見出し外の架空値") else row }
         assertCode(Code.headers) { workbook(outside).changes(2032, setOf(3, 4)) }
+    }
+
+    @Test
+    fun skippingAWeekdayUsesTheSameUpdateCellsAsPreviewAndImport() {
+        val header = listOf("学 年", "学科・クラス", "月日", "曜日", "時限", "変更後", "更新日時", "最終更新日時")
+        val row = listOf("1", "ZZ", "2032/7/10", "土", "2", "架空科目A")
+        val literal = "2032/07/09 15:30"
+        val other = "2032/07/09 16:00"
+        fun preview(left: String, right: String) = workbook(
+            listOf(header, row + listOf(left, right), listOf("", "", "", "日")),
+        ).apply {
+            if ("架空式" in listOf(left, right)) {
+                val cell = if (left == "架空式") "G2" else "H2"
+                replaceCell(cell, "架空式", """<c r="$cell" t="str"><f>A2</f><v>$other</v></c>""")
+            }
+        }.read { XLSXReader.readForPreview(it, 2032) }
+
+        for ((left, right) in listOf(literal to "-", "-" to literal, literal to "架空式", "架空式" to literal, literal to literal)) {
+            val table = preview(left, right)
+            assertEquals(setOf(3), table.placeholderRows)
+            val book = table.workbook
+            val shown = ChangeNormalizer.resolve(
+                table.rowsExcluding(table.placeholderRows), 2032, allowEmptyPreview = true, sourceRows = book?.rows, workbook = book,
+            )
+            val accepted = table.acceptedRows(2032, skippingRows = setOf(3))
+            assertEquals(table.rowsExcluding(setOf(3)), accepted)
+            assertEquals(shown, ChangeNormalizer.resolve(accepted, 2032, sourceRows = book?.rows, workbook = book))
+            assertTrue(shown.unresolved.isEmpty())
+            val record = shown.records.single()
+            assertEquals(Triple(2, "1_ZZ", "2032-07-10"), Triple(record.sourceRow, record.className, record.changeDate))
+            assertEquals("2" to "架空科目A", record.period to record.afterSubject)
+            assertEquals(ChangeTimestamp(literal, hasTime = true), record.updated)
+        }
+        val conflict = preview(literal, other)
+        assertCode(Code.conflictingColumns) { conflict.acceptedRows(2032, skippingRows = setOf(3)) }
     }
 
     @Test

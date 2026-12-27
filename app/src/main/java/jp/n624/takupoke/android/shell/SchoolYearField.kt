@@ -32,6 +32,7 @@ internal fun rememberSchoolYearInput(
     preference: Preference<String>,
     parse: (String) -> Int?,
     onYearChanged: () -> Unit = {},
+    onEditing: (Boolean) -> Unit = {},
 ): SchoolYearInput {
     val saved by preference.flow.collectAsState()
     var incomplete by rememberSaveable { mutableStateOf<String?>(null) }
@@ -48,16 +49,24 @@ internal fun rememberSchoolYearInput(
         if (clearing) {
             clearing = false
             save("")
+            onEditing(false)
         }
         return incomplete == null && parse(preference.value) != null
     }
-    DisposableEffect(preference) { onDispose { commit() } }
+    DisposableEffect(preference) {
+        if (incomplete != null) onEditing(true)
+        onDispose {
+            commit()
+            onEditing(false)
+        }
+    }
 
     val text = if (clearing) "" else incomplete ?: saved
     return SchoolYearInput(text, parse(text), edit = { value ->
         incomplete = value.takeIf { parse(it) == null }
         clearing = incomplete == null && value.none { it in '0'..'9' }
         if (!clearing && incomplete == null) save(value)
+        onEditing(clearing || incomplete != null)
     }, commit = ::commit)
 }
 

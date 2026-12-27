@@ -10,9 +10,7 @@ import jp.n624.takupoke.core.materials.FilePipeline.Stage
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileStatusPresentation
 import jp.n624.takupoke.core.materials.MaterialKind
-import jp.n624.takupoke.core.materials.MaterialsModel
 import jp.n624.takupoke.core.materials.MaterialsModelState
-import jp.n624.takupoke.core.materials.SpecialSchedulesModel
 import jp.n624.takupoke.core.materials.SpecialSchedulesModelState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
@@ -24,9 +22,6 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
 /** The status check's own run of the timetable files, in the center's `statusCheck` scope. */
 class MaterialStatusFileChecks(
     private val center: FileCheckCenter,
-    private val materials: MaterialsModel,
-    private val specials: SpecialSchedulesModel,
-    private val pipeline: FilePipeline,
 ) : StatusFileChecks {
     override fun start(): UUID? = center.checkSelectedFiles(FileCheckCenter.Scope.statusCheck)
 
@@ -41,32 +36,7 @@ class MaterialStatusFileChecks(
 
     override fun wasCancelledByUser(run: UUID): Boolean = center.wasCancelledByUser(run)
 
-    /**
-     * Only this run's own work is stopped. A file that another unfinished check also waits for, or that is
-     * busy with a selection, a new download or an automatic check, is left alone.
-     */
-    override fun cancel(run: UUID) {
-        val open = center.run(run)?.takeUnless { it.isFinished } ?: return
-        val own = open.sources.filter { !open.outcome(it).isFinished && !center.isAwaited(it, byOtherThan = run) }.toSet()
-        materials.forgetPendingChecks(own)
-        specials.forgetPendingChecks(own)
-        // Read again, so that a check that began since the last refresh counts as this run's. One observation keeps
-        // the statuses and the busy files consistent.
-        val observation = pipeline.observation
-        val current = open.adopt(materials.checkOperations + specials.checkOperations).update(observation.statuses)
-        val running = setOfNotNull(materials.currentOperationID, specials.currentOperationID)
-        val stop = current.sourcesToStop(observation.statuses, running, observation.activeSources)
-            .filter { !center.isAwaited(it, byOtherThan = run) }
-        for (model in listOf(materials, specials)) {
-            // The operation still skips a file that it has not reached yet.
-            val operation = model.currentOperationID ?: continue
-            model.skipInCurrentOperation(
-                own.filter { !current.outcome(it).isFinished && operation in current.requests[it].orEmpty() }.toSet(),
-            )
-        }
-        if (stop.isNotEmpty()) pipeline.cancel(*stop.toTypedArray())
-        center.cancel(run)
-    }
+    override fun cancel(run: UUID) = center.cancel(run)
 }
 
 /** What the saved files and the running checks say about each kind of timetable file. */

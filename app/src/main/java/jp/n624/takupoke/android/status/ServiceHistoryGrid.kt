@@ -27,8 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -90,6 +92,16 @@ internal class HistorySelection {
     fun keepOnly(history: List<ServiceStatusSnapshot.Day>) {
         val open = day ?: return
         day = history.firstOrNull { it.id == open.id }
+    }
+}
+
+/** Sees every touch in the screen before its target does. */
+internal fun Modifier.closesOnTouch(selection: HistorySelection) = pointerInput(selection) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.any { it.changedToDownIgnoreConsumed() }) selection.touchDown()
+        }
     }
 }
 

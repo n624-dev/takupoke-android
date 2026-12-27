@@ -26,7 +26,7 @@ class MaterialStatusScreenFiles(
     private val center: FileCheckCenter,
     private val progress: @Composable (FileCheckRun) -> Unit,
     override val screen: @Composable () -> Unit,
-) : StatusScreenFiles, StatusFileChecks by MaterialStatusFileChecks(center, materials, specials, services.pipeline) {
+) : StatusScreenFiles, StatusFileChecks by MaterialStatusFileChecks(center) {
     @Composable
     override fun evidence(): FileStatusEvidence {
         val materialState by materials.state.collectAsStateWithLifecycle()

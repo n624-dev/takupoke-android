@@ -17,4 +17,6 @@ else
     exit "$check_status"
   fi
 fi
+python3 scripts/check-display.py
+python3 scripts/check-pdf-branches.py
 echo 'Public file and nonpersistent cache policy: OK'

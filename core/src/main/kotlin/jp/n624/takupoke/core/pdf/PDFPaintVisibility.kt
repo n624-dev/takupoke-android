@@ -136,7 +136,11 @@ class PDFPaintVisibility(private val check: () -> Unit = {}) {
     fun paths(paths: List<List<PDFPoint>>, fill: Boolean, stroke: Boolean, strokeScale: Double, curved: Boolean, clip: PDFBox) {
         if (curved || !strokeScale.isFinite()) throw hidden(Branch.b020)
         if (fill) fill(paths, clip)
-        if (stroke) stroke(paths, max(1.0, state.width) * strokeScale / 2, clip)
+        if (stroke) {
+            // Only a zero-width hairline has a device-dependent width.
+            val width = if (state.width == 0.0) 1.0 else state.width
+            stroke(paths, width * strokeScale / 2, clip)
+        }
     }
 
     private fun fill(paths: List<List<PDFPoint>>, clip: PDFBox) {
@@ -186,6 +190,11 @@ class PDFPaintVisibility(private val check: () -> Unit = {}) {
     private fun add(paint: Paint) {
         if (paints.size >= 100_000) throw PDFParseError(Code.limit, branch = Branch.b009)
         paints += paint
+    }
+
+    fun inkAreas(): List<PDFBox> = paints.mapNotNull { paint ->
+        consume()
+        paint.box.takeIf { paint.colour != null && paint.colour != white && !isThin(it) }
     }
 
     fun validate() {

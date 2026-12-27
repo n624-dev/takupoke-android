@@ -6,8 +6,21 @@ import java.util.UUID
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.dateInJapan
+import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.events.CountdownSourceEvidence
 import jp.n624.takupoke.core.events.SchoolEventsPayload
+import jp.n624.takupoke.core.events.SchoolEventsState
+import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
+import jp.n624.takupoke.core.special.SpecialScheduleAvailability
+import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.special.SpecialScheduleLesson
+import jp.n624.takupoke.core.special.SpecialScheduleRecord
+import jp.n624.takupoke.core.special.SpecialScheduleSource
+import jp.n624.takupoke.core.widget.WidgetSnapshot
+import jp.n624.takupoke.core.widget.WidgetSnapshot.CountdownPhase as WidgetPhase
+import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
+import jp.n624.takupoke.core.widget.WidgetSnapshotSources
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -62,6 +75,74 @@ class CountdownModelTest {
     private fun personal(first: String) = CountdownRegistration(
         UUID.randomUUID(), CountdownRegistration.Target.Personal(dates("架空予定A", first)), notifying,
     )
+
+    private fun reopenedWidget(): WidgetSnapshot {
+        val state = model.state.value
+        val sources = WidgetSnapshotSources(
+            scheduleReady = true, countdownsLoaded = true, namesSettled = true, timesSettled = true,
+            timetable = null, changes = null, schoolEvents = SchoolEventsState(ready = true), specials = emptyList(),
+            rules = null, times = null, countdowns = state.cards, classes = listOf("1_1"), changeClasses = emptyList(),
+            international = false, automaticCandidates = state.automaticCandidates,
+        )
+        val snapshot = assertIs<WidgetSnapshotBuilder.Outcome.Ready>(WidgetSnapshotBuilder.capture(sources, now)).input.build()
+        val json = storageJson.encodeToString(WidgetSnapshot.serializer(), snapshot)
+        return storageJson.decodeFromString(WidgetSnapshot.serializer(), json)
+    }
+
+    private fun assertExamWeek(first: String, next: String) {
+        val snapshot = reopenedWidget()
+        fun shown(date: String) = assertNotNull(snapshot.countdowns(day(date).dateInJapan(12)!!)).single().let {
+            Triple(it.countdown.title, it.countdown.start, it.phase)
+        }
+        assertEquals(Triple(first, "2026-12-15", WidgetPhase.Today), shown("2026-12-15"))
+        assertEquals(Triple(next, "2026-12-18", WidgetPhase.Before(2)), shown("2026-12-16"))
+        assertEquals(Triple(next, "2026-12-18", WidgetPhase.Today), shown("2026-12-18"))
+        assertTrue(assertNotNull(snapshot.countdowns(day("2026-12-19").dateInJapan(12)!!)).isEmpty())
+        val state = model.state.value
+        assertEquals(day("2026-12-18"), state.homeCards.single().dates?.start)
+        val automatic = assertNotNull(state.notificationCards).values.filter { it.id == CountdownAutomatic.identity }
+        assertEquals(day("2026-12-18"), automatic.single().dates?.start)
+        assertEquals(day("2026-12-17").dateInJapan(20), alarm)
+    }
+
+    @Test fun `widget keeps earlier school exams and respects a fixed registration after a clock correction`() = runBlocking {
+        now = day("2026-12-16").dateInJapan(12)!!
+        val exams = listOf(event("a", "架空試験A", "テスト", "2026-12-15"), event("b", "架空試験B", "テスト", "2026-12-18"))
+        inputs = CountdownInputs(
+            events = mapOf(2026 to SchoolEventsPayload(2026, "fictional", null, exams)),
+            sourceEvidence = mapOf(2026 to CountdownSourceEvidence(CountdownAvailability.available, null)),
+        )
+        model.update()
+        assertTrue(model.save(CountdownAutomatic(enabled = true, preferences = notifying), model.state.value.library))
+        assertExamWeek("架空試験A", "架空試験B")
+        assertEquals("b", model.state.value.automaticSchoolExams.single().reference.eventID)
+        val fixed = CountdownRegistration.Target.School(CountdownEventReference(2026, "a"), dates("架空試験A", "2026-12-15"), "架空登録")
+        assertTrue(model.save(CountdownRegistration(UUID.randomUUID(), fixed, CountdownPreferences())))
+        assertExamWeek("架空登録", "架空試験B")
+    }
+
+    @Test fun `widget keeps earlier class exams only within the loaded period`() = runBlocking {
+        now = day("2026-12-16").dateInJapan(12)!!
+        val kind = SpecialScheduleKind.exam
+        val dates = listOf("2026-12-15", "2026-12-18", "2027-04-01")
+        val analysis = SpecialScheduleAnalysis(
+            kind = kind, sourceDigest = "fictional", sourceName = "fictional.pdf", parsedAt = now, schoolYear = 2026,
+            coveredDates = dates, coveredClasses = listOf("1_1"), periodTimes = emptyMap(),
+            lessons = dates.map { SpecialScheduleLesson(it, "1_1", 1, 1, 1, null, listOf("架空試験", "架空教員", "架空室"), 1) },
+        )
+        val record = SpecialScheduleRecord(kind, "fictional.pdf", "fictional.pdf", 10, analysis.sourceDigest, now, analysis)
+        val source = SpecialScheduleSource(kind, "fictional.pdf", "fictional.pdf", 10, analysis.sourceDigest, now)
+        val available = SpecialScheduleAvailability(true, false, false, mapOf(kind to source), mapOf(kind to record))
+        inputs = CountdownInputs(
+            loadedPeriod = SchoolDataPeriod(2026, 2), selection = CountdownClassSelection(listOf("1_1"), false),
+            exams = CountdownExamSources(MaterialLibraryState(), true, false, 2026, available, listOf(analysis)),
+        )
+        model.update()
+        val automatic = CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass, preferences = notifying)
+        assertTrue(model.save(automatic, model.state.value.library))
+        assertExamWeek(automatic.mode.label, automatic.mode.label)
+        assertEquals(dates.take(2).map(::day), model.state.value.automaticCandidates.map { it.dates?.start })
+    }
 
     @Test fun `registrations are shown, reserved and withdrawn`() = runBlocking {
         model.update()

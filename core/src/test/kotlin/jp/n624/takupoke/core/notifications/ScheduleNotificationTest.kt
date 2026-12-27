@@ -758,4 +758,29 @@ class ScheduleNotificationTest {
         assertNull(accepted(record.copy(digest = "synthetic-B"), analysis))
         assertNull(accepted(record, analysis.copy(version = ChangeAnalysis.parserVersion - 1)))
     }
+
+    @Test fun differentWithdrawalsInTheSameSlotHaveStableDistinctIdentities() {
+        fun withdrawing(content: String) =
+            ScheduleNotificationSnapshot(changes = setOf(change(content))).comparing(emptySet(), "document-$content")
+        val waiting = withdrawing("first")
+        val first = assertNotNull(waiting.changeNotice())
+        val second = assertNotNull(withdrawing("second").changeNotice())
+        for (notice in listOf(first, second)) assertEquals(emptyList(), notice.changeTargets?.single()?.expectedFingerprints)
+        assertTrue(first.fingerprint != second.fingerprint)
+        // A retry after a restart stays the same notice.
+        assertEquals(first, waiting.restored().comparing(emptySet(), "document-first").changeNotice())
+        val both = first.changeTargets.orEmpty() + second.changeTargets.orEmpty()
+        assertEquals(2, both.size)
+        assertEquals(notice(both).fingerprint, notice(both.reversed()).fingerprint)
+    }
+
+    @Test fun identicalExpandedRowsKeepEveryClassAndPhysicalSourceRow() {
+        val row = listOf("1", "1・IT", "2026/10/16", "1", "架空科目A")
+        val records = ChangeNormalizer.parse(listOf(header, row, row), defaultYear = 2026)
+        val targets = listOf("1_1", "1_IT")
+        assertEquals(4, records.size)
+        assertEquals(listOf(2, 3), ScheduleChange.distinctSourceRows(records).map { it.sourceRow })
+        assertEquals(listOf(targets, targets), ScheduleChange.sourceRowGroups(records).map { group -> group.map { it.displayClassName } })
+        assertTrue(records.all { it.sourceClasses == targets && it.detailPeriods == listOf(1) && it.afterSubject == "架空科目A" })
+    }
 }

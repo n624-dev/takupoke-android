@@ -64,11 +64,13 @@ class ScheduleNotifications(
     /** Why the device does not show notifications that are on in the app. */
     sealed interface PermissionProblem {
         data object Denied : PermissionProblem
+        data object Unknown : PermissionProblem
         data class CategoryOff(val categories: List<NotificationCategory>) : PermissionProblem
 
         val message: String
             get() = when (this) {
                 Denied -> tr("端末で通知が許可されていません。")
+                Unknown -> tr("通知の許可を確認できませんでした。")
                 is CategoryOff -> categories.joinToString("\n") {
                     val title = if (it == NotificationCategory.changes) tr("時間割変更") else tr("試験・返却")
                     tr("端末の設定で「%@」の通知がオフになっています。", title)
@@ -206,7 +208,13 @@ class ScheduleNotifications(
     }
 
     private suspend fun confirmAuthorization(): Boolean {
-        val allowed = delivery.requestAuthorization()
+        val allowed = try {
+            delivery.requestAuthorization()
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            mutableState.update { it.copy(permissionProblem = PermissionProblem.Unknown) }
+            return false
+        }
         deniedEnableRequest = !allowed
         checkPermission()
         return allowed

@@ -66,7 +66,7 @@ fun rememberTimetableSources(
     return remember(materials, operation, specials, readyForCurrentPeriod, events, mapping, times, index) {
         TimetableSources(
             materials = materials,
-            materialsLoad = SourceLoad(operation.ready, operation.busy, operation.failed, operation.message),
+            materialsLoad = SourceLoad(operation.savedFilesAvailable, operation.busy, operation.failed, operation.message),
             specials = specials,
             events = eventsSource(data.schoolEvents, events),
             mapping = mapping.current,

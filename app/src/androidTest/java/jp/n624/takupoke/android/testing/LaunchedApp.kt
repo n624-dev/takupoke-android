@@ -76,10 +76,10 @@ fun ComposeTestRule.tap(matcher: SemanticsMatcher) {
     // Fixed controls such as the tab bar have nothing to scroll.
     runCatching { node.performScrollTo() }
     // That scrolls only the nearest container, which is the horizontal one for a card of the week.
-    scrollToMiddle(node.fetchSemanticsNode())
-    val shown = node.fetchSemanticsNode()
-    val point = shown.boundsInRoot.center - shown.positionInRoot
-    node.performTouchInput { click(point) }
+    // A prepared item outside the list reports the top of the list as its place. The first scroll places it.
+    repeat(2) { scrollToMiddle(node.fetchSemanticsNode()) }
+    // The middle of the visible part. Touch positions count from there and not from the hidden edge.
+    node.performTouchInput { click() }
     waitForIdle()
 }
 

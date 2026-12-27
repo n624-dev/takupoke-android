@@ -12,6 +12,7 @@ import jp.n624.takupoke.core.mapping.MappingRules
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.materials.SpecialScheduleStore
 import jp.n624.takupoke.core.materials.SpecialSchedulesModelState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
@@ -70,6 +71,7 @@ internal fun selectedClassCards(
     period: SchoolDataPeriod?,
     today: LocalDate,
     now: Instant,
+    includesDay: (LocalDate) -> Boolean = { it >= today },
 ): List<CountdownCard> {
     fun placeholder(availability: CountdownAvailability) = listOf(placeholder(automatic, availability))
     val scope = selection.scope ?: return placeholder(CountdownAvailability.noClass)
@@ -96,7 +98,8 @@ internal fun selectedClassCards(
         },
     )
     if (SchoolDataPeriod.current(record.acquiredAt) != period) return placeholder(CountdownAvailability.expired)
-    if (record.digest != record.analysis.sourceDigest || record.analysis.version != SpecialScheduleAnalysis.parserVersion) {
+    // Older readable editions are previous results until a successful local upgrade replaces them.
+    if (record.digest != record.analysis.sourceDigest || record.analysis.version !in SpecialScheduleStore.readableVersions) {
         return placeholder(CountdownAvailability.analysisFailed)
     }
     if (inputIssue == CountdownAvailability.loading) return placeholder(inputIssue)
@@ -109,7 +112,7 @@ internal fun selectedClassCards(
         sources.specialAnalyses, includesChanges = true, customTimes = sources.times, sourceIndex = sources.sourceIndex,
     )
     val days = record.analysis.coveredDates.mapNotNull { SchoolDate(iso8601 = it) }.distinct().sorted()
-    val cards = days.filter { day -> day >= today && day.dateInJapan()?.let { it < expiry } == true }.mapNotNull { day ->
+    val cards = days.filter { day -> includesDay(day) && day.dateInJapan()?.let { it < expiry } == true }.mapNotNull { day ->
         val subjects = schedule.examSubjects(day, selection.classes, selection.international) { subject, name, year ->
             sources.mapping?.isInternationalStudentChangeField(subject, name, year) == true
         }

@@ -15,6 +15,9 @@ data class ChangeColumnLayout(
 )
 
 @Serializable
+data class ChangeLayoutConfirmation(val digest: String, val sheet: String, val headerRow: Int)
+
+@Serializable
 data class PersonalChangeSettings(
     val year: Int,
     val layout: ChangeColumnLayout,
@@ -24,6 +27,7 @@ data class PersonalChangeSettings(
     val ambiguousRows: List<Int>? = null,
     val ambiguousOriginals: List<ChangeEdits.Original>? = null,
     val ambiguousLayout: ChangeColumnLayout? = null,
+    val confirmation: ChangeLayoutConfirmation? = null,
 )
 
 /** Column indexes are zero-based. Row numbers are the physical one-based XLSX numbers. */

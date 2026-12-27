@@ -100,7 +100,11 @@ object SampleData {
     val examTimes = listOf("8:50~9:35", "9:50~10:35", "10:50~11:35", "11:50~12:35", "13:20~14:05", "14:20~15:05")
 
     /** Two exams a day for 2-CN and 2-ES. */
-    fun examPdf(days: List<LocalDate> = (0L..3L).map { examMonday.plusDays(it) }, prefix: String = "架空試験"): ByteArray {
+    fun examPdf(
+        days: List<LocalDate> = (0L..3L).map { examMonday.plusDays(it) },
+        prefix: String = "架空試験",
+        additions: SyntheticPage.() -> Unit = {},
+    ): ByteArray {
         val page = SyntheticPage(width = 850.0, height = 650.0)
         fun write(text: String, x: Double, y: Double) = page.write(text, x, y, step = 3.0, height = 4.0)
         val classes = listOf("2-CN", "2-ES")
@@ -125,6 +129,7 @@ object SampleData {
             }
         }
         examTimes.forEachIndexed { index, time -> write("${index + 1}時限目$time", 20.0, 500.0 + index * 16) }
+        page.additions()
         return syntheticPdf(page)
     }
 
@@ -384,7 +389,18 @@ object SampleData {
     )
 
     /** The links service is unavailable; everything else works. */
-    fun ScriptedNetwork.addStatus() {
+    fun ScriptedNetwork.addStatus(incidentService: String? = null) {
+        fun JsonObjectBuilder.affected(state: String) = putJsonArray("affected_resources") {
+            addJsonObject {
+                put("status_page_resource_id", requireNotNull(incidentService))
+                put("status", state)
+            }
+        }
+        fun JsonArrayBuilder.reference(id: String, type: String) = addJsonObject {
+            put("id", id)
+            put("type", type)
+        }
+
         fun page(): ByteArray = bytes(
             buildJsonObject {
                 putJsonObject("data") {
@@ -393,9 +409,49 @@ object SampleData {
                     putJsonObject("attributes") { put("aggregate_state", "operational") }
                     putJsonObject("relationships") {
                         putJsonObject("resources") { putJsonArray("data") { resource("9028864"); resource("9028865") } }
+                        if (incidentService != null) putJsonObject("status_reports") {
+                            putJsonArray("data") {
+                                reference("active", "status_report")
+                                reference("ended", "status_report")
+                            }
+                        }
                     }
                 }
                 putJsonArray("included") {
+                    if (incidentService != null) {
+                        for ((id, state) in listOf("active" to "downtime", "ended" to "resolved")) {
+                            addJsonObject {
+                                put("id", id)
+                                put("type", "status_report")
+                                putJsonObject("attributes") {
+                                    put("title", if (id == "active") "架空障害A" else "架空障害B")
+                                    put("aggregate_state", state)
+                                    put("starts_at", "2026-04-01T00:00:00Z")
+                                    affected(state)
+                                }
+                                putJsonObject("relationships") {
+                                    putJsonObject("status_updates") {
+                                        putJsonArray("data") {
+                                            reference("$id-start", "status_update")
+                                            if (id == "ended") reference("$id-end", "status_update")
+                                        }
+                                    }
+                                }
+                            }
+                            for (phase in if (id == "ended") listOf("start", "end") else listOf("start")) {
+                                addJsonObject {
+                                    put("type", "status_update")
+                                    put("id", "$id-$phase")
+                                    putJsonObject("attributes") {
+                                        val resolved = phase == "end"
+                                        put("message", if (resolved) "架空復旧B" else if (id == "active") "架空停止A" else "架空停止B")
+                                        put("published_at", if (resolved) "2026-04-01T00:06:00Z" else "2026-04-01T00:00:00Z")
+                                        affected(if (resolved) "resolved" else "downtime")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     for ((id, name) in listOf("9028864" to "架空API", "9028865" to "架空認証")) resource(id) {
                         putJsonObject("attributes") {
                             put("resource_type", "Monitor")

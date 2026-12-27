@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.pdf
 
+import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -120,6 +121,66 @@ class PDFGeometryTest {
         assertEquals(3, reader.lines.size)
     }
 
+    /** A cell from 9.75 to 50.25 beside one from 50.25 to 90.25, and the dotted dividers found in them. */
+    private fun dividers(
+        dotted: Boolean = true,
+        clip: PDFBox? = null,
+        certainClip: Boolean = true,
+        draw: PDF239PathReader.() -> Unit,
+    ): List<PDFRule> {
+        val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0), dottedRules = dotted)
+        reader.draw()
+        reader.operation("f", clip = clip, certainClip = certainClip)
+        // The table is painted later than the squares.
+        for (x in listOf(9.5, 50.0, 90.0)) reader.operation("re", listOf(x, 10.0, 0.5, 80.0))
+        for (y in listOf(10.0, 89.5)) reader.operation("re", listOf(9.5, y, 81.0, 0.5))
+        reader.operation("f")
+        assertEquals(5, reader.lines.size)
+        return reader.finish().drop(5)
+    }
+
+    private fun PDF239PathReader.dot(x: Double, y: Double) = operation("re", listOf(x, y, 0.5, 0.5))
+    private fun PDF239PathReader.row(y: Double, from: Int = 10, count: Int = 40) =
+        repeat(count) { dot(from.toDouble() + it, y) }
+
+    @Test
+    fun aRowOfSmallSquaresFromRuleToRuleIsADividerOnlyWhereAsked() {
+        assertEquals(listOf(PDFRule(10.0, 49.75, 49.5, 49.75)), dividers { row(50.0) })
+        assertEquals(emptyList(), dividers(dotted = false) { row(50.0) })
+        assertEquals(listOf(PDFRule(20.25, 10.5, 20.25, 89.0)), dividers { repeat(79) { dot(20.0, 11.0 + it) } })
+        // A gap of exactly twice the size, and a wider one.
+        assertEquals(1, dividers { repeat(27) { dot(10.0 + it * 1.5, 50.3) } }.size)
+        assertEquals(emptyList(), dividers { repeat(20) { dot(10.0 + it * 2, 50.0) } })
+        // Dividers of neighbouring cells at slightly different heights.
+        assertEquals(2, dividers { row(50.0); row(52.0, from = 51, count = 39) }.size)
+        assertEquals(2, dividers { row(50.0); row(40.0) }.size)
+    }
+
+    @Test
+    fun aDottedUnderlineOrShadingIsNoDivider() {
+        assertEquals(emptyList(), dividers { row(50.0, from = 15, count = 20) })
+        assertEquals(emptyList(), dividers { row(50.0, count = 30) })
+        assertEquals(emptyList(), dividers { row(50.0, from = 20, count = 30) })
+        for (count in listOf(2, 3, 20)) {
+            assertEquals(emptyList(), dividers { repeat(count) { row(50.0 + it) } })
+            // Each row painted on its own.
+            assertEquals(emptyList(), dividers { repeat(count) { row(50.0 + it); operation("f") } })
+        }
+    }
+
+    @Test
+    fun aClipAcrossDotsMattersOnlyForADivider() {
+        val clip = PDFBox(0.0, 0.0, 200.0, 49.7)
+        val underline: PDF239PathReader.() -> Unit = { row(50.0, from = 15, count = 20) }
+        assertEquals(emptyList(), dividers(clip = clip, draw = underline))
+        assertEquals(emptyList(), dividers(clip = PDFBox(0.0, 0.0, 200.0, 90.0), certainClip = false, draw = underline))
+        assertEquals(emptyList(), dividers(clip = PDFBox(0.0, 0.0, 200.0, 40.0)) { row(50.0) })
+        assertEquals(Branch.b010, assertFailsWith<PDFParseError> { dividers(clip = clip) { row(50.0) } }.branch)
+        val area = PDFBox(0.0, 0.0, 200.0, 90.0)
+        assertEquals(1, dividers(clip = area) { row(50.0) }.size)
+        assertFailsWith<PDFParseError> { dividers(clip = area, certainClip = false) { row(50.0) } }
+    }
+
     @Test
     fun aStemWithATriangleIsAnArrow() {
         val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0))
@@ -130,6 +191,37 @@ class PDFGeometryTest {
         reader.operation("h")
         reader.operation("f")
         assertEquals(listOf(PDFArrow(50.0, 20.0, 68.0)), reader.arrows)
+    }
+
+    @Test
+    fun recoveryUsesThePrintedStrokeWidthInEitherPaintOrder() {
+        val area = PDFBox(0.0, 0.0, 200.0, 100.0)
+        val letter = PDFGlyph("A", 20.0, 20.0, 10.0, 6.0)
+        fun PDFPaintVisibility.rule(y: Double, width: Double) {
+            operation("w", listOf(width))
+            paths(listOf(listOf(PDFPoint(0.0, y), PDFPoint(100.0, y))), false, true, 1.0, false, area)
+        }
+        for (textFirst in listOf(false, true)) {
+            fun page(paint: PDFPaintVisibility.() -> Unit) = PDFPaintVisibility().apply {
+                if (textFirst) glyph(letter)
+                paint()
+                if (!textFirst) glyph(letter)
+            }.validate()
+
+            page { rule(25.8, 0.4) }
+            fun obscured(paint: PDFPaintVisibility.() -> Unit) {
+                val error = assertFailsWith<PDFParseError> { page(paint) }
+                assertEquals(PDFParseError.Stage.paintVisibility, error.stage)
+                assertEquals(PDFParseError.Branch.b212, error.branch)
+            }
+            obscured { rule(23.0, 0.4) }
+            obscured { rule(25.8, 1.0) }
+            obscured { rule(25.8, 0.0) }
+            obscured {
+                val cover = listOf(PDFPoint(10.0, 15.0), PDFPoint(40.0, 15.0), PDFPoint(40.0, 30.0), PDFPoint(10.0, 30.0))
+                paths(listOf(cover), true, false, 1.0, false, area)
+            }
+        }
     }
 
     @Test

@@ -412,7 +412,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
             return listOf(0, 7, 14, 21).map { firstDay(today).addingDays(it) }.filter { it <= today.addingDays(LAST_DAY) }.toSet()
         }
 
-        private fun firstDay(today: LocalDate): LocalDate = minOf(today.monday, today.displayWeekStart)
+        internal fun firstDay(today: LocalDate): LocalDate = minOf(today.monday, today.displayWeekStart)
 
         private fun datesBetween(first: LocalDate, last: LocalDate): List<LocalDate> =
             generateSequence(first) { it.addingDays(1) }.takeWhile { it <= last }.toList()

@@ -21,7 +21,9 @@ fun MaterialLibrary.changeEditor(
     } == true
     val anchor = personal?.rows?.reviewedHeaderRow
     val confirmed = personal != null && personal.reviewedDigest == record.digest && !stale &&
-        (anchor == null || anchor == personal.layout.headerRow)
+        // Without edits below the header, only a recorded confirmation proves that the user chose it.
+        if (anchor != null) anchor == personal.layout.headerRow
+        else personal.confirmation == ChangeLayoutConfirmation(record.digest, personal.layout.sheet, personal.layout.headerRow)
     val opened = try {
         XLSXReader.editableWorkbook(file, personal?.layout, sheet, headerRow, confirmed, check)
     } catch (failure: ChangeParseError) {
@@ -97,8 +99,12 @@ fun MaterialLibrary.saveChangeEditor(
         uniqueOriginalRows = decisions.uniqueOriginalRows,
     ).copy(excludedSourceRowCount = if (resolution.isEmpty) excludedRowCount(table, rows) else null)
     check()
+    val confirmation = ChangeLayoutConfirmation(record.digest, view.layout.sheet, view.layout.headerRow)
     val source = record.source.copy(
-        personalChanges = PersonalChangeSettings(year, view.layout, rows, view.previous, reviewedDigest = record.digest),
+        personalChanges = PersonalChangeSettings(
+            year, view.layout, rows, view.previous, reviewedDigest = record.digest,
+            confirmation = confirmation.takeIf { manual || it == record.source.personalChanges?.confirmation },
+        ),
         weekdayConsent = null, rowSkipConsent = null,
     )
     persist(
@@ -196,6 +202,7 @@ fun MaterialLibrary.reconcileChangeEdits(view: ChangeWorkbookReview, year: Int) 
         rows = view.table.savedEdits(record.selectionIdentity, record.digest, year, view.edits),
         history = view.previous,
         reviewedDigest = record.digest.takeUnless { view.requiresLayoutConfirmation },
+        confirmation = null,
         ambiguousRows = conflicts,
         ambiguousOriginals = conflicts.map { view.table.original(it) },
         ambiguousLayout = view.layout.takeIf { conflicts.isNotEmpty() },

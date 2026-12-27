@@ -1,6 +1,8 @@
 package jp.n624.takupoke.core.recovery
 
 import java.time.Instant
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -175,6 +177,18 @@ data class RecoveryOrderedRowProof(
     }
 }
 
+/** Another class or day sharing the same printed weekly lesson. */
+@Serializable
+data class RecoverySpan(
+    val slots: List<RecoverySlot>,
+    val classHeaderIds: List<String>,
+    val dayHeaderIds: List<String>,
+    val periodHeaderIds: List<String>,
+    val classRegion: RecoveryHeaderRegion?,
+    val dayRegion: RecoveryHeaderRegion?,
+    val periodRegions: Map<String, RecoveryHeaderRegion>,
+)
+
 @Serializable
 data class RecoveryCell(
     val id: String,
@@ -197,7 +211,20 @@ data class RecoveryCell(
     val roleScopes: List<RecoveryRoleScope> = emptyList(),
     val parallelSeparators: Map<String, String> = emptyMap(),
     val orderedRowProof: RecoveryOrderedRowProof? = null,
-)
+    // Omit the empty list even when fingerprinting previously accepted documents.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val sharedSpans: List<RecoverySpan> = emptyList(),
+) {
+    fun spans(): List<RecoverySpan> {
+        val first = slots.firstOrNull()
+        val primary = if (first == null) emptyList() else slots.takeWhile { it.className == first.className && it.day == first.day }
+        return listOf(RecoverySpan(primary, classHeaderIds, dayHeaderIds, periodHeaderIds, classRegion, dayRegion, periodRegions)) + sharedSpans
+    }
+
+    val allDayIds get() = if (sharedSpans.isEmpty()) dayHeaderIds else spans().flatMap { it.dayHeaderIds }.distinct()
+    val allPeriodIds get() = if (sharedSpans.isEmpty()) periodHeaderIds else spans().flatMap { it.periodHeaderIds }.distinct()
+}
 
 @Serializable
 data class RecoveryDocument(

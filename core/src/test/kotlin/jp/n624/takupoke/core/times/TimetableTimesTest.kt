@@ -1,6 +1,7 @@
 package jp.n624.takupoke.core.times
 
 import jp.n624.takupoke.core.common.HttpResponse
+import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
@@ -12,6 +13,10 @@ import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import java.time.Instant
@@ -90,5 +95,43 @@ class TimetableTimesTest {
         assertEquals(custom, service.download("synthetic-token", revision).data)
         assertFailsWith<TimetableTimesError.Changed> { service.download("synthetic-token", "U".repeat(43)) }
         assertFailsWith<TimetableTimesError.Authentication> { service.download("invalid", revision) }
+    }
+
+    @Test fun unreadableSavedTimesRemainReportedUntilAValidatedDownload() = runTest {
+        val documents = MemoryDocumentStore()
+        val damaged = "{fictional-invalid-saved-times".encodeToByteArray()
+        documents.write("times/saved", damaged)
+        val revision = "T".repeat(43)
+        val network = StubNetwork { request ->
+            when {
+                request.path == "/timetable-times-revision" -> HttpResponse(200, mapOf("ETag" to "\"$revision\""))
+                request.headers["Authorization"] != "Bearer synthetic-token" -> HttpResponse(401)
+                else -> HttpResponse(200, mapOf("Content-Type" to "application/json", "X-Timetable-Times-Revision" to revision),
+                    Json.encodeToString(TimetableTimes.serializer(), custom).encodeToByteArray())
+            }
+        }
+        suspend fun load() = TimetableTimesModel(documents, backgroundScope, network, "https://times.example.test",
+            StandardTestDispatcher(testScheduler)).also {
+            it.loadIfNeeded()
+            it.waitForLoad()
+        }
+        val model = load()
+        assertTrue(model.state.value.ready && model.state.value.failed)
+        assertNull(model.current)
+        val warning = assertNotNull(model.state.value.message)
+        assertTrue("読み込めません" in warning)
+        assertEquals(MappingRevisionResult.Available(revision), model.revision())
+        assertTrue(model.state.value.failed && model.state.value.updateAvailable)
+        assertEquals(warning, model.state.value.message)
+        assertFailsWith<TimetableTimesError.Authentication> { model.download("invalid", revision, network) }
+        assertContentEquals(damaged, documents.read("times/saved"))
+        assertTrue(model.state.value.failed)
+        model.download("synthetic-token", revision, network)
+        assertFalse(model.state.value.failed)
+        assertEquals(revision, model.current?.revision)
+        assertEquals(custom, model.current?.data)
+        val reopened = load()
+        assertFalse(reopened.state.value.failed)
+        assertEquals(model.current, reopened.current)
     }
 }

@@ -39,6 +39,7 @@ import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -49,7 +50,7 @@ private val SpecialScheduleKind.recoveryKind
     get() = if (this == SpecialScheduleKind.exam) RecoveryDocumentKind.exam else RecoveryDocumentKind.`return`
 
 private fun FileOperationState.shown() = OperationState(
-    ready, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
+    savedFilesAvailable, busy, cancellationRequested, lastOperationWasCancelled, message.takeIf { failed && !lastOperationUsedPipeline },
 )
 
 private fun checkParts(
@@ -69,10 +70,12 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
+    val yearEditor = remember(model) { UUID.randomUUID() }
     val input = rememberSchoolYearInput(
         preferences.changeDefaultSchoolYear,
         parse = { ChangeNormalizer.effectiveSchoolYear(it, SchoolDate.today()) },
         onYearChanged = model::dismissPreview,
+        onEditing = { model.setSchoolYearEditing(yearEditor, it) },
     )
     val selectedClass by preferences.changeAnalysisSelectedClass.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
@@ -137,7 +140,9 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
     val selectedClass by preferences.pdfAnalysisSelectedClass.flow.collectAsState()
     val selectedWeekday by preferences.pdfAnalysisSelectedWeekday.flow.collectAsState()
     val choose = LocalMaterialDocumentPicker.current
-    val showPDF = rememberPDFOpener(kind.title, application.scope, remember(model) { model.state.map { it.ready } })
+    val showPDF = rememberPDFOpener(
+        kind.title, application.scope, remember(model) { model.state.map { it.operation.savedFilesAvailable } },
+    )
     PDFAnalysisContent(
         PDFAnalysisState(
             library = state.library,
@@ -181,7 +186,7 @@ fun SpecialScheduleAnalysisView(model: SpecialSchedulesModel, kind: SpecialSched
     val choose = LocalMaterialDocumentPicker.current
     val showPDF = rememberPDFOpener(
         kind.title, application.scope,
-        remember(model, kind) { model.state.map { it.ready && (kind in it.sources || kind in it.records) } },
+        remember(model, kind) { model.state.map { it.operation.savedFilesAvailable && (kind in it.sources || kind in it.records) } },
     )
     val source = state.sources[kind]
     val record = state.records[kind]

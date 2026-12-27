@@ -10,6 +10,7 @@ class SyntheticPage(val width: Double, val height: Double) {
 
     internal val texts = mutableListOf<Text>()
     internal val rules = mutableListOf<Rule>()
+    internal val dottedRules = mutableListOf<Rule>()
 
     /** Every character advances by [step]; [y] is the top of the characters. */
     fun write(value: String, x: Double, y: Double, step: Double = 4.0, height: Double = 6.0) {
@@ -18,6 +19,11 @@ class SyntheticPage(val width: Double, val height: Double) {
 
     fun rule(x1: Double, y1: Double, x2: Double, y2: Double) {
         rules += Rule(x1, y1, x2, y2)
+    }
+
+    /** A horizontal divider made of small filled squares, painted at once. */
+    fun dotted(y: Double, x1: Double, x2: Double) {
+        dottedRules += Rule(x1, y, x2, y)
     }
 
     fun horizontal(y: Double, x1: Double, x2: Double) = rule(x1, y, x2, y)
@@ -78,6 +84,13 @@ private fun content(page: SyntheticPage, codes: Map<Char, String>) = buildString
     for (rule in page.rules) {
         append("${number(rule.x1)} ${number(page.height - rule.y1)} m ")
         append("${number(rule.x2)} ${number(page.height - rule.y2)} l S\n")
+    }
+    for (rule in page.dottedRules) {
+        val count = ((rule.x2 - rule.x1) / 1.2).toInt()
+        for (dot in 0 until count) {
+            append("${number(rule.x1 + dot * 1.2)} ${number(page.height - rule.y1 - 0.3)} 0.6 0.6 re\n")
+        }
+        append("f\n")
     }
     for (text in page.texts) {
         val baseline = page.height - text.y - text.height * ASCENT / 1000

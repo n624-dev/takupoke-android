@@ -175,13 +175,31 @@ object RecoveryConversion {
 
     /** The saved schedule for the present app version, only if it is still exactly what the accepted result gives. */
     fun recertifiedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit = {}): SpecialScheduleAnalysis? {
+        if (analysis.version != SpecialScheduleAnalysis.parserVersion || analysis.recovery?.result?.metadata != RecoveryValidator.metadata) {
+            return null
+        }
+        return verifiedSpecial(analysis, hash, check)
+    }
+
+    internal fun verifiedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit): SpecialScheduleAnalysis? =
+        projectedSpecial(analysis, hash, check)?.let { analysis }
+
+    /** Rebuilds the view of an accepted result without certifying a new reading of the PDF. */
+    internal fun projectedSpecial(analysis: SpecialScheduleAnalysis, hash: String, check: () -> Unit = {}): SpecialScheduleAnalysis? {
         val adopted = analysis.recovery ?: return null
-        val sameFile = analysis.version <= SpecialScheduleAnalysis.parserVersion && analysis.sourceDigest == hash &&
+        val sameFile = analysis.version in 4..SpecialScheduleAnalysis.parserVersion && analysis.sourceDigest == hash &&
             analysis.hasValidConsecutiveTimes && adopted.document.kind == analysis.kind.recoveryKind
-        if (!sameFile || !RecoveryValidator.canReuse(adopted, hash, check)) return null
+        if (!sameFile || !RecoveryValidator.verified(adopted, hash, check)) return null
+        // Earlier readers could bind a clock to only the suffix of a printed period list.
+        if (analysis.version < 39) {
+            val explicit = adopted.document.clockBindings.values.filter { it.spanStart < it.spanEnd && !it.derivedSpan }
+                .map { Triple(it.day, it.spanStart, it.spanEnd) }.toSet()
+            if (analysis.lessons.any { Triple(it.date, it.spanStart, it.spanEnd) in explicit }) return null
+        }
         // Separately read examination clocks belong to the acceptance and stay with it.
         val current = special(adopted, analysis.sourceName).copy(recoveredExamClockEvidence = analysis.recoveredExamClockEvidence)
-        return current.takeIf { it == analysis.copy(version = it.version) }
+        if (current.copy(version = analysis.version) != analysis) return null
+        return if (adopted.result.metadata == RecoveryValidator.metadata) current else analysis
     }
 
     /** Adds the clocks a later normal reading proved to an accepted examination timetable, and nothing else. */
@@ -247,14 +265,15 @@ internal fun snapshot(
     byPeriod: Boolean = false,
 ): RecoveryManualComparison.Snapshot {
     val outputs = result.cells.associateBy { it.cellId }
-    val entries = linkedMapOf<RecoveryManualComparison.Slot, List<RecoveryManualComparison.Lesson>>()
+    val entries = linkedMapOf<RecoveryManualComparison.Slot, MutableList<RecoveryManualComparison.Lesson>>()
     for (cell in document.cells) {
         val output = outputs[cell.id] ?: continue
         val first = cell.slots.minOfOrNull { it.period } ?: continue
         val last = cell.slots.maxOf { it.period }
         for (slot in cell.slots) {
             val time = if (document.kind == RecoveryDocumentKind.timetable) null else document.clock(slot.day, first, last)
-            entries[RecoveryManualComparison.Slot(slot.className, slot.day, slot.period)] = output.lessons.map {
+            val key = RecoveryManualComparison.Slot(slot.className, slot.day, slot.period)
+            entries.getOrPut(key) { mutableListOf() } += output.lessons.map {
                 RecoveryManualComparison.Lesson(
                     subject = it.subject.value, teacher = it.teacher.value, room = it.room.value,
                     spanStart = if (byPeriod) slot.period else first, spanEnd = if (byPeriod) slot.period else last, time = time,

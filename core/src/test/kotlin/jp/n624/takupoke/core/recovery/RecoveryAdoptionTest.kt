@@ -12,9 +12,13 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import jp.n624.takupoke.core.common.SchoolDataPeriod
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.materials.MaterialRecovery
+import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Code
 import jp.n624.takupoke.core.pdf.PDFParseError.Stage
+import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +56,55 @@ class RecoveryAdoptionTest {
         assertEquals(analysis, RecoveryConversion.recertifiedSpecial(analysis, hash))
         assertNull(RecoveryConversion.recertifiedSpecial(analysis.copy(coveredDates = analysis.coveredDates.drop(1)), hash))
         assertNull(RecoveryConversion.recertifiedSpecial(analysis.copy(lessons = analysis.lessons.drop(1)), hash))
+    }
+
+    @Test
+    fun earlierReadingsRemainComparableButCannotCertifyTheCurrentParser() {
+        val week = preview("week-plain")
+        val current = RecoveryConversion.timetable(week, now)
+        val prior = current.copy(version = current.version - 1)
+        val result = week.result.copy(metadata = week.result.metadata.copy(recoveryVersion = "2"))
+        val old = RecoveryAdopted(week.document, result, RecoveryValidator.accept(week.document, result, now))
+        for (saved in listOf(prior, current.copy(recovery = old))) {
+            assertFalse(RecoveryConversion.trustsAcquisitionCache(saved, hash))
+            assertFalse(MaterialRecovery.trustsAcquisitionCache(saved, hash))
+            assertNull(RecoveryValidator.recertifiedTimetable(saved, hash))
+            assertEquals(saved, MaterialRecovery.displayable(saved, hash))
+            assertEquals(RecoveryManualComparison.Result(true, emptyList()), week.changes(saved, null))
+        }
+        val special = RecoveryConversion.special(preview("return-western"), now)
+        val earlier = special.copy(version = special.version - 1)
+        assertFalse(RecoveryConversion.trustsAcquisitionCache(earlier, hash))
+        assertNull(RecoveryConversion.recertifiedSpecial(earlier, hash))
+        assertEquals(earlier, MaterialRecovery.displayable(earlier, hash))
+    }
+
+    /** Saved by version 0.2.3 from the fictional pages, with the fingerprints it computed. */
+    @Test
+    fun resultsAcceptedByVersion023StayDisplayedAndAreReadAgain() {
+        fun saved(name: String) = checkNotNull(javaClass.getResource("/recovery/accepted-0.2.3-$name.json")).readText()
+
+        val timetable = storageJson.decodeFromString<PDFAnalysis>(saved("timetable"))
+        assertEquals(37, timetable.version)
+        assertEquals("2", timetable.recovery!!.result.metadata.recoveryVersion)
+        assertEquals(timetable, MaterialRecovery.displayable(timetable, hash))
+        assertTrue(MaterialRecovery.outdated(timetable))
+        assertFalse(MaterialRecovery.trustsAcquisitionCache(timetable, hash))
+        assertNull(RecoveryValidator.recertifiedTimetable(timetable, hash))
+        val week = preview("week-plain")
+        assertEquals(RecoveryConversion.timetable(week, now).lessons, timetable.lessons)
+        assertEquals(RecoveryManualComparison.Result(true, emptyList()), week.changes(timetable, null))
+
+        val special = storageJson.decodeFromString<SpecialScheduleAnalysis>(saved("special"))
+        assertEquals(41, special.version)
+        assertEquals("2", special.recovery!!.result.metadata.recoveryVersion)
+        assertEquals(special, MaterialRecovery.displayable(special, hash))
+        assertTrue(MaterialRecovery.outdated(special))
+        assertFalse(RecoveryConversion.trustsAcquisitionCache(special, hash))
+        assertNull(RecoveryConversion.recertifiedSpecial(special, hash))
+        val schedule = preview("return-western")
+        assertEquals(RecoveryConversion.special(schedule, now).lessons, special.lessons)
+        assertEquals(RecoveryManualComparison.Result(true, emptyList()), schedule.changes(null, special))
     }
 
     @Test

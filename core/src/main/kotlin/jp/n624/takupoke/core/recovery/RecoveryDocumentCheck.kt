@@ -11,6 +11,7 @@ internal class RecoveryDocumentCheck(
     private val result: RecoveryResult,
     private val unresolvedCellIds: Set<String>?,
     private val work: RecoveryValidationWork,
+    private val expectedMetadata: RecoveryMetadata,
 ) {
     private val errors = linkedSetOf<String>()
     private val periodCount = if (doc.kind == RecoveryDocumentKind.exam) 6 else 8
@@ -68,6 +69,9 @@ internal class RecoveryDocumentCheck(
 
     private fun chargeReferences() {
         for (cell in doc.cells) {
+            for (span in cell.sharedSpans) {
+                work.charge(1 + span.slots.size + span.classHeaderIds.size + span.dayHeaderIds.size + span.periodHeaderIds.size)
+            }
             work.charge(
                 1 + cell.sourceIds.size + cell.slots.size + cell.classHeaderIds.size + cell.dayHeaderIds.size + cell.periodHeaderIds.size +
                     cell.roleScopes.sumOf { it.labelSourceIds.size } +
@@ -100,7 +104,7 @@ internal class RecoveryDocumentCheck(
         require(sha256.matches(doc.pdfHash) && result.pdfHash == doc.pdfHash, "sourceHash")
         require(result.kind == doc.kind && result.schoolYear == doc.schoolYear && result.term == doc.term, "documentIdentity")
         require(!isTimetable || doc.term == "前期" || doc.term == "後期", "yearTerm")
-        require(result.metadata == RecoveryValidator.metadata, "versions")
+        require(result.metadata == expectedMetadata, "versions")
         require(doc.complete, "incompleteDocument")
     }
 
@@ -118,7 +122,17 @@ internal class RecoveryDocumentCheck(
         val slots = doc.cells.flatMap { it.slots }
         require(required.size == expected.size, "duplicatePageScope")
         require(doc.requiredSlots.size == required.size && doc.requiredSlots.toSet() == required, "requiredScope")
-        require(slots.size == required.size && slots.toSet() == required, "coverage")
+        // A split slot may have a private part and a joint part. Each must
+        // be a different, adjoining printed box on the same page.
+        val complete = slots.size == required.size || isTimetable && doc.cells.flatMap { cell ->
+            cell.slots.map { it to cell }
+        }.groupBy({ it.first }, { it.second }).values.all { parts ->
+            parts.size == 1 || parts.any { it.slots.size > 1 } &&
+                parts.sortedBy { it.box.y }.zipWithNext().all { (a, b) ->
+                    a.page == b.page && a.slots != b.slots && abs(a.box.bottom - b.box.y) < 1e-7 && a.box.overlapsColumns(b.box)
+                }
+        }
+        require(complete && slots.toSet() == required, "coverage")
         require(unique(doc.cells.map { it.id }) && index.byId.size == doc.sources.size, "duplicateIds")
         require(unique(result.cells.map { it.cellId }), "duplicateCells")
         require(result.cells.map { it.cellId }.toSet() == doc.cells.map { it.id }.toSet(), "resultCoverage")
@@ -212,7 +226,7 @@ internal class RecoveryDocumentCheck(
     }
 
     private fun checkHeadingCoverage() {
-        val filled = doc.cells.filter { it.slots.isNotEmpty() }
+        val filled = doc.cells.flatMap { it.spans() }.filter { it.slots.isNotEmpty() }
         val byClass = filled.groupBy { it.slots[0].className }
         val byDay = filled.groupBy { it.slots[0].day }
         for (name in doc.classes) {
@@ -229,7 +243,7 @@ internal class RecoveryDocumentCheck(
         }.flatMap { (key, binding) -> listOf(binding) + doc.clockReplicas[key].orEmpty() }
         for (period in 1..periodCount) {
             val allowed = periodIds.getValue(period)
-            val inTable = doc.cells.filter { cell -> cell.slots.any { it.period == period } }.flatMap { it.periodHeaderIds }.filter { it in allowed }
+            val inTable = doc.cells.filter { cell -> cell.slots.any { it.period == period } }.flatMap { it.allPeriodIds }.filter { it in allowed }
             val inChart = clocks.filter { it.spanStart == period && it.spanEnd == period }.flatMap { it.periodHeaderIds }
             require(allowed == (inTable + inChart).toSet(), "periodHeaderCoverage")
         }
@@ -357,13 +371,13 @@ internal class RecoveryDocumentCheck(
     private fun checkClocks() {
         val merged = doc.cells.filter { it.slots.size > 1 }
             .map { cell -> "${cell.slots[0].day}:${cell.slots.minOf { it.period }}-${cell.slots.maxOf { it.period }}" }
+        // Older documents have no independent clock chart. Their merged cells still need bound times.
         val printed = doc.explicitSpanTimeKeys.orEmpty()
         val spans = (merged + printed).toSet()
         val keys = doc.times.keys + spans
         val sameKeys = spans == doc.spanTimes.keys && keys == doc.clockEvidence.keys && keys.containsAll(doc.clockBindings.keys) &&
             doc.clockBindings.keys.containsAll(doc.clockReplicas.keys)
         require(sameKeys, "clockScope")
-        require(doc.explicitSpanTimeKeys != null, "clockScope")
         checkPrintedSpans(printed)
         require(doc.clockEvidence.values.flatten().toSet().containsAll(timeIds), "clockCoverage")
         require(doc.times.size == doc.days.size * periodCount && evidence(doc.timeEvidence), "times")
@@ -427,27 +441,40 @@ internal class RecoveryDocumentCheck(
         val positioned = ids.size == cell.sourceIds.size &&
             ids.all { id -> at(id) { it.cellId == cell.id && it.page == cell.page && cell.box.contains(it.box) } }
         require(positioned, "sourcePosition")
-        cell.slots.firstOrNull()?.let { slot ->
+        val spans = cell.spans()
+        require((isTimetable || spans.size == 1) && spans.flatMap { it.slots } == cell.slots && unique(cell.slots), "span")
+        if (spans.size > 1) {
+            val days = cell.slots.map { it.day }.distinct()
+            val periods = spans.first().slots.map { it.period }
+            val samePeriods = spans.all { span -> span.slots.map { it.period } == periods }
+            val completeDays = days.size == 1 || days.toSet() == doc.days.toSet() && periods.size == periodCount
+            require(samePeriods && completeDays, "span")
+        }
+        for (span in spans) checkSpan(cell, span)
+        checkBinding(cell, ids)
+    }
+
+    private fun checkSpan(cell: RecoveryCell, span: RecoverySpan) {
+        span.slots.firstOrNull()?.let { slot ->
             val classIds = doc.classEvidence[slot.className].orEmpty()
             val dayIds = doc.dayEvidence[slot.day].orEmpty()
             require(
-                alignedHeading(cell.classHeaderIds, classIds, classLabels(slot.className), cell.page, cell.box, cell.classRegion),
+                alignedHeading(span.classHeaderIds, classIds, classLabels(slot.className), cell.page, cell.box, span.classRegion),
                 "classBinding",
             )
-            require(alignedHeading(cell.dayHeaderIds, dayIds, dayLabels(slot.day), cell.page, cell.box, cell.dayRegion), "dayBinding")
-            val periodsBound = cell.slots.all {
-                val region = cell.periodRegions["${it.period}"]
-                val members = members(cell.periodHeaderIds, it.period)
+            require(alignedHeading(span.dayHeaderIds, dayIds, dayLabels(slot.day), cell.page, cell.box, span.dayRegion), "dayBinding")
+            val periodsBound = span.slots.all {
+                val region = span.periodRegions["${it.period}"]
+                val members = members(span.periodHeaderIds, it.period)
                 alignedHeading(members, periodIds[it.period].orEmpty(), periodLabels(it.period), cell.page, cell.box, region)
             }
             require(periodsBound, "periodBinding")
         }
-        val periods = cell.slots.map { it.period }.sorted()
-        val oneSpan = periods.isNotEmpty() && cell.slots.map { it.className to it.day }.toSet().size == 1 &&
+        val periods = span.slots.map { it.period }.sorted()
+        val oneSpan = periods.isNotEmpty() && span.slots.map { it.className to it.day }.toSet().size == 1 &&
             periods.zipWithNext().all { (a, b) -> b == a + 1 }
         require(oneSpan, "span")
-        if (!isTimetable && periods.size > 1) checkSpanClock(cell.slots[0].day, periods.first(), periods.last())
-        checkBinding(cell, ids)
+        if (!isTimetable && periods.size > 1) checkSpanClock(span.slots[0].day, periods.first(), periods.last())
     }
 
     private fun checkSpanClock(day: String, first: Int, last: Int) {
@@ -578,11 +605,11 @@ internal class RecoveryDocumentCheck(
         val body = cell.sourceIds.filter { it !in labels }
         output.lessons.forEachIndexed { position, lesson ->
             for ((role, field) in fields(lesson)) checkField(cell, position, role, field, body)
-            val dated = cell.slots.isNotEmpty() && cell.slots[0].day in doc.dayEvidence && evidence(lesson.dateEvidence, cell.dayHeaderIds)
-            require(dated, "lessonDateEvidence")
-            val timed = evidence(lesson.periodEvidence, cell.periodHeaderIds) &&
+            val dated = cell.slots.isNotEmpty() && cell.slots[0].day in doc.dayEvidence && evidence(lesson.dateEvidence, cell.allDayIds)
+            require(dated && cell.sharedSpans.all { lesson.dateEvidence.containsAll(it.dayHeaderIds) }, "lessonDateEvidence")
+            val timed = evidence(lesson.periodEvidence, cell.allPeriodIds) &&
                 cell.slots.all { members(lesson.periodEvidence, it.period).isNotEmpty() }
-            require(timed, "lessonPeriodEvidence")
+            require(timed && cell.sharedSpans.all { lesson.periodEvidence.containsAll(it.periodHeaderIds) }, "lessonPeriodEvidence")
             require(lesson !in output.lessons.take(position), "parallelDuplicate")
         }
         if (cell.bindingMode != RecoveryBindingMode.roleProposal) return

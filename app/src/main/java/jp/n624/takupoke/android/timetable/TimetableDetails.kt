@@ -135,8 +135,13 @@ private fun LessonDetail(selection: LessonSelection, content: TimetableContent) 
         LabeledContent(tr("科目"), TimetableDisplayText.continuous(names.detailSubject))
         LabeledContent(tr("教員"), written(names.detailTeacher))
         LabeledContent(tr("教室"), written(names.detailRoom))
-        if (selection.classNames.size > 1) {
-            DisclosureGroup(tr("元のセルの記載")) { SourceText(TimetableDisplayText.kana(lesson.sourceText)) }
+        if (selection.showsOriginalCells) {
+            DisclosureGroup(tr("元のセルの記載")) {
+                for ((text, periods) in selection.originalCells) {
+                    if (selection.originalCells.size > 1) Caption(TimetableDisplayText.periodListLabel(periods))
+                    SourceText(TimetableDisplayText.kana(text))
+                }
+            }
         }
     }
     SyllabusOpenSection(names.detailSubject, lesson.className, selection.date)
