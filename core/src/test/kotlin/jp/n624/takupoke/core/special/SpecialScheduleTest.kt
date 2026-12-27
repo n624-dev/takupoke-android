@@ -29,6 +29,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleFixtures.flexibleExamPage
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithColumnHeadings
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithMergedClassHeader
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithSplitCell
+import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithPairedHeadings
 import jp.n624.takupoke.core.special.SpecialScheduleFixtures.returnPageWithUnevenGradeBands
 import kotlin.random.Random
 import kotlin.test.Test
@@ -966,6 +967,22 @@ class SpecialScheduleTest {
             assertTrue(headings.size > 40)
             assertTrue(snapshot.cells.flatMap { it.adoptedRows }.flatten().none { it in headings })
         }
+    }
+
+    @Test
+    fun otherWordsAmongTheHeadingsOfPairedPeriodsAreNoLessons() {
+        val original = parse(returnPageWithPairedHeadings(headings = false), examReturn)
+        val page = returnPageWithPairedHeadings()
+        assertEquals(original.lessons, parse(page, examReturn).lessons)
+        assertEquals(original.lessons, recover(page, examReturn).lessons)
+        // Text of two lines is no heading, so nothing of the band is dropped.
+        val lesson = page.adding("架空教員", 390.0, 116.0, height = 3.0)
+        val kept = parse(lesson, examReturn).lessons.filter { it.className == "1_1" && it.date == "2026-04-01" }
+        assertTrue(kept.any { it.period == 7 && it.lines == listOf("架空中", "架空教員") })
+        // Mostly other words are no heading band either.
+        var words = returnPageWithPairedHeadings(headings = false)
+        for (cell in 0 until 20) words = words.adding(if (cell % 5 == 0) "1ｺﾏ" else "架空中", 150.0 + cell * 80, 112.0, height = 3.0)
+        assertEquals(original.lessons.size + 40, parse(words, examReturn).lessons.size)
     }
 
     @Test
