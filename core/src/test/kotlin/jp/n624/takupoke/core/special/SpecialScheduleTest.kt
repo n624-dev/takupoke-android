@@ -974,7 +974,13 @@ class SpecialScheduleTest {
         val original = parse(returnPageWithPairedHeadings(headings = false), examReturn)
         val page = returnPageWithPairedHeadings()
         assertEquals(original.lessons, parse(page, examReturn).lessons)
-        assertEquals(original.lessons, recover(page, examReturn).lessons)
+        // Recovery needs lessons with every role, so it reads another page with a band.
+        val band = RecoveryFixtures.pages("return-header-band").single()
+        val recovered = recover(band, examReturn).lessons
+        assertEquals(5, recovered.size)
+        val other = band.adding("架空中", 904.0, 128.0)
+        assertEquals(recovered, recover(other, examReturn).lessons)
+        assertEquals(parse(band, examReturn).lessons, parse(other, examReturn).lessons)
         // Text of two lines is no heading, so nothing of the band is dropped.
         val lesson = page.adding("架空教員", 390.0, 116.0, height = 3.0)
         val kept = parse(lesson, examReturn).lessons.filter { it.className == "1_1" && it.date == "2026-04-01" }
