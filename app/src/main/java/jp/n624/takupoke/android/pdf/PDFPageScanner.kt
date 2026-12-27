@@ -51,7 +51,7 @@ internal class PDFPageScanner(
     )
 
     private val text = PDF239TextGeometry(keepSpaces = forRecovery, lenient = !timetable, check = check)
-    private val paths = PDF239PathReader(transform, check)
+    private val paths = PDF239PathReader(transform, check, dottedRules = !timetable)
     private val visibility = if (forRecovery) PDFPaintVisibility(check) else null
     private val fonts = mutableMapOf<String, PDFDrawnFont>()
     private val widths = FontWidthBudget()

@@ -121,6 +121,29 @@ class PDFGeometryTest {
     }
 
     @Test
+    fun aRowOfSmallSquaresIsADottedRuleOnlyWhereAsked() {
+        fun lines(dotted: Boolean = true, draw: PDF239PathReader.() -> Unit): List<PDFRule> {
+            val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0), dottedRules = dotted)
+            reader.draw()
+            reader.operation("f")
+            return reader.lines
+        }
+        fun PDF239PathReader.dot(x: Double, y: Double) = operation("re", listOf(x, y, 0.5, 0.5))
+        val row: PDF239PathReader.() -> Unit = { for (i in 0 until 40) dot(10.0 + i, 50.0) }
+        assertEquals(listOf(PDFRule(10.0, 49.75, 49.5, 49.75)), lines(draw = row))
+        assertEquals(emptyList(), lines(dotted = false, draw = row))
+        assertEquals(listOf(PDFRule(20.25, 40.5, 20.25, 80.0)), lines { for (i in 0 until 40) dot(20.0, 20.0 + i) })
+        // The space of a cell between two rows of dots stays open.
+        assertEquals(
+            listOf(PDFRule(10.0, 49.75, 29.5, 49.75), PDFRule(60.0, 49.75, 79.5, 49.75)),
+            lines { for (i in 0 until 20) { dot(10.0 + i, 50.0); dot(60.0 + i, 50.0) } },
+        )
+        assertEquals(emptyList(), lines { for (i in 0 until 7) dot(10.0 + i, 50.0) })
+        assertEquals(emptyList(), lines { for (i in 0 until 40) dot(10.0 + i * 3, 50.0) })
+        assertEquals(emptyList(), lines { for (x in 0 until 20) for (y in 0 until 20) dot(10.0 + x, 50.0 + y) })
+    }
+
+    @Test
     fun aStemWithATriangleIsAnArrow() {
         val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0))
         reader.operation("re", numbers(49, 40, 2, 40))

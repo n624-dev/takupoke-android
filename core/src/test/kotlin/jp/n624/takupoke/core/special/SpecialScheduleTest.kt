@@ -561,6 +561,20 @@ class SpecialScheduleTest {
     }
 
     @Test
+    fun aDottedDividerSeparatesTwoExamsLikeASolidOne() {
+        val page = flexibleExamPage(listOf("1-1", "1-2", "1-3"), listOf(1, 2, 3, 4, 5))
+        val y = 188.5
+        val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, page.width, page.height, 0), dottedRules = true)
+        for (i in 0 until 720) reader.operation("re", listOf(90.0 + i, page.height - y - 0.25, 0.5, 0.5))
+        reader.operation("f")
+        val dotted = parse(page.copy(lines = page.lines + reader.lines))
+        val cell = dotted.lessons.filter { it.className == "1_1" && it.date == "2026-04-01" && it.period == 1 }
+        assertEquals(listOf(listOf("架空科目甲"), listOf("架空教員乙", "架空教室丙")), cell.map { it.lines })
+        assertEquals(parse(page.copy(lines = page.lines + PDFRule(90.0, y, 810.0, y))).lessons, dotted.lessons)
+        assertEquals(1, parse(page).lessons.count { it.className == "1_1" && it.date == "2026-04-01" && it.period == 1 })
+    }
+
+    @Test
     fun aSmallGapBetweenClippedDividersKeepsExamPeriodsSeparate() {
         val page = examPage(1).withoutLines { it.vertical && it.x1 == 140.0 }
         fun clipped(end: Double, start: Double): PDFPageLayout {

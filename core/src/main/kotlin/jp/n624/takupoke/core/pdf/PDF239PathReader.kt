@@ -43,7 +43,12 @@ class PDF239DisplayTransform(
 }
 
 /** Collects the painted rules of a page, drawn either as strokes or as thin filled rectangles. */
-class PDF239PathReader(private val transform: PDF239DisplayTransform, private val check: () -> Unit = {}) {
+class PDF239PathReader(
+    private val transform: PDF239DisplayTransform,
+    private val check: () -> Unit = {},
+    /** Also reads a divider that is drawn as a row of small filled squares. */
+    private val dottedRules: Boolean = false,
+) {
     private var ctm = PDF239TextMatrix()
     private val stack = ArrayDeque<PDF239TextMatrix>()
     private val paths = mutableListOf<MutableList<PDFPoint>>()
@@ -169,7 +174,55 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
                 line(path[point - 1], path[point], clip, strokeRadius)
             }
         }
+        if (dottedRules && fill) dottedFill(boxes.filterNotNull(), clip)
         paths.clear()
+    }
+
+    /** One dotted divider is painted at once. Dots that also continue across it are a shaded area, not a divider. */
+    private fun dottedFill(boxes: List<PDFBox>, clip: PDFBox?) {
+        val dots = boxes.filter { box ->
+            val sides = listOf(box.right - box.left, box.bottom - box.top)
+            sides.all { it > 0.1 && it <= 2.1 } && abs(sides[0] - sides[1]) < 0.3
+        }
+        if (dots.size < minimumDots) return
+        val across = dotRows(dots) { it.top to it.left }
+        val down = dotRows(dots) { it.left to it.top }
+        val inRow = across.flatten().toSet()
+        val inColumn = down.flatten().toSet()
+        for (row in across) if (row.count { it in inColumn } * 2 < row.size) {
+            val y = row.map { (it.top + it.bottom) / 2 }.average()
+            line(PDFPoint(row.first().left, y), PDFPoint(row.last().right, y), clip, (row[0].bottom - row[0].top) / 2)
+        }
+        for (column in down) if (column.count { it in inRow } * 2 < column.size) {
+            val x = column.map { (it.left + it.right) / 2 }.average()
+            line(PDFPoint(x, column.first().top), PDFPoint(x, column.last().bottom), clip, (column[0].right - column[0].left) / 2)
+        }
+    }
+
+    /** Runs of equal dots on one line, no further apart than twice their size. [place] gives the line and the position on it. */
+    private fun dotRows(dots: List<PDFBox>, place: (PDFBox) -> Pair<Double, Double>): List<List<PDFBox>> {
+        val lines = mutableListOf<MutableList<PDFBox>>()
+        for (dot in dots.sortedBy { place(it).first }) {
+            consumePaintWork()
+            val line = lines.lastOrNull()
+            if (line != null && place(dot).first - place(line.first()).first < 0.2) line += dot else lines += mutableListOf(dot)
+        }
+        val rows = mutableListOf<MutableList<PDFBox>>()
+        for (line in lines) {
+            var row = mutableListOf<PDFBox>()
+            for (dot in line.sortedBy { place(it).second }) {
+                consumePaintWork()
+                val last = row.lastOrNull()
+                val size = dot.right - dot.left
+                if (last != null && place(dot).second - place(last).second - size > size * 2) {
+                    rows += row
+                    row = mutableListOf()
+                }
+                row += dot
+            }
+            rows += row
+        }
+        return rows.filter { it.size >= minimumDots }
     }
 
     /** Thin painted rectangles form the grid; broad fills are backgrounds. */
@@ -208,6 +261,7 @@ class PDF239PathReader(private val transform: PDF239DisplayTransform, private va
     }
 
     companion object {
+        private const val minimumDots = 8
         private val operandCounts =
             mapOf("q" to 0, "Q" to 0, "cm" to 6, "m" to 2, "l" to 2, "re" to 4, "c" to 6, "v" to 4, "y" to 4) +
                 listOf("h", "n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*").associateWith { 0 }

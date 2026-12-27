@@ -174,6 +174,14 @@ class PDFKitReaderTest {
     }
 
     @Test
+    fun aDottedDividerIsReadInSpecialSchedules() {
+        val dots = (0 until 40).joinToString(" ") { "${20 + it} 80 0.5 0.5 re" } + " f "
+        val solid = special("$grid$letters").lines
+        assertEquals(1, special("$grid$dots$letters").lines.size - solid.size)
+        assertEquals(timetable("$grid$letters").lines, timetable("$grid$dots$letters").lines)
+    }
+
+    @Test
     fun onlyVisiblePartsOfExamRulesSurviveNestedClips() {
         val page = special(
             "q 0 0 200 60 re W n q 2 0 0 2 10 0 cm 0 5 90 40 re W* n " +
