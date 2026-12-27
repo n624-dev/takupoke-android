@@ -120,27 +120,64 @@ class PDFGeometryTest {
         assertEquals(3, reader.lines.size)
     }
 
+    /** A cell from 9.75 to 50.25 beside one from 50.25 to 90.25, and the dotted dividers found in them. */
+    private fun dividers(
+        dotted: Boolean = true,
+        clip: PDFBox? = null,
+        certainClip: Boolean = true,
+        draw: PDF239PathReader.() -> Unit,
+    ): List<PDFRule> {
+        val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0), dottedRules = dotted)
+        reader.draw()
+        reader.operation("f", clip = clip, certainClip = certainClip)
+        // The table is painted later than the squares.
+        for (x in listOf(9.5, 50.0, 90.0)) reader.operation("re", listOf(x, 10.0, 0.5, 80.0))
+        for (y in listOf(10.0, 89.5)) reader.operation("re", listOf(9.5, y, 81.0, 0.5))
+        reader.operation("f")
+        assertEquals(5, reader.lines.size)
+        return reader.finish().drop(5)
+    }
+
+    private fun PDF239PathReader.dot(x: Double, y: Double) = operation("re", listOf(x, y, 0.5, 0.5))
+    private fun PDF239PathReader.row(y: Double, from: Int = 10, count: Int = 40) =
+        repeat(count) { dot(from.toDouble() + it, y) }
+
     @Test
-    fun aRowOfSmallSquaresIsADottedRuleOnlyWhereAsked() {
-        fun lines(dotted: Boolean = true, draw: PDF239PathReader.() -> Unit): List<PDFRule> {
-            val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, 200.0, 100.0, 0), dottedRules = dotted)
-            reader.draw()
-            reader.operation("f")
-            return reader.lines
+    fun aRowOfSmallSquaresFromRuleToRuleIsADividerOnlyWhereAsked() {
+        assertEquals(listOf(PDFRule(10.0, 49.75, 49.5, 49.75)), dividers { row(50.0) })
+        assertEquals(emptyList(), dividers(dotted = false) { row(50.0) })
+        assertEquals(listOf(PDFRule(20.25, 10.5, 20.25, 89.0)), dividers { repeat(79) { dot(20.0, 11.0 + it) } })
+        // A gap of exactly twice the size, and a wider one.
+        assertEquals(1, dividers { repeat(27) { dot(10.0 + it * 1.5, 50.3) } }.size)
+        assertEquals(emptyList(), dividers { repeat(20) { dot(10.0 + it * 2, 50.0) } })
+        // Dividers of neighbouring cells at slightly different heights.
+        assertEquals(2, dividers { row(50.0); row(52.0, from = 51, count = 39) }.size)
+        assertEquals(2, dividers { row(50.0); row(40.0) }.size)
+    }
+
+    @Test
+    fun aDottedUnderlineOrShadingIsNoDivider() {
+        assertEquals(emptyList(), dividers { row(50.0, from = 15, count = 20) })
+        assertEquals(emptyList(), dividers { row(50.0, count = 30) })
+        assertEquals(emptyList(), dividers { row(50.0, from = 20, count = 30) })
+        for (count in listOf(2, 3, 20)) {
+            assertEquals(emptyList(), dividers { repeat(count) { row(50.0 + it) } })
+            // Each row painted on its own.
+            assertEquals(emptyList(), dividers { repeat(count) { row(50.0 + it); operation("f") } })
         }
-        fun PDF239PathReader.dot(x: Double, y: Double) = operation("re", listOf(x, y, 0.5, 0.5))
-        val row: PDF239PathReader.() -> Unit = { for (i in 0 until 40) dot(10.0 + i, 50.0) }
-        assertEquals(listOf(PDFRule(10.0, 49.75, 49.5, 49.75)), lines(draw = row))
-        assertEquals(emptyList(), lines(dotted = false, draw = row))
-        assertEquals(listOf(PDFRule(20.25, 40.5, 20.25, 80.0)), lines { for (i in 0 until 40) dot(20.0, 20.0 + i) })
-        // The space of a cell between two rows of dots stays open.
-        assertEquals(
-            listOf(PDFRule(10.0, 49.75, 29.5, 49.75), PDFRule(60.0, 49.75, 79.5, 49.75)),
-            lines { for (i in 0 until 20) { dot(10.0 + i, 50.0); dot(60.0 + i, 50.0) } },
-        )
-        assertEquals(emptyList(), lines { for (i in 0 until 7) dot(10.0 + i, 50.0) })
-        assertEquals(emptyList(), lines { for (i in 0 until 40) dot(10.0 + i * 3, 50.0) })
-        assertEquals(emptyList(), lines { for (x in 0 until 20) for (y in 0 until 20) dot(10.0 + x, 50.0 + y) })
+    }
+
+    @Test
+    fun aClipAcrossDotsMattersOnlyForADivider() {
+        val clip = PDFBox(0.0, 0.0, 200.0, 49.7)
+        val underline: PDF239PathReader.() -> Unit = { row(50.0, from = 15, count = 20) }
+        assertEquals(emptyList(), dividers(clip = clip, draw = underline))
+        assertEquals(emptyList(), dividers(clip = PDFBox(0.0, 0.0, 200.0, 90.0), certainClip = false, draw = underline))
+        assertEquals(emptyList(), dividers(clip = PDFBox(0.0, 0.0, 200.0, 40.0)) { row(50.0) })
+        assertEquals(Branch.b010, assertFailsWith<PDFParseError> { dividers(clip = clip) { row(50.0) } }.branch)
+        val area = PDFBox(0.0, 0.0, 200.0, 90.0)
+        assertEquals(1, dividers(clip = area) { row(50.0) }.size)
+        assertFailsWith<PDFParseError> { dividers(clip = area, certainClip = false) { row(50.0) } }
     }
 
     @Test

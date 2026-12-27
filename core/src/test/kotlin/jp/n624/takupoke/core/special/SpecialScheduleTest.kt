@@ -565,9 +565,16 @@ class SpecialScheduleTest {
         val page = flexibleExamPage(listOf("1-1", "1-2", "1-3"), listOf(1, 2, 3, 4, 5))
         val y = 188.5
         val reader = PDF239PathReader(PDF239DisplayTransform(0.0, 0.0, page.width, page.height, 0), dottedRules = true)
+        for (rule in page.lines) {
+            reader.operation("m", listOf(rule.x1, page.height - rule.y1))
+            reader.operation("l", listOf(rule.x2, page.height - rule.y2))
+        }
+        reader.operation("S")
+        // A dotted underline below the subject on the second day divides nothing.
+        for (i in 0 until 15) reader.operation("re", listOf(94.0 + i, page.height - 233.5, 0.5, 0.5))
         for (i in 0 until 720) reader.operation("re", listOf(90.0 + i, page.height - y - 0.25, 0.5, 0.5))
         reader.operation("f")
-        val dotted = parse(page.copy(lines = page.lines + reader.lines))
+        val dotted = parse(page.copy(lines = reader.finish()))
         val cell = dotted.lessons.filter { it.className == "1_1" && it.date == "2026-04-01" && it.period == 1 }
         assertEquals(listOf(listOf("架空科目甲"), listOf("架空教員乙", "架空教室丙")), cell.map { it.lines })
         assertEquals(parse(page.copy(lines = page.lines + PDFRule(90.0, y, 810.0, y))).lessons, dotted.lessons)

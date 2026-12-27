@@ -82,7 +82,7 @@ internal class PDFPageScanner(
         visibility?.validate()
         if (glyphs.isEmpty() || paths.lines.isEmpty()) throw PDFParseError(Code.unreadable, branch = Branch.b408)
         val layout = PDFPageLayout(
-            transform.width, transform.height, glyphs, paths.lines, paths.arrows, visibility?.inkAreas().orEmpty(),
+            transform.width, transform.height, glyphs, paths.finish(), paths.arrows, visibility?.inkAreas().orEmpty(),
         )
         if (forRecovery) layout.requireVisibleBounds(check)
         return layout
@@ -223,7 +223,7 @@ internal class PDFPageScanner(
         }
         val priorRules = paths.lines.size
         if (visible == null) paths.operation("n")
-        else paths.operation(name, numbers, visible, state.lineWidth * text.state.ctm.strokeScale / 2)
+        else paths.operation(name, numbers, visible, state.lineWidth * text.state.ctm.strokeScale / 2, state.rectangularClip)
         if (!state.rectangularClip && paths.lines.size != priorRules) {
             throw PDFParseError(Code.unsupported, stage = Stage.clippingBounds, branch = Branch.b020)
         }

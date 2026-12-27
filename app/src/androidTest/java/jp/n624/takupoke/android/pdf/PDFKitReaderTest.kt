@@ -175,9 +175,10 @@ class PDFKitReaderTest {
 
     @Test
     fun aDottedDividerIsReadInSpecialSchedules() {
-        val dots = (0 until 40).joinToString(" ") { "${20 + it} 80 0.5 0.5 re" } + " f "
+        val dots = (0 until 180).joinToString(" ") { "${10 + it} 80 0.5 0.5 re" } + " f "
+        val underline = (0 until 40).joinToString(" ") { "${20 + it} 45 0.5 0.5 re" } + " f "
         val solid = special("$grid$letters").lines
-        assertEquals(1, special("$grid$dots$letters").lines.size - solid.size)
+        assertEquals(1, special("$dots$underline$grid$letters").lines.size - solid.size)
         assertEquals(timetable("$grid$letters").lines, timetable("$grid$dots$letters").lines)
     }
 
