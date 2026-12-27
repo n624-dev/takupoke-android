@@ -366,6 +366,8 @@ private fun namesDedicatedDay(page: PDFPageLayout, days: List<LocalDate>): Boole
  * The class-label cell can extend upwards through a second header band.
  * Use its actual lower rule only when it crosses all period columns and
  * the intervening band has explicit koma headings in multiple day groups.
+ * Other words between these headings belong to the band too, while each stands
+ * alone in its column: a lesson has its subject above other lines.
  * This does not filter lesson strings or alter original cell/span geometry.
  */
 fun PDF239SpecialScheduleParser.returnContentBand(
@@ -396,8 +398,12 @@ fun PDF239SpecialScheduleParser.returnContentBand(
     check()
     val glyphs = grid.glyphs(PDFBox(firstColumn.left, classCell.top, lastColumn.right, bottom))
     val labels = runs(glyphs)
-    if (labels.any { !periodAnnotationPattern.matches(it.text) }) return unchanged
-    val days = labels.map { run -> periods.indices.minBy { abs(periods[it].cx - run.cx) } / 8 }
+    val (headings, others) = labels.partition { periodAnnotationPattern.matches(it.text) }
+    if (others.size >= headings.size && others.isNotEmpty()) return unchanged
+    if (others.any { other -> labels.any { it !== other && it.box.left < other.box.right && other.box.left < it.box.right } }) {
+        return unchanged
+    }
+    val days = headings.map { run -> periods.indices.minBy { abs(periods[it].cx - run.cx) } / 8 }
     if (days.distinct().size > 1) return ReturnContentBand(bottom, glyphs)
     return unchanged
 }

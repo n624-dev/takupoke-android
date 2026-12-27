@@ -227,6 +227,25 @@ internal object SpecialScheduleFixtures {
         return page
     }
 
+    /** A heading band with one cell for every two periods. Two of the twenty headings are other words. */
+    fun returnPageWithPairedHeadings(headings: Boolean = true): PDFPageLayout {
+        val base = returnPageWithMergedClassHeader(includeHeadings = false)
+        var page = base.copy(lines = base.lines.map { rule ->
+            if (rule.vertical && rule.y1 == 110.0 && (rule.x1 - 140) % 80 == 40.0) rule.copy(y1 = 120.0) else rule
+        })
+        if (headings) for (cell in 0 until 20) {
+            val number = cell % 4 * 2 + 1
+            val text = when (cell) {
+                3, 14 -> "架空中"
+                5 -> "${number}ｺﾏ(仮想注記)"
+                6, 9 -> "${number}ｺﾏ（仮想注記)"
+                else -> "${number}ｺﾏ"
+            }
+            page = page.adding(text, 150.0 + cell * 80, 112.0, height = 3.0)
+        }
+        return page
+    }
+
     /** Uneven rows and merged grade cells; one class is closer to the next grade's label than to its own. */
     fun returnPageWithUnevenGradeBands(): PDFPageLayout {
         val base = returnPageWithSplitCell()
