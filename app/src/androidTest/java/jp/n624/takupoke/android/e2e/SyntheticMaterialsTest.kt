@@ -60,6 +60,28 @@ class SyntheticMaterialsTest {
         assertEquals(16, result.lessons.size)
     }
 
+    @Test fun aDottedDividerSeparatesTwoExamsInOneCell() {
+        val upper = listOf("架空点線甲", "架空教員U")
+        val lower = listOf("架空点線乙", "架空教員V")
+        // The second day of 2-ES, periods 5 and 6: one divider runs across both cells.
+        fun lessons(dotted: Boolean) = special(SampleData.examPdf {
+            for (x in listOf(494.0, 534.0)) {
+                upper.forEachIndexed { index, text -> write(text, x, 220.0 + index * 8, step = 3.0, height = 4.0) }
+                lower.forEachIndexed { index, text -> write(text, x, 241.0 + index * 8, step = 3.0, height = 4.0) }
+            }
+            if (dotted) dotted(237.0, 490.0, 570.0)
+        }, SpecialScheduleKind.exam).lessons
+        val plain = special(SampleData.examPdf(), SpecialScheduleKind.exam).lessons
+        val date = SampleData.examMonday.plusDays(1).iso8601
+        val split = listOf(5 to "13:20〜14:05", 6 to "14:20〜15:05").flatMap { (period, time) ->
+            listOf(upper, lower).map { SpecialScheduleLesson(date, "2_ES", period, period, period, time, it, 1) }
+        }
+        val read = lessons(dotted = true)
+        assertEquals(split, read.filter { it !in plain })
+        assertEquals(plain, read.filter { it in plain })
+        assertEquals(2, lessons(dotted = false).count { it !in plain })
+    }
+
     @Test fun examReturn() {
         val result = special(SampleData.returnPdf(), SpecialScheduleKind.examReturn)
         assertEquals(17, result.coveredClasses.size)

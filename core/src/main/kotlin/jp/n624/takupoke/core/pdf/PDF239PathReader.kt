@@ -45,9 +45,9 @@ class PDF239DisplayTransform(
 /** Collects the painted rules of a page, drawn either as strokes or as thin filled rectangles. */
 class PDF239PathReader(
     private val transform: PDF239DisplayTransform,
-    private val check: () -> Unit = {},
     /** Also reads a divider that is drawn as a row of small filled squares. */
     private val dottedRules: Boolean = false,
+    private val check: () -> Unit = {},
 ) {
     private var ctm = PDF239TextMatrix()
     private val stack = ArrayDeque<PDF239TextMatrix>()

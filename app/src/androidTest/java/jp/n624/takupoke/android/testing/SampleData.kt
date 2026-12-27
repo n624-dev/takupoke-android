@@ -100,7 +100,11 @@ object SampleData {
     val examTimes = listOf("8:50~9:35", "9:50~10:35", "10:50~11:35", "11:50~12:35", "13:20~14:05", "14:20~15:05")
 
     /** Two exams a day for 2-CN and 2-ES. */
-    fun examPdf(days: List<LocalDate> = (0L..3L).map { examMonday.plusDays(it) }, prefix: String = "架空試験"): ByteArray {
+    fun examPdf(
+        days: List<LocalDate> = (0L..3L).map { examMonday.plusDays(it) },
+        prefix: String = "架空試験",
+        additions: SyntheticPage.() -> Unit = {},
+    ): ByteArray {
         val page = SyntheticPage(width = 850.0, height = 650.0)
         fun write(text: String, x: Double, y: Double) = page.write(text, x, y, step = 3.0, height = 4.0)
         val classes = listOf("2-CN", "2-ES")
@@ -125,6 +129,7 @@ object SampleData {
             }
         }
         examTimes.forEachIndexed { index, time -> write("${index + 1}時限目$time", 20.0, 500.0 + index * 16) }
+        page.additions()
         return syntheticPdf(page)
     }
 
