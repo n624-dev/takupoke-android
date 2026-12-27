@@ -1,5 +1,6 @@
 package jp.n624.takupoke.core.pdf
 
+import jp.n624.takupoke.core.pdf.PDFParseError.Branch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
