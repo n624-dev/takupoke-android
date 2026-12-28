@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import jp.n624.takupoke.android.account.AccountDataSettingsView
+import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.ListRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
@@ -46,9 +47,9 @@ import jp.n624.takupoke.core.l10n.tr
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private const val LAST_STEP = 3
+private const val LAST_STEP = 5
 
-/** The first setup: data, files, class, notifications. Leaving early keeps what was already set. */
+/** Leaving early keeps what was already set. */
 @Composable
 fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: () -> Unit) {
     val preferences = LocalApplicationData.current.preferences
@@ -70,15 +71,10 @@ fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: 
         navigator.popToRoot()
         preferences.setupStep.value = next
     }
-    fun next() {
-        when {
-            step < LAST_STEP -> changeStep(step + 1)
-            completed -> leave()
-            else -> permission = scope.launch {
-                destinations.enableNotificationsFromSetup()
-                permission = null
-                leave()
-            }
+    fun enableNotifications() {
+        permission = scope.launch {
+            destinations.enableNotificationsFromSetup()
+            permission = null
         }
     }
 
@@ -90,19 +86,26 @@ fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: 
             }
             Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars).consumeWindowInsets(WindowInsets.navigationBars)) {
                 // Each step has its own sub-screens.
-                key(step) { NavigationHost(navigator) { SetupStep(step, destinations) } }
+                key(step) {
+                    NavigationHost(navigator) {
+                        when (step) {
+                            0 -> AccountDataSettingsView(setupMode = true)
+                            1 -> OneDriveSetupView()
+                            2 -> destinations.materials(true)
+                            3 -> ClassSelection(setupMode = true)
+                            4 -> if (completed) destinations.notifications() else NotificationStep(busy, ::enableNotifications)
+                            LAST_STEP -> destinations.schoolEvents(true)
+                        }
+                    }
+                }
             }
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 SetupBar(
                     step,
-                    nextTitle = when {
-                        step != LAST_STEP -> tr("次へ")
-                        completed -> tr("はじめる")
-                        else -> tr("通知をオンにする")
-                    },
+                    nextTitle = if (step == LAST_STEP) tr("はじめる") else tr("次へ"),
                     enabled = !busy,
                     back = { changeStep(step - 1) },
-                    next = ::next,
+                    next = { if (step == LAST_STEP) leave() else changeStep(step + 1) },
                 )
             }
         }
@@ -110,12 +113,10 @@ fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: 
 }
 
 @Composable
-private fun SetupStep(step: Int, destinations: SettingsDestinations) = when (step) {
-    0 -> AccountDataSettingsView(setupMode = true)
-    1 -> destinations.materials(true)
-    2 -> ClassSelection(setupMode = true)
-    else -> FormScreen(tr("通知")) {
-        Section { ListRow { Text(tr("時間割変更や試験時間割の更新を通知します。通知の種類は設定で変更できます。")) } }
+private fun NotificationStep(busy: Boolean, enable: () -> Unit) = FormScreen(tr("通知")) {
+    Section(footer = tr("通知を使わない場合は、そのまま「次へ」を押してください。")) {
+        ListRow { Text(tr("時間割変更や試験時間割の更新を通知します。通知の種類は設定で変更できます。")) }
+        ButtonRow(tr("通知をオンにする"), enabled = !busy, onClick = enable)
     }
 }
 

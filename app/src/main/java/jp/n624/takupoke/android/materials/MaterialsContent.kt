@@ -14,7 +14,6 @@ import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.ListRow
-import jp.n624.takupoke.android.shell.NavigationRow
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.status.StatusRow
 import jp.n624.takupoke.core.l10n.tr
@@ -53,8 +52,6 @@ internal class MaterialsActions(
     val openFile: (Source) -> Unit = {},
     val reloadMaterials: () -> Unit = {},
     val reloadSpecials: () -> Unit = {},
-    val openOneDriveHelp: () -> Unit = {},
-    val openSchoolEvents: () -> Unit = {},
 )
 
 @Composable
@@ -67,10 +64,9 @@ internal fun MaterialsContent(
     if (state.setupMode) {
         Section(tr("ファイルを選ぶ")) {
             ListRow {
-                Text(tr("通常時間割のPDFと時間割変更のExcelファイルを選びます。選択後、自動で解析します。"))
+                Text(tr("OneDriveに追加したフォルダーから、通常時間割のPDFと時間割変更のExcelファイルを選びます。選択後、自動で解析します。"))
                 Text(tr("試験時間割・試験返却時間割のPDFは、手元にある場合に選んでください。"))
             }
-            NavigationRow(tr("OneDriveの準備"), onClick = actions.openOneDriveHelp)
         }
     }
     Section(tr("更新確認")) { refreshControls() }
@@ -89,9 +85,6 @@ internal fun MaterialsContent(
     }
     FailureSection(tr("通常時間割・時間割変更"), state.materials)
     FailureSection(tr("試験・返却時間割"), state.specials)
-    if (state.setupMode) {
-        Section { NavigationRow(tr("学校行事を取得"), onClick = actions.openSchoolEvents) }
-    }
 }
 
 @Composable

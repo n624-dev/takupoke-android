@@ -277,18 +277,36 @@ class AppFlowTest {
         compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
         compose.onNodeWithText("たくポケへようこそ").assertDoesNotExist()
         compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+        compose.await(hasText(tr("ファイル一覧のリンクを取得できませんでした。")))
+        compose.onNodeWithText(tr("学校のファイル一覧を開く")).assertDoesNotExist()
+        compose.onNodeWithText(tr("再試行")).assertIsEnabled()
+        compose.tap(hasText(tr("次へ")))
         compose.await("material-row-timetable")
         checkMaterialChoices()
-        visible("学校行事を取得")
+        compose.onNodeWithText(tr("学校行事を取得")).assertDoesNotExist()
         compose.tap(hasText(tr("次へ")))
         visible("留学生向けの授業も表示")
         compose.tap(hasText(tr("次へ")))
         compose.onNodeWithText(tr("通知")).assertIsDisplayed()
         compose.onNodeWithText(tr("通知をオンにする")).assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText(tr("あとで設定")).assertIsDisplayed()
-        for (step in 3 downTo 1) {
+        compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText("6 / 6").assertIsDisplayed()
+        compose.onNodeWithTag("events-year").assertExists()
+        compose.onNodeWithTag("events-fetch").performScrollTo().assertIsDisplayed().assert(hasText(tr("学校行事を取得")))
+        compose.onNodeWithText(tr("はじめる")).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(tr("次へ")).assertDoesNotExist()
+        assertFalse(test.data.preferences.notificationsSetupCompleted.value)
+        for (step in 5 downTo 1) {
             compose.tap(hasText(tr("戻る")))
-            compose.onNodeWithText("$step / 4").assertIsDisplayed()
+            compose.onNodeWithText("$step / 6").assertIsDisplayed()
+            when (step) {
+                5 -> compose.onNodeWithText(tr("通知をオンにする")).assertIsEnabled()
+                4 -> compose.onNodeWithTag("class-primary").assertIsDisplayed()
+                3 -> compose.onNodeWithTag("material-row-timetable").assertExists()
+                2 -> compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+            }
         }
         compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
         compose.tap(hasText(tr("あとで設定")))
@@ -315,7 +333,11 @@ class AppFlowTest {
         val test = testData()
         onMain { test.data.preferences.notificationsSetupCompleted.value = true }
         launch(test)
-        repeat(3) { compose.tap(hasText(tr("次へ"))) }
+        repeat(4) { compose.tap(hasText(tr("次へ"))) }
+        compose.onNodeWithText(tr("時間割変更")).assertIsOff()
+        compose.onNodeWithText(tr("試験・返却")).assertIsOff()
+        compose.onNodeWithText(tr("通知をオンにする")).assertDoesNotExist()
+        compose.tap(hasText(tr("次へ")))
         compose.onNodeWithText(tr("はじめる")).assertIsDisplayed().performClick()
         compose.await("home")
     }
@@ -370,7 +392,7 @@ class AppFlowTest {
         compose.tap("tab-settings")
         compose.tap(hasText(tr("使い方")))
         val topics = listOf(
-            "はじめに" to "1. OneDriveを準備する",
+            "はじめに" to "1. データを取得する",
             "時間割を見る" to "今日の予定",
             "リンクを使う" to "リンクを開く",
             "更新と通知" to "ファイルと学校行事",
@@ -414,14 +436,17 @@ class AppFlowTest {
         compose.tap(hasContentDescription(tr("戻る")))
         compose.tap(hasText(tr("初期設定")))
         compose.tap(hasText(tr("次へ")))
+        compose.tap(hasText(tr("次へ")))
         cancel("changes", "時間割変更")
-        compose.onNode(hasText("2 / 4")).assertExists()
+        compose.onNode(hasText("3 / 6")).assertExists()
     }
 
     @Test fun artElectiveAppearsOnlyForTheFirstYearDuringSetup() {
         val test = testData()
         launch(test)
         compose.await(hasText(tr("データを取得")))
+        compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
         compose.tap(hasText(tr("次へ")))
         compose.await("material-row-timetable")
         compose.tap(hasText(tr("次へ")))

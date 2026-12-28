@@ -36,9 +36,12 @@ import java.util.Locale
 import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
 import jp.n624.takupoke.android.settings.LegalDocument
 import jp.n624.takupoke.android.settings.OpenSourceLicense
+import jp.n624.takupoke.android.settings.SetupView
 import jp.n624.takupoke.android.shell.AppNavigation
 import jp.n624.takupoke.android.shell.ContentView
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.applyAppLanguage
+import jp.n624.takupoke.android.shell.settingsDestinations
 import jp.n624.takupoke.android.testing.AppContent
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.SampleData.addStatus
@@ -46,6 +49,7 @@ import jp.n624.takupoke.android.testing.ScreenSize
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.fill
+import jp.n624.takupoke.android.testing.onMain
 import jp.n624.takupoke.android.testing.targetContext
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.AppLanguage
@@ -293,7 +297,7 @@ class SettingsRoutesTest {
         open(Locale.JAPAN)
         select("使い方")
         val topics = mapOf(
-            "はじめに" to listOf("1. OneDriveを準備する", "2. データを取得する", "3. 時間割ファイルを選ぶ", "4. 学校行事を取得する", "5. クラスを選ぶ"),
+            "はじめに" to listOf("1. データを取得する", "2. OneDriveを準備する", "3. 時間割ファイルを選ぶ", "4. クラスを選ぶ", "5. 通知をオンにする", "6. 学校行事を取得する"),
             "時間割を見る" to listOf("今日の予定", "週の時間割", "時間割変更", "個人予定"),
             "リンクを使う" to listOf("リンクを開く", "お気に入り・色・非表示"),
             "更新と通知" to listOf("ファイルと学校行事", "リンク・シラバス・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
@@ -353,54 +357,113 @@ class SettingsRoutesTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun oneDriveFiguresKeepTheirLabelsWholeAndOutOfTheInstructions() {
+        L10n.language = AppLanguage.ENGLISH
+        val size = mutableStateOf(DpSize(390.dp, 844.dp))
+        val navigator = Navigator()
+        val destinations = settingsDestinations(test.data)
+        onMain { test.data.preferences.openSetup(1) }
+        compose.setContent {
+            ScreenSize(size.value) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.DarkMode(true)) {
+                    DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(1.6f)) {
+                        AppContent(test.data) { SetupView(destinations, navigator) {} }
+                    }
+                }
+            }
+        }
+        for (screen in listOf(DpSize(390.dp, 844.dp), DpSize(844.dp, 390.dp))) {
+            size.value = screen
+            for (label in listOf(
+                "Documents", "Add Shortcut to OneDrive", "Pin to Quick Access", "Export to Excel",
+                "Shortcuts", "My Files", "Make available offline",
+            )) {
+                compose.onNode(hasText(label)).assertDoesNotExist()
+                val results = mutableListOf<TextLayoutResult>()
+                compose.onNode(hasText(label), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+                assertEquals(label, results.single().layoutInput.text.text)
+                assertTrue(!results.single().hasVisualOverflow)
+            }
+        }
+    }
+
     private fun oneDriveInstructions(locale: Locale, vararg instructions: String) {
         open(locale)
         select("初期設定")
         compose.onNode(hasText(tr("次へ"))).performClick()
-        select("OneDriveの準備")
-        heading("1. OneDriveを準備する")
+        compose.onNode(hasText(tr("OneDriveの準備"))).assertIsDisplayed()
+        heading("学校のファイルをOneDriveに追加する")
         val rows = instructions.map { compose.onNode(hasText(it)) }
         val positions = rows.map { it.fetchSemanticsNode().positionInRoot.y }
         assertTrue(positions.zipWithNext().all { (first, second) -> first < second })
         for (row in rows) row.performScrollTo().assertIsDisplayed()
-        heading("2. データを取得する")
+        heading("この端末で開けるようにする")
+        compose.onNode(hasText(tr("オフラインで使用可能にする"))).assertDoesNotExist()
+        compose.onNode(hasText(tr("OneDrive へのショートカットの追加"))).assertDoesNotExist()
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
+        compose.onNode(hasText("2 / 6")).assertIsDisplayed()
+        compose.onNode(hasText(tr("あとで設定"))).performClick()
+        select("使い方")
+        select("はじめに")
+        heading("1. データを取得する")
+        heading("2. OneDriveを準備する")
+        val portal = if (locale == Locale.US) {
+            "Open the school’s file list from the Links tab, tap “⋯” to the right of Documents, and choose Add Shortcut to OneDrive. You can add it to either Shortcuts or My Files."
+        } else {
+            "一覧タブの「デンパポータル ファイル一覧」を開き、「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。"
+        }
+        compose.onNode(hasText(portal)).performScrollTo().assertIsDisplayed()
+        for (text in instructions.takeLast(4)) compose.onNode(hasText(text)).performScrollTo().assertIsDisplayed()
         back()
-        compose.onNode(hasText("2 / 4")).assertIsDisplayed()
     }
 
     @Test fun oneDriveInstructionsFromSetupInJapanese() = oneDriveInstructions(
         Locale.JAPAN,
-        "一覧タブの「デンパポータル ファイル一覧」を開き、学校アカウントでサインインします。",
-        "「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。",
+        "下のボタンで学校のファイル一覧を開き、学校アカウントでサインインします。",
+        "「ドキュメント」の右にある「⋯」を押します。",
+        "「OneDrive へのショートカットの追加」を選びます。",
+        "「ショートカット」か「マイ ファイル」を選びます。どちらでも構いません。",
         "OneDriveアプリを開き、学校アカウントでサインインします。",
         "追加したフォルダー内の対象ファイルの「⋯」から「オフラインで使用可能にする」を選びます。ダウンロードが完了するまで待ってください。",
+        "Androidの「設定」→「アプリ」→「OneDrive」→「バッテリー」で、バックグラウンドの使用を制限していないことを確認します。項目名は端末によって異なります。バッテリーセーバーの使用中は更新が遅れます。",
+        "ファイルの選択画面では、左上のメニューからOneDriveを選べます。表示されない場合は、OneDriveアプリを入れてサインインしてください。",
     )
 
     @Test fun oneDriveInstructionsFromSetupInEnglish() = oneDriveInstructions(
         Locale.US,
-        "On the Links tab, open “デンパポータル ファイル一覧” and sign in with your school account.",
-        "Select “⋯” to the right of “Documents”, then choose “Add shortcut to OneDrive”. You can save it in either “Shortcuts” or “My files”.",
+        "Open the school’s file list with the button below and sign in with your school account.",
+        "Tap “⋯” to the right of Documents.",
+        "Choose Add Shortcut to OneDrive.",
+        "Choose Shortcuts or My Files. Either one works.",
         "Open the OneDrive app and sign in with your school account.",
         "In the folder you added, tap “⋯” next to each file you need and select “Make available offline”. Wait for the downloads to finish.",
+        "In Android Settings → Apps → OneDrive → Battery, make sure background use isn’t restricted. Names vary by device. Updates are delayed while Battery Saver is on.",
+        "In the file picker, choose OneDrive from the menu at the top left. If it isn’t listed, install the OneDrive app and sign in.",
     )
 
-    @Test fun setupCanBeSkippedAfterAllFourSteps() {
+    @Test fun setupCanBeSkippedAfterAllSixSteps() {
         open(Locale.US, documents = true)
         select("初期設定")
         compose.onNode(hasText("Download Data")).assertIsDisplayed()
         compose.onNode(hasText("Set Up Later")).assertIsEnabled()
         compose.onNode(hasText("Next")).performClick()
+        compose.onNode(hasText("Set Up OneDrive")).assertIsDisplayed()
+        compose.onNode(hasText("Next")).performClick()
         compose.onAllNodes(hasText("Timetable Files")).assertCountEquals(2)
         files()
-        select("学校行事を取得")
-        compose.onNodeWithTag("events-year").assertExists()
-        back()
+        compose.onNodeWithTag("events-year").assertDoesNotExist()
         compose.onNode(hasText("Next")).performClick()
         compose.onNodeWithTag("class-primary").assertIsDisplayed()
-        compose.onNode(hasText("3 / 4")).assertIsDisplayed()
+        compose.onNode(hasText("4 / 6")).assertIsDisplayed()
         compose.onNode(hasText("Next")).performClick()
         compose.onNode(hasText("Notifications")).assertIsDisplayed()
         compose.onNode(hasText("Enable Notifications")).assertIsEnabled()
+        compose.onNode(hasText("Next")).performClick()
+        compose.onNodeWithTag("events-year").assertExists()
+        compose.onNode(hasText("6 / 6")).assertIsDisplayed()
+        compose.onNode(hasText("Get Started")).assertIsEnabled()
         compose.onNode(hasText("Set Up Later")).performClick()
         compose.onNodeWithTag("tab-settings").assertIsDisplayed()
         assertEquals(false, test.data.preferences.notificationsSetupCompleted.value)

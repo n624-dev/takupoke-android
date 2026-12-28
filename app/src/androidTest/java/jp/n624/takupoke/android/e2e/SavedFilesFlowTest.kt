@@ -100,7 +100,7 @@ class SavedFilesFlowTest {
                 if (setup) {
                     back()
                     click("初期設定")
-                    click("次へ")
+                    repeat(2) { click("次へ") }
                 }
                 for ((id, title) in files) {
                     val row = hasTestTag("material-row-$id") and hasContentDescription(tr("%@のファイルを選ぶ", tr(title)))
@@ -108,7 +108,7 @@ class SavedFilesFlowTest {
                     assertEquals(1, answeringFileChooser(null) { compose.tap(row) })
                     compose.onNode(row).assertIsEnabled()
                     compose.onNode(hasContentDescription(tr("%@の詳細を見る", tr(title)))).assertDoesNotExist()
-                    if (setup) compose.onNodeWithText("2 / 4").assertIsDisplayed()
+                    if (setup) compose.onNodeWithText("3 / 6").assertIsDisplayed()
                     assertTrue(test.data.materials.state.value.library.records.isEmpty())
                     assertTrue(test.data.specialSchedules.state.value.sources.isEmpty())
                     assertTrue(test.data.specialSchedules.state.value.records.isEmpty())
