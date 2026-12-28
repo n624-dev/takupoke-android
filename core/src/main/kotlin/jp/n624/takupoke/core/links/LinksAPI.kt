@@ -31,7 +31,7 @@ object SyllabusLinkPolicy {
         Department("19", "情報工学科（2018年度以前入学者）"),
     )
 
-    /** The distributed syllabus link. Its short URL always comes from the authenticated links data. */
+    /** The syllabus short URL comes from the distributed links data. */
     const val linkID = "legacy-280"
 
     /** Adds the department and calendar year to the syllabus link only; anything else opens as delivered. */
@@ -72,12 +72,13 @@ enum class LinkOpeningMode {
 }
 
 class LinksError(val code: Code, cause: Throwable? = null) : Exception(code.name, cause) {
-    enum class Code { invalidResponse, unavailable, storage }
+    enum class Code { invalidResponse, unavailable, storage, outsideSchoolNetwork }
 
     val localizedDescription: String
         get() = when (code) {
             Code.invalidResponse -> tr("一覧のデータを確認できませんでした。")
             Code.unavailable -> tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")
+            Code.outsideSchoolNetwork -> tr("学内ネットワークに接続すると、学内限定のリンクを自動で取得します。")
             Code.storage -> tr("一覧を保存できませんでした。")
         }
 
@@ -98,6 +99,7 @@ data class LinkItem(
     val recommendationOrder: Int,
     val searchAliases: List<String>,
     val searchTerms: String,
+    val note: String? = null,
 ) {
     val url: URI? get() = LinkText.url(href)
     val displayColor: String get() = if (color in LinksPayload.colors) color else "gray"
@@ -107,7 +109,12 @@ data class LinkItem(
 data class LinkCategory(val id: String, val label: String, val sortOrder: Int, val buttons: List<LinkItem>)
 
 @Serializable
-data class LinksPayload(val version: String, val linksVersion: String, val categories: List<LinkCategory>) {
+enum class LinkAccess { `public`, campus }
+
+@Serializable
+data class LinksPayload(
+    val version: String, val linksVersion: String, val categories: List<LinkCategory>, val access: LinkAccess? = null,
+) {
     fun recommendations(hiddenIDs: Set<String>): List<LinkItem> {
         val names = Collator.getInstance(Locale.JAPANESE)
         val order = compareBy<LinkItem> { it.recommendationOrder }.thenBy { it.sortOrder }
@@ -120,7 +127,9 @@ data class LinksPayload(val version: String, val linksVersion: String, val categ
     fun validated(): LinksPayload = if (isValid()) this else throw LinksError(LinksError.Code.invalidResponse)
 
     private fun isValid(): Boolean {
-        if (version != "v1" || !versionPattern.matches(linksVersion) || categories.size !in 1..100) return false
+        if (access == null && (version != "v1" || categories.isEmpty())) return false
+        if (access != null && version != "v2") return false
+        if (!versionPattern.matches(linksVersion) || categories.size > 100) return false
         val categoryIDs = mutableSetOf<String>()
         val linkIDs = mutableSetOf<String>()
         return categories.all { category ->
@@ -132,6 +141,7 @@ data class LinksPayload(val version: String, val linksVersion: String, val categ
     /** An unknown colour is accepted and shown in the standard one. */
     private fun isValid(item: LinkItem, categoryID: String) =
         LinkText.isID(item.id, 100) && item.categoryId == categoryID && LinkText.isText(item.label, 80) &&
+            (item.note == null || (LinkText.isText(item.note, 60) && item.note.none { it.category == CharCategory.CONTROL })) &&
             isValidURL(item.href) && LinkText.trim(item.color).isNotEmpty() &&
             item.searchAliases.size <= 20 && item.searchAliases.all { LinkText.isText(it, 80) } &&
             item.searchTerms.isNotEmpty() && LinkText.isWithin(item.searchTerms, 5_000)
@@ -152,6 +162,17 @@ data class LinksPayload(val version: String, val linksVersion: String, val categ
             "red", "indigo", "purple", "pink", "teal", "slate", "gray",
         )
         private val versionPattern = Regex("sha256-[0-9a-f]{64}")
+
+        /** Keep the first occurrence of each ID, including when a campus link becomes public. */
+        fun merged(lists: List<LinksPayload>): List<LinkCategory> {
+            val seen = mutableSetOf<String>()
+            return lists.flatMap { it.categories }.map { category ->
+                category.copy(buttons = category.buttons.filter { seen.add(it.id) })
+            }.groupBy { it.id }.values.mapNotNull { group ->
+                val buttons = group.flatMap { it.buttons }.sortedBy { it.sortOrder }
+                if (buttons.isEmpty()) null else group.first().copy(buttons = buttons)
+            }.sortedBy { it.sortOrder }
+        }
 
         fun decode(data: ByteArray): LinksPayload {
             if (data.size > maximumBytes) throw LinksError(LinksError.Code.invalidResponse)
@@ -183,6 +204,21 @@ data class SavedLinks(
 }
 
 object LinksResponse {
+    const val refusalMaximum = 4096
+
+    @Serializable
+    private data class Refusal(val error: Detail) {
+        @Serializable data class Detail(val code: String)
+    }
+
+    fun failure(access: LinkAccess, status: Int, data: ByteArray): LinksError {
+        if (access == LinkAccess.campus && status == 403 && data.size <= refusalMaximum) {
+            val refusal = runCatching { LinkText.json.decodeFromString<Refusal>(LinkText.utf8(data)) }.getOrNull()
+            if (refusal?.error?.code == "OUTSIDE_SCHOOL_NETWORK") return LinksError(LinksError.Code.outsideSchoolNetwork)
+        }
+        return LinksError(LinksError.Code.unavailable)
+    }
+
     private val etagPattern = Regex("(W/)?\"[\\x20\\x21\\x23-\\x7E]{1,254}\"")
 
     fun validETag(value: String) = etagPattern.matches(value)

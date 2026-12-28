@@ -44,6 +44,7 @@ import jp.n624.takupoke.android.changes.ChangeEditorHolder
 import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.TestFile
 import jp.n624.takupoke.android.testing.answeringFileChooser
@@ -165,14 +166,17 @@ class AppFlowTest {
 
     @Test fun emptyLinksOfferAcquisitionAndExplainHiddenLinks() {
         val test = testData()
+        val replies = test.network as ScriptedNetwork
+        replies.offline = true
         onMain { test.data.preferences.setupPresented.value = true }
         launch(test)
         compose.tap("tab-links")
-        compose.await(hasText(tr("一覧はまだ取得されていません。")))
+        compose.await(hasText(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")))
         compose.onNodeWithText("設定の「リンク・名称・授業時刻」から学校アカウントで取得してください。").assertDoesNotExist()
-        compose.tap(hasText(tr("リンク一覧を取得")))
-        compose.await(hasText(tr("学校アカウントで取得")))
-        compose.tap(hasContentDescription(tr("戻る")))
+        replies.offline = false
+        compose.tap(hasText(tr("再試行")) and isEnabled())
+        compose.await(hasText("架空リンク1"))
+        compose.onNodeWithText(tr("学校アカウントで取得")).assertDoesNotExist()
         compose.tap(hasContentDescription(tr("非表示のリンク")))
         compose.onNodeWithText(tr("非表示のリンクはありません。")).assertIsDisplayed()
         compose.onNodeWithText(tr("再表示")).assertDoesNotExist()

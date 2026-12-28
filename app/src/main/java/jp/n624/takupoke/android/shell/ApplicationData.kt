@@ -401,13 +401,13 @@ class ApplicationData(
         mappings.resetForRetention()
         times.resetForRetention()
         syllabus.resetForRetention()
+        links.resetForRetention()
         val countdownCleared = countdown.expirePrivateNotices(removeDelivered = resetNotifications)
         if (resetNotifications) notifications.resetForRetention() else notifications.suspendForUnavailableData()
         account.stopForRetention()
         picked.suspendDelivery()
         materials.closeForRetention()
         specialSchedules.closeForRetention()
-        links.resetForRetention()
         return countdownCleared
     }
 
@@ -461,14 +461,11 @@ class ApplicationData(
         updateCountdown()
         checkNotifications()
         scheduleWidgetSnapshot()
-        mappings.checkAtStartup()
         if (foreground) setFileMonitoring(true)
-        if (!account.busy.value) {
-            coroutineScope {
-                launch { links.refresh() }
-                launch { times.check() }
-                launch { syllabus.check() }
-            }
+        coroutineScope {
+            launch { links.refresh() }
+            launch { syllabus.refresh() }
+            if (!account.busy.value) launch { times.check() }
         }
         if (foreground) checkNotifications()
     }
@@ -536,12 +533,9 @@ class ApplicationData(
                 add(async { materials.refreshInBackground() })
                 add(async { specialSchedules.refreshInBackground() })
                 add(async { schoolEvents.refreshInBackground() })
-                if (!account.busy.value) {
-                    add(async { links.refresh() })
-                    add(async { mappings.check() })
-                    add(async { times.check() })
-                    add(async { syllabus.check() })
-                }
+                add(async { links.refresh() })
+                add(async { syllabus.refresh() })
+                if (!account.busy.value) add(async { times.check() })
             }.awaitAll()
         }
         if (started !== generation || state.value.loadedPeriod != SchoolDataPeriod.current()) return true

@@ -33,7 +33,7 @@ interface StatusScreenFiles : StatusFileChecks {
 /** One instance in [ApplicationData], so that the check's progress and result survive leaving the screen. */
 class AppStatusSources(private val application: ApplicationData, val files: StatusScreenFiles) {
     val check = StatusCheckCenter(
-        application.schoolEvents, application.links, application.mappings, application.times, application.syllabus,
+        application.schoolEvents, application.links, application.times, application.syllabus,
         application.serviceStatus, files,
         canCheckDistributedData = { application.state.value.readyForCurrentPeriod && !application.account.busy.value }, application.scope,
     )
@@ -43,7 +43,6 @@ class AppStatusSources(private val application: ApplicationData, val files: Stat
     fun evidence(): AppStatusEvidence {
         val events by application.schoolEvents.state.collectAsStateWithLifecycle()
         val links by application.links.state.collectAsStateWithLifecycle()
-        val mappings by application.mappings.state.collectAsStateWithLifecycle()
         val times by application.times.state.collectAsStateWithLifecycle()
         val syllabus by application.syllabus.state.collectAsStateWithLifecycle()
         val services by application.serviceStatus.state.collectAsStateWithLifecycle()
@@ -55,7 +54,7 @@ class AppStatusSources(private val application: ApplicationData, val files: Stat
             state.networkPath, state.readyForCurrentPeriod, state.loadedPeriod?.schoolYear, state.retentionFailureMessage,
         )
         return AppStatusEvidence(
-            application.schoolEvents, DistributedEvidence(links, mappings, times, syllabus), services, files.evidence(),
+            application.schoolEvents, DistributedEvidence(links, times, syllabus), services, files.evidence(),
             device, AppStatusEvidence.selectedYear(year, SchoolDate.today()),
         )
     }

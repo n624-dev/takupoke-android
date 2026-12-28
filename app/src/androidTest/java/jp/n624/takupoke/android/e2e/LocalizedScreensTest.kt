@@ -217,12 +217,13 @@ class LocalizedScreensTest {
         compose.onNode(shows("架空学校行事")).assertIsDisplayed()
         back()
         back()
-        select("リンク・名称・授業時刻")
-        for (key in listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")) {
+        select("リンク・シラバス・授業時刻")
+        for (key in listOf("リンク一覧", "シラバス", "授業時刻")) {
             select(key)
             title(key)
-            compose.onNodeWithText("Last Download").assertExists()
-            compose.onNodeWithText("Count").assertExists()
+            val lists = if (key == "リンク一覧") 2 else 1
+            compose.onAllNodesWithText("Last Download").assertCountEquals(lists)
+            compose.onAllNodesWithText("Count").assertCountEquals(lists)
             back()
         }
         back()

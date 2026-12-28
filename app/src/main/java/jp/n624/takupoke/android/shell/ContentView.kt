@@ -250,10 +250,9 @@ private fun WatchPeriod(data: ApplicationData) {
 private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boolean, retentionNotice: Boolean) {
     val materials by data.materials.state.collectAsState()
     val specials by data.specialSchedules.state.collectAsState()
-    val links by data.links.state.collectAsState()
-    val names by data.mappings.state.collectAsState()
+    val times by data.times.state.collectAsState()
     val presented by data.preferences.setupPresented.flow.collectAsState()
-    val loaded = ready && materials.ready && specials.ready && links.ready && names.ready
+    val loaded = ready && materials.ready && specials.ready && times.ready
     LaunchedEffect(ready) {
         if (!ready) {
             navigation.setup.popToRoot()
@@ -273,7 +272,7 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
         if (!loaded || retentionNotice || presented || data.preferences.setupOpen) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||
             specials.sources.isNotEmpty() || data.importsDocuments
-        if (!hasFiles && links.current == null && names.current == null) {
+        if (!hasFiles && times.current == null) {
             data.preferences.openSetup()
             navigation.showingSetup = true
         } else data.preferences.setupPresented.value = true
@@ -329,7 +328,7 @@ private fun Alerts(data: ApplicationData, state: ApplicationState) {
         AlertDialog(
             onDismissRequest = later,
             title = { Text(tr("保存データを削除しました")) },
-            text = { Text(tr("保存期間が切り替わりました。ファイルの再選択とリンク一覧・名称データ・授業時刻の再取得が必要です。")) },
+            text = { Text(tr("保存期間が切り替わりました。ファイルの再選択と授業時刻の再取得が必要です。リンク一覧とシラバスは自動で取得し直します。")) },
             confirmButton = {
                 TextButton({
                     data.preferences.openSetup()

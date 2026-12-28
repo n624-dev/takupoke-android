@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 enum class MonitoredService(val id: String, val functionalID: String, val featureIDs: List<String>) {
-    api("9028864", "takupoke-api", listOf("events", "links", "mappings", "timetable-times")),
+    api("9028864", "takupoke-api", listOf("events", "links", "timetable-times")),
     authentication("9028865", "takunin", listOf("database", "oidc"));
 
     val title: String get() = if (this == api) tr("たくポケAPI") else tr("たくにん")

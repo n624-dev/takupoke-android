@@ -17,14 +17,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AccountRecoveryTest : ScreenFlow() {
-    private val titles = listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")
-    private val sources get() = listOf(data.links, data.mappings, data.times, data.syllabus)
-    private val revisions = listOf("links-revision", "mapping-revision", "timetable-times-revision", "syllabus-revision")
+    private val titles = listOf("リンク一覧", "シラバス", "授業時刻")
+    private val sources get() = listOf(data.links.state.value, data.syllabus.state.value, data.times.state.value)
+    private val timesPath = "timetable-times-revision"
 
-    private fun rows(status: String) {
+    private fun rows(status: String, automatic: String = status) {
         val heights = mutableListOf<Float>()
         for (title in titles) {
-            val row = hasText(tr(title)) and hasContentDescription(tr(status))
+            val row = hasText(tr(title)) and hasContentDescription(tr(if (title == "授業時刻") status else automatic))
             compose.await(row, unmerged = false)
             val item = compose.onNode(row).performScrollTo().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
             val height = with(compose.density) { item.fetchSemanticsNode().size.height.toDp().value }
@@ -35,6 +35,7 @@ class AccountRecoveryTest : ScreenFlow() {
     }
 
     private fun failSignIn(button: String) {
+        val before = sources.take(2)
         val runner = InstrumentationRegistry.getInstrumentation()
         val monitor = runner.addMonitor(SignInActivity::class.java.name, Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true)
         try {
@@ -42,8 +43,9 @@ class AccountRecoveryTest : ScreenFlow() {
             waitUntil("sign-in request") { monitor.hits == 1 && SignInActivity.pending != null }
             onMain { checkNotNull(SignInActivity.pending).callback.completeExceptionally(MappingError.Authentication()) }
             waitUntil("each selected service reports the error") {
-                !data.account.busy.value && sources.all { it.state.value.failed }
+                !data.account.busy.value && data.times.state.value.failed
             }
+            assertEquals(before, sources.take(2))
             assertNull(onMain { SignInActivity.pending })
         } finally {
             runner.removeMonitor(monitor)
@@ -52,6 +54,9 @@ class AccountRecoveryTest : ScreenFlow() {
     }
 
     @Test fun unconfiguredScreensOfferSetupAndFirstAcquisitionRecovery() {
+        for (path in listOf("v2/links/public", "v2/links/campus", "v2/syllabus")) {
+            replies.answer("${SampleData.API}/$path") { HttpResponse(503) }
+        }
         onMain { data.preferences.setupPresented.value = true }
         launch()
         compose.await(hasText(tr("クラスを選択")))
@@ -60,20 +65,24 @@ class AccountRecoveryTest : ScreenFlow() {
         compose.await("timetable-class-selection")
         compose.onNodeWithTag("timetable-list").performScrollToNode(hasText(tr("クラスを設定すると時間割を表示します。")))
         compose.tap("tab-links")
-        visible(tr("一覧はまだ取得されていません。"))
+        visible(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。"))
         compose.tap(hasContentDescription(tr("非表示のリンク")))
         visible(tr("非表示のリンクはありません。"))
         back()
-        tap("リンク一覧を取得")
-        rows("未取得")
+        compose.tap("tab-settings")
+        tap("リンク・シラバス・授業時刻")
+        rows("未取得", "要確認")
         back()
+        compose.tap("tab-links")
         replies.offline = true
-        runBlocking { data.links.check() }
+        runBlocking { data.links.refresh(force = true) }
         compose.await(shows(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")))
-        tap("リンク一覧を取得")
+        tap("再試行")
+        compose.tap("tab-settings")
+        tap("リンク・シラバス・授業時刻")
         compose.onNodeWithText(tr("学校アカウントで取得")).performScrollTo().assertIsEnabled()
         replies.offline = false
-        compose.tap("tab-settings")
+        back()
         tap("学校行事")
         visible(tr("未取得"))
         compose.onNodeWithText(tr("学校行事を取得")).performScrollTo().assertIsEnabled()
@@ -102,31 +111,35 @@ class AccountRecoveryTest : ScreenFlow() {
     @Test fun updateNoticeOpensSharedAcquisitionAndBothSignInsPreserveSavedData() {
         SampleData.fill(test, documents = false)
         val before = sources.map { it.current }
-        for (path in revisions) replies.answer("${SampleData.API}/$path", byteArrayOf(), "\"${SampleData.revision("new$path")}\"")
+        replies.answer("${SampleData.API}/$timesPath", byteArrayOf(), "\"${SampleData.revision("new$timesPath")}\"")
         launch()
         compose.await("tab-home")
-        runBlocking { sources.forEach { it.revision() } }
+        runBlocking {
+            data.links.refresh(force = true)
+            data.syllabus.refresh(force = true)
+            data.times.revision()
+        }
         compose.await("home-update-notice")
-        compose.onNodeWithTag("home-update-notice").assert(shows(tr("名称データ"))).performClick()
-        rows("更新あり")
-        val warning = tr("%@保存済みの対応表を使用します。", tr("認証を完了できませんでした。"))
+        compose.onNodeWithTag("home-update-notice").assert(shows(tr("授業時刻に更新があります"))).performClick()
+        rows("更新あり", "更新確認済み")
+        val warning = tr("認証を完了できませんでした。")
         failSignIn("更新を確認")
         visible(warning)
         assertEquals(before, sources.map { it.current })
         back()
         compose.tap("tab-settings")
-        tap("リンク・名称・授業時刻")
+        tap("リンク・シラバス・授業時刻")
         failSignIn("更新を確認")
         visible(warning)
-        rows("要確認")
+        rows("要確認", "更新確認済み")
         val auth = tr("認証を完了できませんでした。")
         for (title in titles) {
-            val row = hasText(tr(title)) and hasContentDescription(tr("要確認"))
+            val row = hasText(tr(title)) and hasContentDescription(tr(if (title == "授業時刻") "要確認" else "更新確認済み"))
             compose.onNode(row).performScrollTo().performTouchInput { click(Offset(width * .75f, center.y)) }
             compose.onNode(row).performScrollTo().assertIsDisplayed().assertHasNoClickAction()
             visible(when (title) {
-                "リンク一覧" -> tr("%@ 保存済みの一覧を表示しています。", auth)
-                "名称データ" -> warning
+                "リンク一覧" -> tr("一覧は最新です。")
+                "シラバス" -> tr("シラバスの科目データは最新です。")
                 else -> auth
             })
             back()
@@ -136,24 +149,25 @@ class AccountRecoveryTest : ScreenFlow() {
         tap("初期設定")
         failSignIn("更新を確認")
         visible(warning)
-        rows("要確認")
+        rows("要確認", "更新確認済み")
         compose.onNodeWithText(tr("次へ")).assertIsDisplayed().assertIsEnabled()
         tap("あとで設定")
-        tap("リンク・名称・授業時刻")
+        tap("リンク・シラバス・授業時刻")
         replies.offline = true
         tap("更新を確認")
-        waitUntil("revision check fails") { !data.account.busy.value && sources.all { it.state.value.failed } }
+        waitUntil("revision check fails") { !data.account.busy.value && data.times.state.value.failed }
         assertEquals(before, sources.map { it.current })
         runBlocking {
-            for ((index, source) in sources.withIndex()) {
-                val error = runCatching { source.download("sample", SampleData.revision("new" + revisions[index]), replies) }.exceptionOrNull()
-                onMain { source.report(checkNotNull(error)) }
-            }
+            data.links.refresh(force = true)
+            data.syllabus.refresh(force = true)
+            val error = runCatching { data.times.download("sample", SampleData.revision("new$timesPath"), replies) }.exceptionOrNull()
+            onMain { data.times.report(checkNotNull(error)) }
         }
+        assertTrue(sources.all { it.failed })
         rows("要確認")
         val linkFailure = tr("%@ 保存済みの一覧を表示しています。", tr("一覧を取得できませんでした。通信状態を確認して再試行してください。"))
         visible(linkFailure)
-        visible(tr("%@保存済みの対応表を使用します。", tr("名称データを取得できませんでした。")))
+        compose.onNodeWithText(tr("名称データ")).assertDoesNotExist()
         visible(tr("授業時刻を取得できませんでした。"))
         visible(tr("シラバスの科目データを取得できませんでした。"))
         assertEquals(before, sources.map { it.current })
@@ -175,32 +189,37 @@ class AccountRecoveryTest : ScreenFlow() {
         val links = compose.onNode(hasScrollToNodeAction())
         links.performScrollToNode(hasText("架空リンク1"))
         compose.await(hasText("架空リンク1"))
-        links.performScrollToNode(hasText(tr("リンク一覧の更新を確認")))
-        tap("リンク一覧の更新を確認")
+        links.performScrollToNode(hasText(tr("再試行")))
         replies.offline = false
         with(SampleData) { replies.addAccountData() }
-        tap("更新を確認")
+        tap("再試行")
+        runBlocking {
+            data.syllabus.refresh(force = true)
+            data.times.check()
+        }
         waitUntil("all cached revisions confirmed") {
-            !data.account.busy.value && sources.all { !it.state.value.failed && !it.state.value.updateAvailable }
+            !data.account.busy.value && sources.all { !it.failed && !it.updateAvailable && !it.busy }
         }
         assertEquals(before, sources.map { it.current })
-        rows("更新確認済み")
         compose.onNodeWithText(warning).assertDoesNotExist()
-        back()
         compose.onAllNodesWithText("架空リンク1").assertCountEquals(1)
         compose.onAllNodes(hasText(linkFailure)).assertCountEquals(0)
         compose.tap("tab-settings")
         compose.await(hasTestTag("status-monitor-current") and hasAnyDescendant(hasText(tr("正常稼働"))))
         compose.onNodeWithText(unchecked).assertDoesNotExist()
         assertFalse(data.serviceStatus.state.value.cache.failed)
+        back()
+        back()
+        tap("リンク・シラバス・授業時刻")
+        rows("更新確認済み")
     }
 
     @Test fun invalidArchiveAndFailedWriteKeepInstalledNamesUntilReplacement() {
         SampleData.fill(test, documents = false)
         launch()
         compose.tap("tab-settings")
-        tap("リンク・名称・授業時刻")
-        compose.tap(hasText(tr("名称データ")) and hasClickAction() and !isToggleable())
+        tap("リンク・シラバス・授業時刻")
+        compose.onNodeWithText(tr("名称データ")).assertDoesNotExist()
         val model = data.mappings
         val before = checkNotNull(model.current)
         val bytes = data.database.school.read("mapping/saved")
@@ -217,7 +236,7 @@ class AccountRecoveryTest : ScreenFlow() {
         }
         fun retained(reason: String) {
             download()
-            visible(tr("%@保存済みの対応表を使用します。", tr(reason)))
+            assertEquals(tr("%@保存済みの対応表を使用します。", tr(reason)), model.state.value.message)
             assertEquals(before, model.current)
             assertArrayEquals(bytes, data.database.school.read("mapping/saved"))
         }
@@ -226,7 +245,7 @@ class AccountRecoveryTest : ScreenFlow() {
         replies.answer(url) { HttpResponse(200, headers, original.body) }
         rejectWrite("mapping/saved") { retained("名称データを保存できませんでした。") }
         download()
-        visible(tr("名称データを更新しました。"))
+        assertEquals(tr("名称データを更新しました。"), model.state.value.message)
         assertEquals(revision, model.current?.revision)
         assertEquals(before.rules, model.current?.rules)
         assertFalse(model.state.value.failed)
@@ -237,7 +256,8 @@ class AccountRecoveryTest : ScreenFlow() {
         SampleData.fill(test, documents = false)
         val key = "linkPreferences.v1"
         val settings = data.preferences.element(key)
-        data.database.school.write("links/saved", byteArrayOf(1))
+        data.database.school.write("links/public/saved", byteArrayOf(1))
+        replies.answer("${SampleData.API}/v2/links/public") { HttpResponse(503) }
         onMain { data.preferences.put(key, JsonPrimitive("broken")) }
         reopen()
         launch()
@@ -246,12 +266,14 @@ class AccountRecoveryTest : ScreenFlow() {
         val cache = tr("保存済みの一覧を読み込めませんでした。更新を試してください。")
         compose.await(shows(cache))
         visible(preferences)
-        compose.onNodeWithText(tr("リンク一覧を取得")).assertIsEnabled()
+        compose.await(hasText(tr("再試行")) and isEnabled())
+        compose.onNodeWithText(tr("再試行")).assertIsEnabled()
         onMain { data.preferences.put(key, settings) }
         tap("一覧の個人設定を再読み込み")
         compose.onNodeWithText(preferences).assertDoesNotExist()
         compose.await(shows(cache))
-        runBlocking { data.links.download("sample", SampleData.revision("links-revision"), replies) }
+        with(SampleData) { replies.addAccountData() }
+        runBlocking { data.links.refresh(force = true) }
         compose.await(hasText("架空リンク2") and hasContentDescription(tr("お気に入り")), unmerged = false)
         compose.onAllNodes(shows(cache)).assertCountEquals(0)
         assertEquals(setOf("sample-hidden"), data.links.preferences.value.preferences.hiddenIDs)

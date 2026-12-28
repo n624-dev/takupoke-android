@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -33,18 +34,17 @@ import jp.n624.takupoke.android.shell.FormScreen
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LabeledContent
 import jp.n624.takupoke.android.shell.ListRow
-import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.ScreenScaffold
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.status.StatusIcon
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.links.LinkAccess
 import jp.n624.takupoke.core.links.SyllabusLinkPolicy
-import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedDataState
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.status.StatusPresentation
+import kotlinx.coroutines.launch
 
 /** [title] with the symbol of [status]; TalkBack reads the state's name. */
 @Composable
@@ -63,53 +63,61 @@ fun AcquisitionStatusRow(title: String, status: StatusPresentation, modifier: Mo
 }
 
 @Composable
-private fun StateSection(title: String, state: DistributedDataState<*>, model: DistributedDataModel<*>, checking: Boolean = false) {
-    LaunchedEffect(model) { model.loadIfNeeded() }
+private fun StateSection(title: String, state: DistributedDataState<*>, reload: () -> Unit, refresh: (() -> Unit)? = null) {
     Section(tr("状態")) {
         AcquisitionStatusRow(title, state.acquisitionStatus)
         state.revisionConfirmation?.lastSuccess?.checkedAt?.let {
             LabeledContent(tr("最終確認成功"), JapaneseDateDisplay.dateTime(it))
         }
-        if (checking) LoadingRow(tr("確認中⋯"))
         state.message?.let { message ->
             ListRow {
                 if (state.failed) InlineWarning(message)
                 else Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (!state.ready) ButtonRow(tr("保存情報を再読み込み")) { model.loadIfNeeded() }
+        if (!state.ready) ButtonRow(tr("保存情報を再読み込み"), onClick = reload)
+        else if (refresh != null) ButtonRow(tr("更新を確認"), enabled = !state.busy, onClick = refresh)
     }
 }
 
 @Composable
-private fun DownloadSection(acquiredAt: Instant, count: Int, version: String? = null) = Section(tr("取得情報")) {
-    if (version != null) LabeledContent(tr("バージョン"), version)
+private fun DownloadSection(acquiredAt: Instant, count: Int) = Section(tr("取得情報")) {
     LabeledContent(tr("最終取得"), JapaneseDateDisplay.dateTime(acquiredAt))
     LabeledContent(tr("件数"), tr("%lld件", count))
-}
-
-@Composable
-fun MappingSettingsView(model: MappingModel = LocalApplicationData.current.mappings) {
-    val state by model.state.collectAsStateWithLifecycle()
-    val accountBusy by LocalApplicationData.current.account.busy.collectAsStateWithLifecycle()
-    FormScreen(tr("名称データ")) {
-        StateSection(tr("名称データ"), state, model, checking = state.busy || accountBusy)
-        state.current?.let { saved ->
-            val rules = saved.rules
-            val count = rules.subjects.size + rules.teachers.size + rules.rooms.size + rules.teacherContexts.size
-            DownloadSection(saved.fetchedAt, count, saved.version)
-        }
-    }
 }
 
 @Composable
 fun LinksDataDetailView() {
     val model = LocalApplicationData.current.links
     val state by model.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(model) { model.refresh() }
     FormScreen(tr("リンク一覧")) {
         LinksPreferencesWarning(model)
-        StateSection(tr("リンク一覧"), state, model)
-        state.current?.let { saved -> DownloadSection(saved.checkedAt, saved.payload.categories.sumOf { it.buttons.size }) }
+        Section(tr("状態")) {
+            AcquisitionStatusRow(tr("リンク一覧"), state.acquisitionStatus)
+            if (state.ready) ButtonRow(tr("更新を確認"), enabled = !state.busy) {
+                scope.launch { model.refresh(force = true) }
+            } else ButtonRow(tr("保存情報を再読み込み")) { model.loadIfNeeded() }
+        }
+        model.feeds.forEach { (access, feed) ->
+            val list by feed.state.collectAsStateWithLifecycle()
+            Section(if (access == LinkAccess.public) tr("公開リンク") else tr("学内限定のリンク")) {
+                list.current?.let { saved ->
+                    LabeledContent(tr("件数"), tr("%lld件", saved.payload.categories.sumOf { it.buttons.size }))
+                    LabeledContent(tr("最終取得"), JapaneseDateDisplay.dateTime(saved.checkedAt))
+                }
+                list.revisionConfirmation?.lastSuccess?.checkedAt?.let {
+                    LabeledContent(tr("最終確認成功"), JapaneseDateDisplay.dateTime(it))
+                }
+                list.message?.let { message ->
+                    ListRow {
+                        if (list.failed) InlineWarning(message)
+                        else Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -117,6 +125,7 @@ fun LinksDataDetailView() {
 fun TimetableTimesDetailView() {
     val model = LocalApplicationData.current.times
     val state by model.state.collectAsStateWithLifecycle()
+    LaunchedEffect(model) { model.loadIfNeeded() }
     val days = state.current?.data?.days.orEmpty()
     // Up to 400 days: only the visible ones are laid out.
     ScreenScaffold(tr("授業時刻")) { padding ->
@@ -126,7 +135,7 @@ fun TimetableTimesDetailView() {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                item { StateSection(tr("授業時刻"), state, model) }
+                item { StateSection(tr("授業時刻"), state, model::loadIfNeeded) }
                 state.current?.let { saved ->
                     item { DownloadSection(saved.fetchedAt, days.sumOf { it.periods.size }) }
                 }
@@ -148,7 +157,11 @@ fun SyllabusDetailView() {
     val model = LocalApplicationData.current.syllabus
     val state by model.state.collectAsStateWithLifecycle()
     FormScreen(tr("シラバス")) {
-        StateSection(tr("シラバス"), state, model)
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(model) { model.refresh() }
+        StateSection(tr("シラバス"), state, model::loadIfNeeded) {
+            scope.launch { model.refresh(force = true) }
+        }
         state.current?.let { saved ->
             val departments = saved.data.departments
             DownloadSection(saved.fetchedAt, departments.sumOf { it.subjects.size })

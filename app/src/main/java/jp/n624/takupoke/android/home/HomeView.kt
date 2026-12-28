@@ -83,11 +83,8 @@ fun HomeView(
 private fun UpdateNotice() {
     val app = LocalApplicationData.current
     val navigator = LocalNavigator.current
-    val links by app.links.state.collectAsStateWithLifecycle()
-    val mappings by app.mappings.state.collectAsStateWithLifecycle()
     val times by app.times.state.collectAsStateWithLifecycle()
-    val syllabus by app.syllabus.state.collectAsStateWithLifecycle()
-    val notice = homeUpdateNotice(links, mappings, times, syllabus) ?: return
+    val notice = homeUpdateNotice(times) ?: return
     Section {
         NavigationRow(notice, Modifier.testTag("home-update-notice")) { navigator.push("account-data") { AccountDataSettingsView() } }
     }

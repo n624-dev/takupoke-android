@@ -17,6 +17,7 @@ enum class LegacyAccountData(val key: String, private val revisionKey: String) {
     links("links", "revision:links-revision") {
         override fun convert(value: String, row: Row, store: DocumentStore) {
             val payload = json.decodeFromString<LinksPayload>(value).validated()
+            require(payload.access == null)
             // 0.1.1 did not keep the ETag. A server that disagrees with this one just sends the list again.
             val tag = "\"${payload.linksVersion}\""
             require(LinksResponse.validETag(tag))
@@ -52,8 +53,7 @@ enum class LegacyAccountData(val key: String, private val revisionKey: String) {
     protected abstract fun convert(value: String, row: Row, store: DocumentStore)
 
     /**
-     * Newer data in [store] stays. A value that does not fit the present rules is left out; it is downloaded again
-     * with the school account. A failed write throws.
+     * Newer data in [store] stays. A value that does not fit the present rules is left out and downloaded again. A failed write throws.
      */
     fun import(rows: Map<String, String>, store: DocumentStore) {
         val value = rows[key] ?: return

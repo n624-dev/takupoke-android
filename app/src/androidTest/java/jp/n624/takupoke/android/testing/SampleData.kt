@@ -268,9 +268,12 @@ object SampleData {
     fun ScriptedNetwork.addAccountData() {
         revisionAndBody("mapping-revision", "mappings/current", "X-Mapping-Revision", mappingZip(), "application/zip",
             mapOf("X-Mapping-Version" to "sample-1"))
-        revisionAndBody("links-revision", "links", "X-Links-Revision", linksJson())
+        for (access in listOf("public", "campus")) {
+            val path = "v2/links/$access"
+            revisionAndBody("$path/revision", path, "X-Links-Revision", linksJson(access))
+        }
         revisionAndBody("timetable-times-revision", "timetable-times", "X-Timetable-Times-Revision", timesJson())
-        revisionAndBody("syllabus-revision", "syllabus", "X-Syllabus-Revision", syllabusJson())
+        revisionAndBody("v2/syllabus/revision", "v2/syllabus", "X-Syllabus-Revision", syllabusJson())
     }
 
     private fun ScriptedNetwork.revisionAndBody(
@@ -305,7 +308,7 @@ object SampleData {
         return syntheticZip("manifest.json" to manifest, "mappings.json" to mappings)
     }
 
-    private fun linksJson(): ByteArray {
+    private fun linksJson(access: String): ByteArray {
         val colors = listOf("sky", "emerald", "amber", "rose", "indigo", "teal")
         fun JsonArrayBuilder.link(id: String, category: String, label: String, order: Int) = addJsonObject {
             put("id", id)
@@ -322,10 +325,12 @@ object SampleData {
         }
         return bytes(
             buildJsonObject {
-                put("version", "v1")
+                put("version", "v2")
+                put("access", access)
                 put("linksVersion", "sha256-" + "a".repeat(64))
                 putJsonArray("categories") {
                     listOf("sample-study" to "架空の学習", "sample-life" to "架空の生活").forEachIndexed { index, (id, label) ->
+                        if ((index == 0) != (access == "public")) return@forEachIndexed
                         addJsonObject {
                             put("id", id)
                             put("label", label)
@@ -365,7 +370,7 @@ object SampleData {
 
     private fun syllabusJson(): ByteArray = bytes(
         buildJsonObject {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
             put("schoolId", 39)
             putJsonArray("departments") {
                 addJsonObject {
@@ -381,6 +386,7 @@ object SampleData {
                             putJsonArray("grades") { add(2) }
                             putJsonArray("quarters") { add("3Q") }
                             put("linkYear", today.schoolYear)
+                            putJsonArray("teachers") { add("架空教員 花子") }
                         }
                     }
                 }

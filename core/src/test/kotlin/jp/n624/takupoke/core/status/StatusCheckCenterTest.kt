@@ -13,7 +13,6 @@ import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.events.SchoolEventsFixture
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.DistributedDataState
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import jp.n624.takupoke.core.syllabus.SyllabusModel
 import jp.n624.takupoke.core.times.TimetableTimesModel
@@ -72,7 +71,6 @@ class StatusCheckCenterTest {
         val events = SchoolEventsFixture(test, root)
         val center = StatusCheckCenter(
             events.model, LinksModel(documents, MemoryPreferences(), scope, network, dispatcher),
-            MappingModel(documents, scope, network, storage = dispatcher),
             TimetableTimesModel(documents, scope, network, storage = dispatcher),
             SyllabusModel(documents, scope, network, dispatcher),
             ServiceStatusModel(network, MemoryPreferences(), scope), files, { canCheck }, scope, { finished },
@@ -121,7 +119,7 @@ class StatusCheckCenterTest {
         assertFalse(setup.state.running)
         assertEquals(4, setup.network.requests.size)
         assertEquals("確認が必要なデータがあります。", setup.state.headline)
-        assertEquals(listOf("リンク一覧、名称データ、授業時刻、シラバスの更新状況を確認できませんでした。"), setup.state.details)
+        assertEquals(listOf("リンク一覧、授業時刻、シラバスの更新状況を確認できませんでした。"), setup.state.details)
         assertEquals(Tone.attention, setup.state.tone)
     }
 
@@ -164,7 +162,7 @@ class StatusCheckCenterTest {
     fun publicRevisionsWithoutInstalledDataAreNotUpdates() {
         val missing = DistributedDataState<String>(ready = true, updateAvailable = true)
         val result = StatusCheckResult.make(
-            cancelled = false, files = null, distributed = DistributedEvidence(missing, missing, missing, missing), events = null,
+            cancelled = false, files = null, distributed = DistributedEvidence(missing, missing, missing), events = null,
         )
         assertTrue(result.details.isEmpty())
         assertEquals(Tone.good, result.tone)
@@ -176,12 +174,12 @@ class StatusCheckCenterTest {
         val updated = current.copy(updateAvailable = true)
         val result = StatusCheckResult.make(
             cancelled = false, files = null,
-            distributed = DistributedEvidence(updated, current, updated, current.copy(failed = true)),
+            distributed = DistributedEvidence(updated, updated, current.copy(failed = true)),
             events = StatusCheckResult.events(failed = false, checking = true, source = null),
         )
         assertEquals(
             listOf(
-                "リンク一覧、授業時刻に更新があります。学校アカウントで更新できます。",
+                "授業時刻に更新があります。学校アカウントで更新できます。",
                 "シラバスの更新状況を確認できませんでした。",
                 "学校行事を確認しました。元PDFは配信元で確認中です。",
             ),

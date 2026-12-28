@@ -52,7 +52,6 @@ data class FunctionalStatusSnapshot(
             fun title(id: String): String = when (id) {
                 "events" -> tr("行事配信")
                 "links" -> tr("リンク集")
-                "mappings" -> tr("名称データ")
                 "timetable-times" -> tr("授業時刻")
                 "database" -> tr("認証データベース")
                 "oidc" -> tr("認証設定と署名")

@@ -3,32 +3,35 @@ package jp.n624.takupoke.android.e2e
 import android.content.res.Configuration
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DarkMode
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.FontScale
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isPopup
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import java.util.Locale
 import jp.n624.takupoke.android.materials.LocalMaterialDocumentPicker
 import jp.n624.takupoke.android.settings.LegalDocument
@@ -40,8 +43,8 @@ import jp.n624.takupoke.android.testing.AppContent
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.android.testing.SampleData.addStatus
 import jp.n624.takupoke.android.testing.ScreenSize
-import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.TestData
+import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.fill
 import jp.n624.takupoke.android.testing.targetContext
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
@@ -180,18 +183,35 @@ class SettingsRoutesTest {
 
     @Test fun japaneseClassAndDepartmentKeepTheOriginalNames() = classAndDepartment(Locale.JAPAN)
 
+    @Test fun theWholeDataTitleIsVisibleInSettingsAndOnTheScreen() {
+        open(Locale.JAPAN)
+        val title = "リンク・シラバス・授業時刻"
+        fun checkTitle() {
+            val results = mutableListOf<TextLayoutResult>()
+            compose.onNode(hasText(title), useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            assertEquals(title, results.single().layoutInput.text.text)
+            assertTrue(!results.single().hasVisualOverflow)
+        }
+        compose.onNode(hasText(title)).performScrollTo()
+        checkTitle()
+        select(title)
+        checkTitle()
+    }
+
     @Test fun statusLinksToDataDetailsAndRetainsHistoryAfterAFailedRefresh() {
         open(Locale.JAPAN)
         select("利用中のデータ")
         compose.onNodeWithTag("status-data-summary").assertIsDisplayed()
-        for ((id, title) in listOf("links" to "リンク一覧", "mappings" to "名称データ", "times" to "授業時刻", "syllabus" to "シラバス")) {
+        for ((id, title) in listOf("links" to "リンク一覧", "times" to "授業時刻", "syllabus" to "シラバス")) {
             compose.onNodeWithTag("status-$id").performScrollTo().assertIsEnabled().performClick()
             compose.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading), useUnmergedTree = true)
                 .assertIsDisplayed()
             back()
         }
+        compose.onNodeWithTag("status-mappings").assertDoesNotExist()
         val features = mapOf(
-            MonitoredService.api to listOf("events", "links", "mappings", "timetable-times"),
+            MonitoredService.api to listOf("events", "links", "timetable-times"),
             MonitoredService.authentication to listOf("database", "oidc"),
         )
         for ((service, ids) in features) {
@@ -276,7 +296,7 @@ class SettingsRoutesTest {
             "はじめに" to listOf("1. OneDriveを準備する", "2. データを取得する", "3. 時間割ファイルを選ぶ", "4. 学校行事を取得する", "5. クラスを選ぶ"),
             "時間割を見る" to listOf("今日の予定", "週の時間割", "時間割変更", "個人予定"),
             "リンクを使う" to listOf("リンクを開く", "お気に入り・色・非表示"),
-            "更新と通知" to listOf("ファイルと学校行事", "リンク・名称・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
+            "更新と通知" to listOf("ファイルと学校行事", "リンク・シラバス・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
             "困ったとき" to listOf("ファイルが更新されない", "解析に失敗する", "時間割変更の日付がおかしい", "ファイル選択が消えた", "通知が届かない"),
         )
         for ((topic, headings) in topics) {
@@ -350,7 +370,7 @@ class SettingsRoutesTest {
 
     @Test fun oneDriveInstructionsFromSetupInJapanese() = oneDriveInstructions(
         Locale.JAPAN,
-        "一覧タブの「デンパポータル ファイル一覧」を開き、学校アカウントでサインインします。一覧がまだない場合は、先に「2. データを取得する」を行います。",
+        "一覧タブの「デンパポータル ファイル一覧」を開き、学校アカウントでサインインします。",
         "「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。",
         "OneDriveアプリを開き、学校アカウントでサインインします。",
         "追加したフォルダー内の対象ファイルの「⋯」から「オフラインで使用可能にする」を選びます。ダウンロードが完了するまで待ってください。",
@@ -358,7 +378,7 @@ class SettingsRoutesTest {
 
     @Test fun oneDriveInstructionsFromSetupInEnglish() = oneDriveInstructions(
         Locale.US,
-        "On the Links tab, open “デンパポータル ファイル一覧” and sign in with your school account. If the list isn’t available yet, follow “2. Download Data” first.",
+        "On the Links tab, open “デンパポータル ファイル一覧” and sign in with your school account.",
         "Select “⋯” to the right of “Documents”, then choose “Add shortcut to OneDrive”. You can save it in either “Shortcuts” or “My files”.",
         "Open the OneDrive app and sign in with your school account.",
         "In the folder you added, tap “⋯” next to each file you need and select “Make available offline”. Wait for the downloads to finish.",
@@ -390,10 +410,12 @@ class SettingsRoutesTest {
         open(Locale.US, documents = true)
         listOf("ステータス", "データ", "時間割・学習", "アプリ設定", "サポート").forEach(::heading)
         compose.onNode(hasText(tr("初期設定"))).assertHasClickAction()
-        select("リンク・名称・授業時刻")
-        for (name in listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")) {
+        select("リンク・シラバス・授業時刻")
+        for (name in listOf("リンク一覧", "シラバス", "授業時刻")) {
             compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable() and !hasTestTag("tab-links")).assertExists()
         }
+        compose.onNode(hasText(tr("名称データ"))).assertDoesNotExist()
+        compose.onAllNodes(isToggleable()).assertCountEquals(0)
         for (name in listOf("最終取得", "件数", "名称対応表")) compose.onNode(hasText(tr(name))).assertDoesNotExist()
         back()
         select("時間割ファイル")

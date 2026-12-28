@@ -13,10 +13,10 @@ import kotlin.test.assertTrue
 class SyllabusTests {
     private fun subject(
         code: String, name: String, grades: List<Int> = listOf(3), parameter: String = "subject_code", year: Int = 2030,
-    ) = SyllabusData.Subject(code, parameter, name, "専門", "必修", grades, listOf("1Q", "3Q"), year)
+    ) = SyllabusData.Subject(code, parameter, name, "専門", "必修", grades, listOf("1Q", "3Q"), year, emptyList())
 
     private fun data(vararg subjects: SyllabusData.Subject, department: String = "37", openingYear: Int = 2032) =
-        SyllabusData(1, 39, listOf(SyllabusData.Department(department, openingYear, subjects.toList())))
+        SyllabusData(2, 39, listOf(SyllabusData.Department(department, openingYear, subjects.toList())))
 
     private fun destination(
         name: String, data: SyllabusData?, className: String = "3_IT", department: String = "37", year: Int = 2032,
@@ -124,15 +124,23 @@ class SyllabusTests {
             data(subject("9001", "架空科目Ⅰ"), department = "ab"),
             data(subject("9001", "架空科目Ⅰ").copy(quarters = listOf("3Q", "1Q"))),
             data(subject("9001", "架空科目Ⅰ").copy(quarters = listOf("5Q"))),
-            SyllabusData(2, 39, emptyList()),
-            SyllabusData(1, 39, valid.departments + valid.departments),
+            SyllabusData(1, 39, emptyList()),
+            SyllabusData(2, 39, valid.departments + valid.departments),
         )
         for (value in invalid) assertFailsWith<SyllabusError>(value.toString()) { value.validated() }
-        // Unknown fields, such as a teacher, are not part of the decoded data.
-        val json = """{"schemaVersion":1,"schoolId":39,"departments":[{"departmentId":"37","openingYear":2032,"subjects":[
+        val sample = subject("9001", "架空科目Ⅰ")
+        for (teachers in listOf(
+            listOf(""), listOf(" 架空"), listOf("架空\n教員"), listOf("架".repeat(81)),
+            listOf("架空甲", "架空甲"), List(31) { "架空$it" },
+        )) assertFailsWith<SyllabusError> { data(sample.copy(teachers = teachers)).validated() }
+        data(sample.copy(teachers = List(30) { "架空$it" })).validated()
+        // The singular field is still unknown.
+        val json = """{"schemaVersion":2,"schoolId":39,"departments":[{"departmentId":"37","openingYear":2032,"subjects":[
             {"subjectCode":"9001","linkParameter":"subject_code","name":"架空科目Ⅰ","category":"専門","requirement":"必修",
-            "grades":[3],"quarters":["1Q"],"linkYear":2030,"teacher":"架空教員"}]}]}"""
+            "grades":[3],"quarters":["1Q"],"linkYear":2030,"teachers":["架空甲","架空乙"],"teacher":"架空教員"}]}]}"""
         val decoded = SyllabusData.decode(json.encodeToByteArray())
+        assertEquals(listOf("架空甲", "架空乙"), decoded.departments.single().subjects.single().teachers)
+        assertFailsWith<SyllabusError> { SyllabusData.decode(json.replace("teachers", "missing").encodeToByteArray()) }
         assertFalse("架空教員" in Json.encodeToString(SyllabusData.serializer(), decoded))
         assertFailsWith<SyllabusError> { SyllabusData.decode("{}".encodeToByteArray()) }
     }

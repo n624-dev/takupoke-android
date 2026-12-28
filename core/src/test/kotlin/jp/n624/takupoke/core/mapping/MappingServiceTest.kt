@@ -8,7 +8,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class MappingServiceTest {
-    private val paths = listOf("mapping-revision", "links-revision", "timetable-times-revision", "syllabus-revision")
+    private val paths = listOf("mapping-revision", "v2/links/public/revision", "v2/links/campus/revision", "timetable-times-revision", "v2/syllabus/revision")
     private val network = StubNetwork { request ->
         val matches = request.headers["If-None-Match"] == "\"$fictionalRevision\"" && "Authorization" !in request.headers
         val isRevision = request.path.removePrefix("/") in paths

@@ -46,7 +46,7 @@ class SetupResumeTest : ScreenFlow() {
     @Test fun savingDataDuringFirstSetupDoesNotEndIt() {
         launch()
         step(0)
-        runBlocking { data.links.download("sample-token", SampleData.revision("links-revision"), replies) }
+        runBlocking { data.links.refresh(force = true) }
         tap("次へ")
         step(1)
         reopen()
@@ -184,12 +184,14 @@ class SetupResumeTest : ScreenFlow() {
 
     private fun expiredSetup() {
         SampleData.fill(test, documents = false)
+        onMain { data.links.setColor("teal", "sample-2") }
         val expired = SchoolDataPeriod(SampleData.today.minusMonths(6))
         onMain { data.preferences.openSetup(2, expired) }
         File(root, "school-data-period.json").writeText(
             Json.encodeToString(SchoolDataPeriod.serializer(), expired),
         )
         reopen()
+        replies.offline = true
         launch()
         compose.await(shows(tr("保存データを削除しました")))
         compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
@@ -208,6 +210,12 @@ class SetupResumeTest : ScreenFlow() {
         step(0)
         assertTrue(data.state.value.readyForCurrentPeriod)
         assertNull(data.links.state.value.current)
+        assertNull(data.syllabus.current)
+        assertTrue(data.database.school.keys("links/").isEmpty())
+        assertTrue(data.database.school.keys("syllabus/").isEmpty())
+        assertEquals("teal", data.links.preferences.value.preferences.colorOverrides["sample-2"])
+        assertEquals(SampleData.favoriteLinks.toSet(), data.links.preferences.value.preferences.favoriteIDs)
+        assertEquals(setOf("sample-hidden"), data.links.preferences.value.preferences.hiddenIDs)
         reopen()
         launch()
         step(0)
