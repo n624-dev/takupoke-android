@@ -55,10 +55,11 @@ object PDF239SpecialScheduleParser {
         var fullScopeProven = true
         val lessons = mutableListOf<SpecialScheduleLesson>()
         val scopes = mutableListOf<SpecialScheduleScope>()
+        val marks = mutableListOf<List<PDFGlyph>>()
         for ((index, page) in pages.withIndex()) {
             check()
             val number = index + 1
-            requireLimits(page, number)
+            marks += requireLimits(page, number)
             val pageYear = schoolYear(page, kind, number)
             if (year != null && year != pageYear) {
                 throw PDFParseError(Code.ambiguous, page = number, stage = Stage.yearHeading, branch = Branch.b393)
@@ -95,7 +96,7 @@ object PDF239SpecialScheduleParser {
             dedicatedTimeDate = dedicatedTimeDate, scopes = scopes,
             strictComparisonCoverage = true.takeIf { fullScopeProven && slotCount <= PDF239SchoolParser.maximumRecords },
             consecutiveTimes = periodTimes.consecutive,
-            legend = RoomLegend.read(pages, check),
+            legend = RoomLegend.read(pages, check, marks),
         )
         if (!analysis.validScopes) {
             throw PDFParseError(Code.ambiguous, stage = Stage.duplicateClass, branch = Branch.b427)
@@ -103,14 +104,18 @@ object PDF239SpecialScheduleParser {
         return analysis
     }
 
-    private fun requireLimits(page: PDFPageLayout, pageNumber: Int) {
+    /** The stars that begin a note are collected on the same pass. */
+    private fun requireLimits(page: PDFPageLayout, pageNumber: Int): List<PDFGlyph> {
+        val marks = mutableListOf<PDFGlyph>()
         val valid = page.width > 0 && page.height > 0 && page.width <= 5000 && page.height <= 5000 &&
             page.glyphs.size <= 100_000 && page.lines.size <= 100_000 &&
             page.glyphs.all {
+                if (RoomLegend.isMark(it)) marks += it
                 it.x.isFinite() && it.y.isFinite() && it.width.isFinite() && it.height.isFinite() &&
                     it.text.toByteArray().size <= 64
             }
         if (!valid) throw PDFParseError(Code.limit, page = pageNumber, branch = Branch.b395)
+        return marks
     }
 
     private fun schoolYear(page: PDFPageLayout, kind: SpecialScheduleKind, pageNumber: Int): Int {

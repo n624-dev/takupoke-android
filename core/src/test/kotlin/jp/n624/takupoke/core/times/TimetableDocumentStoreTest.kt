@@ -5,6 +5,7 @@ import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
+import jp.n624.takupoke.core.links.LinkAccess
 import jp.n624.takupoke.core.links.LinksError
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.mapping.MappingError
@@ -86,22 +87,23 @@ class TimetableDocumentStoreTest {
     @Test
     fun failedLinkCheckPreservesWarningAndDistinguishesResponseErrors() = runTest {
         val store = MemoryDocumentStore()
-        store.write("links/saved", damaged)
+        store.write("links/public/saved", damaged)
         val model = LinksModel(store, MemoryPreferences(), backgroundScope, network, StandardTestDispatcher(testScheduler))
         model.loadIfNeeded()
         model.waitForLoad()
-        val warning = assertNotNull(model.storedReadWarning)
+        val feed = model.feeds.getValue(LinkAccess.public)
+        val warning = assertNotNull(feed.storedReadWarning)
         network.answer = { HttpResponse(503) }
-        model.check()
+        model.refresh()
         assertTrue(model.state.value.failed)
         assertTrue(warning in assertNotNull(model.state.value.message))
-        suspend fun download() = model.download("test", revision, network)
+        suspend fun download() = feed.download(revision)
         assertEquals(LinksError.Code.unavailable, assertFailsWith<LinksError> { download() }.code)
         network.answer = { HttpResponse(200, mapOf("X-Links-Revision" to "bad")) }
         assertEquals(LinksError.Code.invalidResponse, assertFailsWith<LinksError> { download() }.code)
         network.answer = { HttpResponse(200, mapOf("X-Links-Revision" to "U".repeat(43))) }
         assertFailsWith<MappingError.ChangedDuringDownload> { download() }
         assertNull(model.current)
-        assertContentEquals(damaged, store.read("links/saved"))
+        assertContentEquals(damaged, store.read("links/public/saved"))
     }
 }

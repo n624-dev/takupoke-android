@@ -26,12 +26,18 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
         const val maximumItems = 200
         const val maximumLength = 80
 
-        fun read(pages: List<PDFPageLayout>, check: () -> Unit = {}): RoomLegend? {
+        internal fun isMark(glyph: PDFGlyph) = glyph.text.trim().let { it == "*" || it == "＊" }
+
+        /** [marks] holds the stars of each page, for a caller that has already gone through the glyphs. */
+        fun read(
+            pages: List<PDFPageLayout>, check: () -> Unit = {},
+            marks: List<List<PDFGlyph>> = pages.map { it.glyphs.filter(::isMark) },
+        ): RoomLegend? {
             val rooms = linkedSetOf<Room>()
             val electives = linkedMapOf<String, Elective>()
-            for (page in pages) {
+            for ((page, stars) in pages.zip(marks)) {
                 check()
-                for (line in lines(page)) {
+                for (line in lines(page, stars)) {
                     for (item in PDFSchoolParser.key(line).split('/')) {
                         val pairs = item.split(',').filter(String::isNotEmpty).map { it.split(':') }
                         if (pairs.size > 1) {
@@ -56,11 +62,7 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
             return RoomLegend(rooms.toList(), electives.values.toList()).takeIf { it.isValid }
         }
 
-        internal fun lines(page: PDFPageLayout): List<String> {
-            val marks = page.glyphs.filter {
-                val text = it.text.trim()
-                text == "*" || text == "＊"
-            }
+        internal fun lines(page: PDFPageLayout, marks: List<PDFGlyph> = page.glyphs.filter(::isMark)): List<String> {
             if (marks.size > 100) return emptyList()
             return marks.sortedBy { it.cy }.mapNotNull { mark ->
                 val reach = maxOf(mark.height * 0.4, 1.0)

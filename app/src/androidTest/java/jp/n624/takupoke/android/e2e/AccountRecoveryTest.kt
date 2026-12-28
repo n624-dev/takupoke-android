@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.account.SignInActivity
 import jp.n624.takupoke.android.testing.*
+import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.MappingError
 import kotlinx.coroutines.runBlocking
