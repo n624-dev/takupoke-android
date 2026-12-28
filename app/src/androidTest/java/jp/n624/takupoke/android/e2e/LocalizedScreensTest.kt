@@ -247,12 +247,13 @@ class LocalizedScreensTest {
         compose.onNodeWithText("Exams and Exam Returns").assertIsOff()
         back()
         select("初期設定")
-        for (step in 1..4) {
-            compose.onNodeWithText("$step / 4").assertIsDisplayed()
+        for (step in 1..6) {
+            compose.onNodeWithText("$step / 6").assertIsDisplayed()
             when (step) {
                 1 -> title("データを取得")
-                2 -> compose.onNodeWithTag("material-row-changes").assertIsEnabled()
-                3 -> {
+                2 -> title("OneDriveの準備")
+                3 -> compose.onNodeWithTag("material-row-changes").assertIsEnabled()
+                4 -> {
                     val primary = compose.onNodeWithTag("class-primary")
                     primary.assert(hasAnyDescendant(hasText("2-CN")))
                     val selection = test.data.preferences.timetableSelectedClasses
@@ -261,9 +262,10 @@ class LocalizedScreensTest {
                     compose.runOnIdle { selection.value = SampleData.mainClass }
                     primary.assert(hasAnyDescendant(hasText("2-CN")))
                 }
-                4 -> title("通知")
+                5 -> title("通知")
+                6 -> compose.onNodeWithTag("events-year").assertExists()
             }
-            compose.onNodeWithText(if (step < 4) "Next" else "Set Up Later").performClick()
+            compose.onNodeWithText(if (step < 6) "Next" else "Set Up Later").performClick()
         }
         select("使い方")
         for (key in listOf("はじめに", "時間割を見る", "リンクを使う", "更新と通知", "困ったとき")) {

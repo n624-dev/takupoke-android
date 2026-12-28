@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import jp.n624.takupoke.android.account.AccountDataSettingsView
-import jp.n624.takupoke.android.events.SchoolEventsSettingsView
 import jp.n624.takupoke.android.recovery.PDFRecoverySettingSection
 import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.ButtonRow
@@ -31,6 +30,7 @@ class SettingsDestinations(
     val statusSummary: @Composable (open: () -> Unit) -> Unit,
     val status: @Composable () -> Unit,
     val materials: @Composable (setupMode: Boolean) -> Unit,
+    val schoolEvents: @Composable (setupMode: Boolean) -> Unit,
     val countdown: @Composable () -> Unit,
     val personalEvents: @Composable () -> Unit,
     val notifications: @Composable () -> Unit,
@@ -49,7 +49,7 @@ fun SettingsView(destinations: SettingsDestinations) {
         Section(tr("データ")) {
             NavigationRow(tr("時間割ファイル")) { navigator.push("settings/materials") { destinations.materials(false) } }
             NavigationRow(tr("学校行事"), Modifier.testTag("settings-school-events")) {
-                navigator.push("events") { SchoolEventsSettingsView(data.schoolEvents) }
+                navigator.push("events") { destinations.schoolEvents(false) }
             }
             NavigationRow(tr("リンク・シラバス・授業時刻"), detail = distributedDataState()) {
                 navigator.push("account/data") { AccountDataSettingsView() }

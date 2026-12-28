@@ -49,9 +49,16 @@ import jp.n624.takupoke.core.status.ReferenceTimetableNotice
 import jp.n624.takupoke.core.status.StatusPresentation
 
 @Composable
-fun SchoolEventsSettingsView(model: SchoolEventsModel) {
+fun SchoolEventsSettingsView(model: SchoolEventsModel, setupMode: Boolean = false) {
     LaunchedEffect(model) { model.loadIfNeeded() }
-    FormScreen(tr("学校行事")) { SchoolEventsSettingsSection(model) }
+    FormScreen(tr("学校行事")) {
+        if (setupMode) {
+            Section(tr("学校行事を取得する")) {
+                ListRow { Text(tr("学校年度を確認して、学校行事を取得または更新してください。空欄の場合は今年度の行事を取得します。")) }
+            }
+        }
+        SchoolEventsSettingsSection(model)
+    }
 }
 
 @Composable

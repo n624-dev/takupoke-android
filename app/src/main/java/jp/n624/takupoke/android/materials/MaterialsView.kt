@@ -4,9 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import jp.n624.takupoke.android.events.SchoolEventsSettingsView
-import jp.n624.takupoke.android.settings.UsageHelpTopic
-import jp.n624.takupoke.android.settings.UsageHelpTopicView
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.ListRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
@@ -40,7 +37,6 @@ fun MaterialsView(setupMode: Boolean = false) {
     LaunchedEffect(data) {
         materials.loadAutomatically()
         specials.loadAutomatically()
-        data.schoolEvents.loadIfNeeded()
     }
     val choose = LocalMaterialDocumentPicker.current
     val files = regularKinds.map { kind ->
@@ -72,8 +68,6 @@ fun MaterialsView(setupMode: Boolean = false) {
             },
             reloadMaterials = materials::loadIfNeeded,
             reloadSpecials = specials::loadIfNeeded,
-            openOneDriveHelp = { navigator.push("materials/help") { UsageHelpTopicView(UsageHelpTopic.gettingStarted) } },
-            openSchoolEvents = { navigator.push("materials/events") { SchoolEventsSettingsView(data.schoolEvents) } },
         ),
         menu = { FileRefreshMenu(materials, specials) },
         refreshControls = {

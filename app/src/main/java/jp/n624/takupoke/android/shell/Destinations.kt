@@ -6,6 +6,7 @@ import jp.n624.takupoke.android.changes.ChangeAnalysisView
 import jp.n624.takupoke.android.changes.PDFAnalysisView
 import jp.n624.takupoke.android.changes.SpecialScheduleAnalysisView
 import jp.n624.takupoke.android.countdown.CountdownManagementView
+import jp.n624.takupoke.android.events.SchoolEventsSettingsView
 import jp.n624.takupoke.android.materials.MaterialsView
 import jp.n624.takupoke.android.notifications.NotificationSettingsView
 import jp.n624.takupoke.android.personal.PersonalEventsSettingsView
@@ -13,6 +14,7 @@ import jp.n624.takupoke.android.settings.SettingsDestinations
 import jp.n624.takupoke.android.status.AppStatusSummaryRow
 import jp.n624.takupoke.android.status.AppStatusView
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 
 /** The analysis of one selected file. */
@@ -26,12 +28,16 @@ fun Navigator.openSpecial(kind: SpecialScheduleKind) = push("materials/${kind.id
     SpecialScheduleAnalysisView(LocalApplicationData.current.specialSchedules, kind)
 }
 
-internal fun settingsDestinations(data: ApplicationData) = SettingsDestinations(
+internal fun settingsDestinations(
+    data: ApplicationData,
+    notifications: ScheduleNotifications = data.notifications,
+) = SettingsDestinations(
     statusSummary = { open -> AppStatusSummaryRow(Modifier.clickable(onClick = open)) },
     status = { AppStatusView() },
     materials = { setupMode -> MaterialsView(setupMode) },
+    schoolEvents = { setupMode -> SchoolEventsSettingsView(data.schoolEvents, setupMode) },
     countdown = { CountdownManagementView() },
     personalEvents = { PersonalEventsSettingsView(data.personalEvents) },
-    notifications = { NotificationSettingsView(data.notifications, data.notificationCenter) },
-    enableNotificationsFromSetup = data.notifications::enableFromSetup,
+    notifications = { NotificationSettingsView(notifications, data.notificationCenter) },
+    enableNotificationsFromSetup = notifications::enableFromSetup,
 )

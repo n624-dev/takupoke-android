@@ -283,7 +283,7 @@ object SampleData {
         answer("$API/$path", body, "\"${hash(body)}\"", mapOf("Content-Type" to "application/json", header to revision))
     }
 
-    private fun linksJson(access: String): ByteArray {
+    fun linksJson(access: String, secondLabel: String? = null): ByteArray {
         val colors = listOf("sky", "emerald", "amber", "rose", "indigo", "teal")
         fun JsonArrayBuilder.link(id: String, category: String, label: String, order: Int) = addJsonObject {
             put("id", id)
@@ -313,7 +313,7 @@ object SampleData {
                             putJsonArray("buttons") {
                                 val first = index * 3 + 1
                                 link(if (index == 0) "status" else "sample-$first", id, "架空リンク$first", first)
-                                link("sample-${first + 1}", id, "架空リンク${first + 1}", first + 1)
+                                link("sample-${first + 1}", id, secondLabel ?: "架空リンク${first + 1}", first + 1)
                                 if (index == 0) link("sample-3", id, "とても長い名前を持つ架空の学習支援サービスの入口", 3)
                                 else link("sample-hidden", id, "架空の非表示リンク", 6)
                             }

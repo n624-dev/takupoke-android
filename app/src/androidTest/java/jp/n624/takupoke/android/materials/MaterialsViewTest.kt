@@ -100,20 +100,19 @@ class MaterialsViewTest {
         compose.runOnIdle { assertEquals(1, reloaded) }
     }
 
-    @Test fun setupExplainsTheFilesAndLeadsToTheSchoolEvents() {
-        var help = 0
-        var events = 0
+    @Test fun setupExplainsTheFilesWithoutLinksToOtherSteps() {
         show {
             MaterialsContent(
                 MaterialsState(files(), setupMode = true),
-                MaterialsActions(openOneDriveHelp = { help++ }, openSchoolEvents = { events++ }),
+                MaterialsActions(),
                 menu = { FileRefreshMenu(paused = false, busy = false, pause = {}, resume = {}) },
             )
         }
         compose.onAllNodesWithTag("file-refresh-menu").assertCountEquals(0)
-        compose.onNodeWithText("OneDriveの準備").performScrollTo().performClick()
-        compose.onNodeWithText("学校行事を取得").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(1 to 1, help to events) }
+        compose.onNodeWithText("OneDriveの準備").assertDoesNotExist()
+        compose.onNodeWithText("学校行事を取得").assertDoesNotExist()
+        compose.onNodeWithText("OneDriveに追加したフォルダーから、通常時間割のPDFと時間割変更のExcelファイルを選びます。選択後、自動で解析します。").assertExists()
+        compose.onNodeWithText("試験時間割・試験返却時間割のPDFは、手元にある場合に選んでください。").assertExists()
     }
 
     @Test fun pausedChecksResumeFromTheMenuAndTheList() {
