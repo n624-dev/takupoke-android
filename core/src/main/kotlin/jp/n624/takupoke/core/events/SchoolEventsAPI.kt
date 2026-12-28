@@ -257,7 +257,7 @@ data class SchoolEventsPayload private constructor(
  * 200 or 304 check.
  */
 data class SavedSchoolEvents(
-    val fetchedAt: Instant,
+    val fetchedAt: Instant?,
     val payload: SchoolEventsPayload,
     val apiETag: String?,
     val responseDataVersion: String? = null,
@@ -276,7 +276,8 @@ data class SavedSchoolEvents(
         }
 
     internal fun toJson(): JsonObject = buildJsonObject {
-        put("fetchedAt", fetchedAt.toString())
+        // Older readers require an instant, and published files use the epoch for unknown.
+        put("fetchedAt", (fetchedAt ?: Instant.EPOCH).toString())
         put("payload", payload.toJson())
         apiETag?.let { put("apiETag", it) }
         responseDataVersion?.let { put("responseDataVersion", it) }
@@ -285,7 +286,7 @@ data class SavedSchoolEvents(
 
     companion object {
         internal fun fromJson(value: JsonObject) = SavedSchoolEvents(
-            fetchedAt = EventsJson.instant(value["fetchedAt"]),
+            fetchedAt = EventsJson.instant(value["fetchedAt"]).takeUnless { it == Instant.EPOCH },
             payload = SchoolEventsPayload.fromJson(EventsJson.objectOf(value["payload"])),
             apiETag = EventsJson.optional(value["apiETag"], EventsJson::string),
             responseDataVersion = EventsJson.optional(value["responseDataVersion"], EventsJson::string),

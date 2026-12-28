@@ -17,6 +17,7 @@ import jp.n624.takupoke.core.common.LegacySettings
 import jp.n624.takupoke.core.common.MainColor
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
+import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.writeAtomically
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +76,12 @@ class AppPreferences private constructor(
     val linkOpeningMode: Preference<String> = string("linkOpeningMode", "inApp")
     val syllabusDepartmentID: Preference<String> = string("syllabusDepartmentID")
     val setupPresented: Preference<Boolean> = boolean("setupPresented")
+    /** The reached page of a setup that is still open; see [setupOpen]. */
+    val setupStep: Preference<Int> = int("setupStep")
+    private val setupPeriod: Preference<String> = string("setupPeriod")
+    private val SchoolDataPeriod.key get() = "$schoolYear-$half"
+    /** A setup left open in an earlier half year ended with the data of that time. */
+    val setupOpen: Boolean get() = setupStep.isSet && setupPeriod.value == SchoolDataPeriod.current().key
     val notificationsSetupCompleted: Preference<Boolean> = boolean("notificationsSetupCompleted")
     val notifyScheduleChanges: Preference<Boolean> = boolean("notifyScheduleChanges")
     val notifySpecialSchedules: Preference<Boolean> = boolean("notifySpecialSchedules")
@@ -88,6 +95,11 @@ class AppPreferences private constructor(
             values = if (value == null) values - key else values + (key to value)
         }
         save()
+    }
+
+    fun openSetup(step: Int = 0, period: SchoolDataPeriod = SchoolDataPeriod.current()) {
+        setupStep.value = step
+        setupPeriod.value = period.key
     }
 
     fun save() {

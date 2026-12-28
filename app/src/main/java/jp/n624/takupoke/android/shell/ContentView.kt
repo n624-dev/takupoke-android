@@ -82,7 +82,6 @@ fun ContentView(navigation: AppNavigation) {
     Surface {
         when {
             ready && navigation.showingSetup -> SetupView(remember(data) { settingsDestinations(data) }, navigation.setup) {
-                data.preferences.setupPresented.value = true
                 navigation.setup.popToRoot()
                 navigation.showingSetup = false
             }
@@ -91,8 +90,10 @@ fun ContentView(navigation: AppNavigation) {
         }
     }
     Setup(navigation, data, ready, state.retentionNotice)
-    OpenedDestinations(navigation, data, ready && !state.retentionNotice)
-    Alerts(navigation, data, state)
+    // A setup about to be restored holds the destinations too.
+    val pendingSetup = !navigation.setupChecked && data.preferences.setupOpen
+    OpenedDestinations(navigation, data, ready && !state.retentionNotice && !pendingSetup)
+    Alerts(data, state)
 }
 
 @Composable
@@ -244,7 +245,7 @@ private fun WatchPeriod(data: ApplicationData) {
     }
 }
 
-/** Offers the setup once, when nothing was ever saved. */
+/** Resume an interrupted setup before deciding whether to make a first offer. */
 @Composable
 private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boolean, retentionNotice: Boolean) {
     val materials by data.materials.state.collectAsState()
@@ -256,15 +257,26 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
     LaunchedEffect(ready) {
         if (!ready) {
             navigation.setup.popToRoot()
+            // The same data can become ready again.
+            if (navigation.showingSetup) navigation.setupChecked = false
             navigation.showingSetup = false
         }
     }
+    // Needs none of the saved files: one that cannot be read must not hold the setup back.
+    LaunchedEffect(ready, retentionNotice) {
+        if (!ready || retentionNotice || navigation.setupChecked) return@LaunchedEffect
+        navigation.setupChecked = true
+        if (data.preferences.setupOpen) navigation.showingSetup = true
+    }
     LaunchedEffect(loaded, retentionNotice, presented) {
-        if (!loaded || retentionNotice || presented) return@LaunchedEffect
+        // A saved step here belongs to a setup that is already open, in Settings or above the tabs.
+        if (!loaded || retentionNotice || presented || data.preferences.setupOpen) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||
             specials.sources.isNotEmpty() || data.importsDocuments
-        if (!hasFiles && links.current == null && names.current == null) navigation.showingSetup = true
-        else data.preferences.setupPresented.value = true
+        if (!hasFiles && links.current == null && names.current == null) {
+            data.preferences.openSetup()
+            navigation.showingSetup = true
+        } else data.preferences.setupPresented.value = true
     }
 }
 
@@ -299,7 +311,7 @@ private fun OpenedDestinations(navigation: AppNavigation, data: ApplicationData,
 }
 
 @Composable
-private fun Alerts(navigation: AppNavigation, data: ApplicationData, state: ApplicationState) {
+private fun Alerts(data: ApplicationData, state: ApplicationState) {
     val recovered = state.recoveredRetention
     if (recovered != null) {
         AlertDialog(
@@ -311,6 +323,7 @@ private fun Alerts(navigation: AppNavigation, data: ApplicationData, state: Appl
     } else if (state.retentionNotice && state.readyForCurrentPeriod) {
         val later = {
             data.preferences.setupPresented.value = true
+            data.preferences.setupStep.clear()
             data.dismissRetentionNotice()
         }
         AlertDialog(
@@ -319,7 +332,7 @@ private fun Alerts(navigation: AppNavigation, data: ApplicationData, state: Appl
             text = { Text(tr("保存期間が切り替わりました。ファイルの再選択とリンク一覧・名称データ・授業時刻の再取得が必要です。")) },
             confirmButton = {
                 TextButton({
-                    navigation.showingSetup = true
+                    data.preferences.openSetup()
                     data.dismissRetentionNotice()
                 }) { Text(tr("設定する")) }
             },

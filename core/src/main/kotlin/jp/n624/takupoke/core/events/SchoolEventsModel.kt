@@ -753,7 +753,8 @@ class SchoolEventsModel(
             kind = MaterialKind.events,
             sourceDigest = values.joinToString(":") { it.payload.sourcePdfSha256 },
             sourceName = "学校行事API",
-            parsedAt = values.maxOf { it.fetchedAt },
+            // PDFAnalysis requires a timestamp. This internal fallback never dates an event.
+            parsedAt = values.mapNotNull { it.fetchedAt }.maxOrNull() ?: Instant.EPOCH,
             schoolYear = values.first().payload.schoolYear,
             term = null,
             lessons = emptyList(),

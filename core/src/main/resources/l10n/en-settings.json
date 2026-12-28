@@ -1,4 +1,8 @@
 {
+ "一覧タブの「デンパポータル ファイル一覧」を開き、学校アカウントでサインインします。一覧がまだない場合は、先に「2. データを取得する」を行います。": "On the Links tab, open “デンパポータル ファイル一覧” and sign in with your school account. If the list isn’t available yet, follow “2. Download Data” first.",
+ "「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。": "Select “⋯” to the right of “Documents”, then choose “Add shortcut to OneDrive”. You can save it in either “Shortcuts” or “My files”.",
+ "OneDriveアプリを開き、学校アカウントでサインインします。": "Open the OneDrive app and sign in with your school account.",
+ "追加したフォルダー内の対象ファイルの「⋯」から「オフラインで使用可能にする」を選びます。ダウンロードが完了するまで待ってください。": "In the folder you added, tap “⋯” next to each file you need and select “Make available offline”. Wait for the downloads to finish.",
  "1. 「設定」→「通知」で、受け取りたい種類がオンか確認します。": "1. In Settings → Notifications, check that the types you want are on.",
  "2. Androidの「設定」→「アプリ」→「たくポケ」で、通知を許可し、バックグラウンドの使用を制限していないことを確認します。": "2. In Android Settings → Apps → Takupoke, allow notifications and make sure background use isn’t restricted.",
  "2. OneDriveアプリで対象ファイルを一度開き、たくポケへ戻ります。": "2. Open the file once in the OneDrive app, then return to Takupoke.",
