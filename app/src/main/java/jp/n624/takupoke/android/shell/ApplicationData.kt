@@ -3,6 +3,7 @@ package jp.n624.takupoke.android.shell
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import jp.n624.takupoke.android.account.CustomTabBrowser
@@ -365,6 +366,15 @@ class ApplicationData(
         val failure = if (invalid) SchoolDataRetention.Failure.InvalidMarker() else SchoolDataRetention.Failure.Cleanup()
         val had = withContext(Dispatchers.IO) { retention.hasPrivateData }
         if (!WidgetSnapshotStore.remove() || !stopPrivateWork(resetNotifications = true)) throw failure
+        if (preferences.setupStep.isSet) {
+            // On disk before the new period is recorded: the process can end in between.
+            preferences.setupStep.clear()
+            try {
+                preferences.flush()
+            } catch (error: IOException) {
+                Log.w("Preferences", "Could not save settings", error)
+            }
+        }
         // The old app has its own record of the period. Without a record of this app its data may be of this half year.
         val hadPrivateData = withContext(Dispatchers.IO) {
             val expired = legacy.discardUnless(period.takeIf { installed == null })
@@ -381,7 +391,6 @@ class ApplicationData(
             database.closeSchool()
             had || expired
         }
-        if ((installed != null || hadPrivateData || invalid) && preferences.setupStep.isSet) preferences.setupStep.clear()
         mutableState.update { it.copy(retentionNotice = hadPrivateData && !invalid) }
         files.diagnostics.clear()
     }

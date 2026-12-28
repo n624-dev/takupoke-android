@@ -397,6 +397,31 @@ class SchoolEventsAPITest {
         }
     }
 
+    @Test fun checkTimeCopiedByAPublishedVersionIsForgottenOnce() {
+        val copied = Instant.ofEpochMilli(1_965_000_360_000)
+        val later = copied.plusSeconds(3600)
+        val store = SchoolEventsStore(root)
+        fun saved(year: Int, fetched: Instant?) = SavedSchoolEvents(
+            fetched, SchoolEventsPayload.decode(SourceStatusScenario.events(year), year), "\"sample-$year\"",
+            lastEventsCheckedAt = later,
+        )
+        // 2032 copied the check time, 2033 has since received new events, 2034 always knew its update.
+        store.save(saved(2032, copied))
+        store.save(saved(2033, later))
+        store.save(saved(2034, copied))
+        val rows = buildMap {
+            for (year in 2032..2034) {
+                put("events:$year", SourceStatusScenario.events(year).decodeToString())
+                put("events-checked:$year", copied.toEpochMilli().toString())
+            }
+            put("events-fetched:2034", copied.toEpochMilli().toString())
+        }
+        repeat(2) {
+            LegacySchoolEvents { rows }.importInto(store)
+            assertEquals(mapOf(2032 to saved(2032, null), 2033 to saved(2033, later), 2034 to saved(2034, copied)), store.loadAll())
+        }
+    }
+
     @Test fun publishedEpochFileRetainsItsEventsValidatorAndCheck() {
         val store = SchoolEventsStore(root)
         val body = SourceStatusScenario.events(2032)

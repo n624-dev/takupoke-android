@@ -136,6 +136,21 @@ class SetupResumeTest : ScreenFlow() {
         }
     }
 
+    @Test fun unreadableFilesDoNotHoldTheSetupBack() {
+        SampleData.fill(test)
+        onMain { data.preferences.setupStep.value = 2 }
+        reopen()
+        File(File(root, "SchoolMaterials"), "library.json").writeText("broken")
+        LaunchedApp(test, WidgetDestination.intent(targetContext, WidgetKind.schoolEvents)).use {
+            step(2)
+            waitUntil("the files cannot be read") { data.materials.state.value.failed && !data.materials.state.value.busy }
+            step(2)
+            tap("あとで設定")
+            compose.await("events-year")
+            assertFalse(data.preferences.setupStep.isSet)
+        }
+    }
+
     @Test fun invalidSavedStepStartsSafelyOnTheFirstPage() {
         onMain {
             data.preferences.setupPresented.value = true

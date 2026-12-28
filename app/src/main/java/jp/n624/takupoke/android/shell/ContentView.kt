@@ -90,7 +90,7 @@ fun ContentView(navigation: AppNavigation) {
         }
     }
     Setup(navigation, data, ready, state.retentionNotice)
-    // A restored setup also holds destinations while its data is still loading.
+    // A setup about to be restored holds the destinations too.
     val pendingSetup = !navigation.setupChecked && data.preferences.setupStep.isSet
     OpenedDestinations(navigation, data, ready && !state.retentionNotice && !pendingSetup)
     Alerts(data, state)
@@ -262,14 +262,15 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
             navigation.showingSetup = false
         }
     }
-    LaunchedEffect(loaded, retentionNotice, presented) {
-        if (!loaded || retentionNotice || navigation.setupChecked) return@LaunchedEffect
+    // Needs none of the saved files: one that cannot be read must not hold the setup back.
+    LaunchedEffect(ready, retentionNotice) {
+        if (!ready || retentionNotice || navigation.setupChecked) return@LaunchedEffect
         navigation.setupChecked = true
-        if (data.preferences.setupStep.isSet) {
-            navigation.showingSetup = true
-            return@LaunchedEffect
-        }
-        if (presented) return@LaunchedEffect
+        if (data.preferences.setupStep.isSet) navigation.showingSetup = true
+    }
+    LaunchedEffect(loaded, retentionNotice, presented) {
+        // A saved step here belongs to a setup that is already open, in Settings or above the tabs.
+        if (!loaded || retentionNotice || presented || data.preferences.setupStep.isSet) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||
             specials.sources.isNotEmpty() || data.importsDocuments
         if (!hasFiles && links.current == null && names.current == null) {

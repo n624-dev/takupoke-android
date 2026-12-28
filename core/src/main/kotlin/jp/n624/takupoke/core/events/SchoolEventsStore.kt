@@ -101,6 +101,18 @@ class SchoolEventsStore(private val root: Path, private val check: () -> Unit = 
         write(EventsJson.encode(value.toJson()), "events-${checked.schoolYear}.json", maximumSavedBytes)
     }
 
+    /** Versions 0.2.0 to 0.2.5 saved the check time of a legacy row as its missing update time. */
+    internal fun forgetUpdate(year: Int, copied: Instant) {
+        try {
+            val value = read(root.resolve("events-$year.json"), year)
+            if (value.fetchedAt == copied) save(value.copy(fetchedAt = null))
+        } catch (_: SchoolEventsError.InvalidResponse) {
+            // Loading reports a damaged year.
+        } catch (_: IOException) {
+            // Tried again at the next start; the events themselves stay usable.
+        }
+    }
+
     fun hasEvents(year: Int): Boolean = Files.exists(root.resolve("events-$year.json"), LinkOption.NOFOLLOW_LINKS)
 
     /**
@@ -227,22 +239,30 @@ class SchoolEventsStore(private val root: Path, private val check: () -> Unit = 
  * `events-fetched:<year>` and `events-checked:<year>` (epoch milliseconds). The rows are only read.
  */
 class LegacySchoolEvents(private val rows: () -> Map<String, String>) {
-    /** Years that already have a new file are left alone; an unusable old row is skipped, not repaired. */
+    /**
+     * Years that already have a new file keep it, except for an update time that was never known; an unusable
+     * old row is skipped, not repaired.
+     */
     internal fun importInto(store: SchoolEventsStore) {
         val values = rows()
         for ((key, body) in values) {
             val year = key.takeIf { it.startsWith("events:") }?.removePrefix("events:")?.toIntOrNull() ?: continue
-            if (year !in 1900..9998 || store.hasEvents(year)) continue
+            if (year !in 1900..9998) continue
+            val checked = time(values["events-checked:$year"])
+            val fetched = time(values["events-fetched:$year"])
+            if (store.hasEvents(year)) {
+                if (fetched == null && checked != null) store.forgetUpdate(year, checked)
+                continue
+            }
             val payload = try {
                 SchoolEventsPayload.decode(body.encodeToByteArray(), year, SchoolEventsFormat.v1)
             } catch (_: SchoolEventsError.InvalidResponse) {
                 continue
             }
-            val checked = time(values["events-checked:$year"])
             store.save(
                 payload,
                 apiETag = values["events-etag:$year"]?.takeIf(SchoolEventsResponse::validETag),
-                fetchedAt = time(values["events-fetched:$year"]),
+                fetchedAt = fetched,
                 lastEventsCheckedAt = checked,
             )
         }
