@@ -44,6 +44,7 @@ import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.shell.VerticalFoldReader
 import jp.n624.takupoke.core.l10n.tr
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -72,10 +73,13 @@ fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: 
         preferences.setupStep.value = next
     }
     fun enableNotifications() {
-        permission = scope.launch {
+        // An immediate answer must not clear the job before it is kept, which would leave the buttons disabled.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             destinations.enableNotificationsFromSetup()
             permission = null
         }
+        permission = job
+        job.start()
     }
 
     BackHandler { if (step == 0) leave() else if (!busy) changeStep(step - 1) }
