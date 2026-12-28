@@ -52,7 +52,7 @@ data class WidgetSnapshotSources(
     /** Materials and special timetables are both read. */
     val scheduleReady: Boolean,
     val countdownsLoaded: Boolean,
-    /** Saved names and lesson times are read, or could not be read: the app then shows the source names. */
+    /** The first name calculation has finished, including fallback to printed names. */
     val namesSettled: Boolean,
     val timesSettled: Boolean,
     val timetable: PDFAnalysis?,
@@ -336,7 +336,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
 
     private fun names(item: TimetableSchedule.SpecialItem, className: String): TimetableLessonNames {
         val source = TimetableLessonNames(item.lesson.subject, item.lesson.teacher, item.lesson.room)
-        return rules?.applying(source, className) ?: source
+        return rules?.applying(source, className, item.kind) ?: source
     }
 
     private fun names(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)

@@ -7,8 +7,6 @@ import androidx.compose.ui.test.*
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.account.SignInActivity
 import jp.n624.takupoke.android.testing.*
-import jp.n624.takupoke.core.common.HttpRequest
-import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.MappingError
 import kotlinx.coroutines.runBlocking
@@ -167,7 +165,6 @@ class AccountRecoveryTest : ScreenFlow() {
         rows("要確認")
         val linkFailure = tr("%@ 保存済みの一覧を表示しています。", tr("一覧を取得できませんでした。通信状態を確認して再試行してください。"))
         visible(linkFailure)
-        compose.onNodeWithText(tr("名称データ")).assertDoesNotExist()
         visible(tr("授業時刻を取得できませんでした。"))
         visible(tr("シラバスの科目データを取得できませんでした。"))
         assertEquals(before, sources.map { it.current })
@@ -214,42 +211,17 @@ class AccountRecoveryTest : ScreenFlow() {
         rows("更新確認済み")
     }
 
-    @Test fun invalidArchiveAndFailedWriteKeepInstalledNamesUntilReplacement() {
+    @Test fun reopeningDiscardsOnlyTheRetiredNameData() {
         SampleData.fill(test, documents = false)
+        val store = data.database.school
+        val syllabus = checkNotNull(store.read("syllabus/saved"))
+        store.write("mapping/saved", byteArrayOf(1))
+        store.write("mapping/revision-check", byteArrayOf(2))
+        reopen()
         launch()
-        compose.tap("tab-settings")
-        tap("リンク・シラバス・授業時刻")
-        compose.onNodeWithText(tr("名称データ")).assertDoesNotExist()
-        val model = data.mappings
-        val before = checkNotNull(model.current)
-        val bytes = data.database.school.read("mapping/saved")
-        val revision = SampleData.revision("replacement")
-        val url = "${SampleData.API}/mappings/current"
-        val original = runBlocking { replies.read(HttpRequest(url, emptyMap()), Int.MAX_VALUE) }
-        val headers = original.headers + ("x-mapping-revision" to revision)
-        fun download() = runBlocking {
-            try {
-                model.download("sample", revision, replies)
-            } catch (failure: MappingError) {
-                onMain { model.report(failure) }
-            }
-        }
-        fun retained(reason: String) {
-            download()
-            assertEquals(tr("%@保存済みの対応表を使用します。", tr(reason)), model.state.value.message)
-            assertEquals(before, model.current)
-            assertArrayEquals(bytes, data.database.school.read("mapping/saved"))
-        }
-        replies.answer(url) { HttpResponse(200, headers, original.body.copyOf(12)) }
-        retained("名称データの形式または整合性を確認できませんでした。")
-        replies.answer(url) { HttpResponse(200, headers, original.body) }
-        rejectWrite("mapping/saved") { retained("名称データを保存できませんでした。") }
-        download()
-        assertEquals(tr("名称データを更新しました。"), model.state.value.message)
-        assertEquals(revision, model.current?.revision)
-        assertEquals(before.rules, model.current?.rules)
-        assertFalse(model.state.value.failed)
-        assertFalse(bytes.contentEquals(data.database.school.read("mapping/saved")))
+        waitUntil("school data reopened") { data.state.value.readyForCurrentPeriod && data.mappings.state.value.ready }
+        assertTrue(data.database.school.keys("mapping/").isEmpty())
+        assertArrayEquals(syllabus, data.database.school.read("syllabus/saved"))
     }
 
     @Test fun brokenLinksAndPreferencesHaveIndependentRecovery() {

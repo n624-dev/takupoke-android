@@ -51,7 +51,6 @@ fun rememberTimetableSources(
     val mapping by data.mappings.state.collectAsState()
     val times by data.times.state.collectAsState()
     LaunchedEffect(data) {
-        data.mappings.loadIfNeeded()
         data.times.loadIfNeeded()
         data.schoolEvents.loadIfNeeded()
     }
@@ -70,7 +69,6 @@ fun rememberTimetableSources(
             specials = specials,
             events = eventsSource(data.schoolEvents, events),
             mapping = mapping.current,
-            mappingFailed = mapping.failed,
             times = times.current,
             readyForCurrentPeriod = readyForCurrentPeriod,
             sourceIndex = index,

@@ -12,11 +12,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.security.MessageDigest
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 internal typealias Row = Map<String, Any>
 
@@ -66,45 +62,14 @@ internal fun rules(
     json(mapOf("subjects" to subjects, "teachers" to teachers, "rooms" to rooms, "teacherContexts" to contexts)),
 )
 
-internal fun zip(entries: List<Pair<String, ByteArray>>): ByteArray {
-    val output = ByteArrayOutputStream()
-    ZipOutputStream(output).use { archive ->
-        for ((name, data) in entries) {
-            archive.putNextEntry(ZipEntry(name))
-            archive.write(data)
-            archive.closeEntry()
-        }
-    }
-    return output.toByteArray()
-}
-
-internal fun mappingPackage(
+internal fun applicationRules(
     subjects: List<Row> = listOf(name("架空略科A", "架空正式科目A"), name("架空略科A", "架空専用科目A", "4_XY")),
-    teacherContexts: List<Row>? = null,
-    corruptDigest: Boolean = false,
-    extraEntry: Boolean = false,
-    manifestChanges: Row = emptyMap(),
-): ByteArray {
-    val rules = buildMap {
-        put("subjects", subjects)
-        put("teachers", listOf(name("架空教員A", "架空正式教員A")))
-        put("rooms", listOf(name("架空室A", "架空正式教室A"), name("留 架空室B", "架空正式教室B", international = true)))
-        if (teacherContexts != null) put("teacherContexts", teacherContexts)
-    }
-    val mapping = json(rules).toString().encodeToByteArray()
-    val digest = MessageDigest.getInstance("SHA-256").digest(mapping).joinToString("") { "%02x".format(it) }
-    val manifest = mapOf(
-        "schemaVersion" to if (teacherContexts == null) 1 else 2,
-        "version" to "v1",
-        "publishedAt" to "2032-01-02T03:04:05Z",
-        "mappings" to mapOf("sha256" to if (corruptDigest) "0".repeat(64) else digest, "bytes" to mapping.size),
-    ) + manifestChanges
-    val extra = if (extraEntry) listOf("unexpected.txt" to "x".encodeToByteArray()) else emptyList()
-    return zip(listOf("manifest.json" to json(manifest).toString().encodeToByteArray(), "mappings.json" to mapping) + extra)
-}
-
-internal fun decodePackage(zip: ByteArray, version: String = "v1"): SavedMapping =
-    MappingPackage.decode(zip, version, fictionalRevision, archiveETag = "\"zip\"")
+    teacherContexts: List<Row> = emptyList(),
+) = rules(
+    subjects, listOf(name("架空教員A", "架空正式教員A")),
+    listOf(name("架空室A", "架空正式教室A"), name("留 架空室B", "架空正式教室B", international = true)),
+    teacherContexts,
+)
 
 internal fun fictionalChange(
     after: String,

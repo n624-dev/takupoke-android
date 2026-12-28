@@ -37,7 +37,7 @@ object TimetableSchedule {
         if (lhs == null || rhs == null) return lhs == null && rhs == null
         return lhs.kind == rhs.kind && lhs.version == rhs.version && lhs.sourceDigest == rhs.sourceDigest &&
             lhs.parsedAt == rhs.parsedAt && lhs.schoolYear == rhs.schoolYear && lhs.term == rhs.term &&
-            lhs.lessons == rhs.lessons && lhs.events == rhs.events && lhs.strictTimetableSlots == rhs.strictTimetableSlots
+            lhs.lessons == rhs.lessons && lhs.legend == rhs.legend && lhs.events == rhs.events && lhs.strictTimetableSlots == rhs.strictTimetableSlots
     }
 
     fun sameProjection(lhs: ChangeAnalysis?, rhs: ChangeAnalysis?): Boolean {

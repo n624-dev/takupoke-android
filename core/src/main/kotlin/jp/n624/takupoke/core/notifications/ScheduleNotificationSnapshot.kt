@@ -10,7 +10,7 @@ import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.storageJson
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
@@ -186,7 +186,7 @@ data class ScheduleNotificationSnapshot(
         val mappingRevision: String,
         val artRevision: String? = null,
     ) {
-        constructor(rows: Map<Change, ScheduleChange>, mapping: SavedMapping?, visibility: LessonVisibility = LessonVisibility()) : this(
+        constructor(rows: Map<Change, ScheduleChange>, mapping: SchoolNames?, visibility: LessonVisibility = LessonVisibility()) : this(
             timetable = rows.filterValues { it.detailPeriods != null && visibility.shows(it) }.keys.toSet(),
             ordinary = rows.filterValues { it.detailPeriods != null && visibility.shows(it) && isOrdinary(it, mapping) }.keys.toSet(),
             mappingRevision = revision(mapping, visibility),
@@ -211,10 +211,10 @@ data class ScheduleNotificationSnapshot(
         }
 
         companion object {
-            fun revision(mapping: SavedMapping?, visibility: LessonVisibility = LessonVisibility()): String =
-                listOfNotNull(mapping?.archiveSHA256 ?: "no-mapping", visibility.artRevision).joinToString("|")
+            fun revision(mapping: SchoolNames?, visibility: LessonVisibility = LessonVisibility()): String =
+                listOfNotNull(mapping?.visibilityRevision ?: "no-mapping", visibility.artRevision).joinToString("|")
 
-            private fun isOrdinary(row: ScheduleChange, mapping: SavedMapping?): Boolean =
+            private fun isOrdinary(row: ScheduleChange, mapping: SchoolNames?): Boolean =
                 TimetableSchedule.shouldDisplay(row, isInternationalStudent = false, matchedByRule = { subject, name, year ->
                     mapping?.rules?.isInternationalStudentChangeField(subject, className = name, schoolYear = year) == true
                 })

@@ -15,7 +15,7 @@ import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.mapping.MappingRule
 import jp.n624.takupoke.core.mapping.MappingRules
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.materials.MaterialRecord
@@ -429,15 +429,14 @@ class ScheduleNotificationTest {
 
     @Test fun noticesUseVisibleChangedRowsAndRecheckBeforeSending() {
         val rule = MappingRule("留 架空略号B", "架空科目B", classes = listOf("3_XY"), internationalStudent = true)
-        val mapping = SavedMapping(
-            revision = "fictional", version = "v1", schemaVersion = 1, archiveETag = "", archiveSHA256 = "fictional-rules",
-            publishedAt = "", fetchedAt = Instant.EPOCH, rules = MappingRules(listOf(rule), emptyList(), emptyList()),
+        val mapping = SchoolNames(
+            rules = MappingRules(listOf(rule), emptyList(), emptyList()),
         )
-        fun scope(rows: List<ScheduleChange>, international: Boolean, mapping: SavedMapping?) =
+        fun scope(rows: List<ScheduleChange>, international: Boolean, mapping: SchoolNames?) =
             ChangeScope(ChangeVisibility(rowsByChange(rows), mapping), international)
         fun reconcile(
             previous: ScheduleNotificationSnapshot, rows: List<ScheduleChange>,
-            international: Boolean = false, using: SavedMapping? = mapping,
+            international: Boolean = false, using: SchoolNames? = mapping,
         ) = previous.reconciling(
             rowsByChange(rows).keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
             scope = scope(rows, international, using),
@@ -462,6 +461,26 @@ class ScheduleNotificationTest {
         assertEquals(listOf("1"), removed.targets()?.map { it.period })
         assertEquals(removed, removed.restored())
         assertEquals(1, reconcile(hidden, listOf(scheduleChange("架空科目E")) + hiddenRows).changeNotice()?.count)
+    }
+
+    @Test fun changingOnlyDisplayNamesKeepsThePrintedBaselineSilent() {
+        val row = scheduleChange("架空科目A")
+        fun reconcile(previous: ScheduleNotificationSnapshot, printed: ScheduleChange, names: SchoolNames?) =
+            rowsByChange(listOf(printed)).let { rows ->
+                previous.reconciling(rows.keys, emptyMap(), changesOnly, today, classes,
+                    changesEnabled = true, specialsEnabled = false, scope = ChangeScope(ChangeVisibility(rows, names), false))
+            }
+        val first = reconcile(ScheduleNotificationSnapshot(), row, null)
+        val old = first.copy(changeVisibility = first.changeVisibility?.copy(mappingRevision = "old-archive"))
+        val names = SchoolNames(MappingRules(listOf(MappingRule("架空科目A", "架空正式科目A")), emptyList(), emptyList()))
+        val migrated = reconcile(old, row, names)
+        assertEquals(old.changes, migrated.changes)
+        assertNull(migrated.changeNotice())
+        val renamed = SchoolNames(names.rules.copy(rooms = listOf(MappingRule("架A", "架空教室A"))))
+        val same = reconcile(migrated, row, renamed)
+        assertEquals(migrated.changeVisibility, same.changeVisibility)
+        assertNull(same.changeNotice())
+        assertNotNull(reconcile(same, scheduleChange("架空科目B"), renamed).changeNotice())
     }
 
     @Test fun hiddenChangesInTheTimetableDoNotNotify() {

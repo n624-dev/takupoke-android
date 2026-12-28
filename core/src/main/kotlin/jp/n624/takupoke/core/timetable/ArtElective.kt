@@ -18,6 +18,8 @@ enum class ArtElective(val rawValue: String) {
 
         fun fromRawValue(value: String): ArtElective? = entries.find { it.rawValue == value }
 
+        fun title(options: List<String>): String = options.joinToString("・", "芸術（", "）")
+
         fun applies(className: String): Boolean = ChangeNormalizer.canonicalClassName(className).startsWith("1_")
 
         /** Null for another subject, empty for art without a definite list of options. */
@@ -98,7 +100,10 @@ fun MappingRules?.lessonNames(lesson: PDFLesson, visibility: LessonVisibility): 
     val listed = printed ?: full ?: return names
     if (listed.size == 1) return names
     // The printed order (or the resolved list) determines which parallel teacher and room belong together.
-    val options = listed.ifEmpty { full?.takeIf { it.size > 1 } ?: ArtElective.entries }
+    val legend = this?.electives.orEmpty()
+    val options = listed.map { it.rawValue }.ifEmpty {
+        legend.map { it.option }.ifEmpty { (full?.takeIf { it.size > 1 } ?: ArtElective.entries).map { it.rawValue } }
+    }
     fun parts(value: String?) = value?.let { electiveParts(it) }?.takeIf { it.size == options.size }
     val teachers = parts(names.teacher)
     val rooms = parts(names.room)
@@ -106,17 +111,20 @@ fun MappingRules?.lessonNames(lesson: PDFLesson, visibility: LessonVisibility): 
     val fullRooms = parts(names.roomFullName)
     fun single(index: Int): TimetableLessonNames {
         val source = TimetableLessonNames(
-            "芸術（${options[index].rawValue}）", teachers?.get(index) ?: names.teacher, rooms?.get(index) ?: names.room,
+            ArtElective.title(listOf(options[index])), teachers?.get(index) ?: names.teacher, rooms?.get(index) ?: names.room,
             teacherFullName = fullTeachers?.get(index) ?: names.teacherFullName.takeIf { teachers == null },
             roomFullName = fullRooms?.get(index) ?: names.roomFullName.takeIf { rooms == null },
         )
-        return this?.applying(source, name) ?: source
+        val applied = this?.applying(source, name) ?: source
+        // The room printed next to the option in the legend is certain, unlike an abbreviation shared with another room.
+        val room = legend.find { it.option == options[index] }?.room?.takeIf { rooms != null } ?: return applied
+        return applied.copy(roomFullName = room)
     }
-    val index = visibility.artFor(name)?.let { options.indexOf(it) } ?: -1
+    val index = visibility.artFor(name)?.let { options.indexOf(it.rawValue) } ?: -1
     if (index >= 0) return single(index)
     val resolved = options.indices.map(::single)
     return names.copy(
-        subject = options.joinToString("・", "芸術（", "）") { it.rawValue },
+        subject = ArtElective.title(options),
         subjectFullName = null,
         teacherFullName = if (teachers == null) names.teacherFullName else resolved.joinToString("・") { it.detailTeacher },
         roomFullName = if (rooms == null) names.roomFullName else resolved.joinToString("・") { it.detailRoom },

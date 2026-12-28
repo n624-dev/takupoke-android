@@ -7,6 +7,7 @@ import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.RoomLegend
 import jp.n624.takupoke.core.pdf.PDFClassAssignment
 import jp.n624.takupoke.core.recovery.RecoveryAcceptance
 import jp.n624.takupoke.core.recovery.RecoveryAdopted
@@ -87,6 +88,7 @@ data class SpecialScheduleAnalysis(
      */
     val consecutiveTimes: Map<String, String>? = null,
     val recoveredExamClockEvidence: RecoveredExamClockEvidence? = null,
+    val legend: RoomLegend? = null,
 ) {
     private val chartTimes: Map<String, String>?
         get() = consecutiveTimes ?: recoveredExamClockEvidence?.times
@@ -240,7 +242,7 @@ data class SpecialScheduleAnalysis(
     }
 
     companion object {
-        const val parserVersion: Int = 43
+        const val parserVersion: Int = 44
 
         private val clockRangePattern = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]〜(?:[01][0-9]|2[0-3]):[0-5][0-9]")
         private val classPattern = Regex("(?:[1-5]_(?:[1-3]|[A-Z]{2})|AI_[12])")

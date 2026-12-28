@@ -60,7 +60,7 @@ class StatusEvidenceTest {
     @Test fun monitorCheckAndDeviceDetailsKeepPerFeatureExpiry() {
         replies.answer("${SampleData.API}/status") {
             val now = Instant.now()
-            val features = listOf("events", "links", "mappings", "timetable-times").joinToString(",") { id ->
+            val features = listOf("events", "links", "timetable-times").joinToString(",") { id ->
                 val end = if (id == "events") now.minusSeconds(1) else now.plusSeconds(300)
                 """{"id":"$id","state":"ok","checkedAt":"${now.minusSeconds(30)}","validUntil":"$end"}"""
             }

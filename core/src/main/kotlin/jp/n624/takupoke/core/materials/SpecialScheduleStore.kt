@@ -297,6 +297,7 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
         }
 
         fun valid(analysis: SpecialScheduleAnalysis): Boolean {
+            if (analysis.legend?.isValid == false) return false
             val isReturn = analysis.kind == SpecialScheduleKind.examReturn
             val count = analysis.kind.periodCount
             val dates = analysis.coveredDates.toSet()

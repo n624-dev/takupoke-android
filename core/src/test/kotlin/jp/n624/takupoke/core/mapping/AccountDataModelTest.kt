@@ -125,7 +125,7 @@ class AccountDataModelTest {
         status = 403
         download()
         assertEquals(1, signIns.size)
-        assertEquals(MappingError.Authentication().message, model.state.value.message)
+        assertEquals(TimetableTimesError.Authentication().message, model.state.value.message)
         status = 401
         download()
         assertEquals(2, signIns.size)

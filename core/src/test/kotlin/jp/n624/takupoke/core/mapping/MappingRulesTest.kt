@@ -190,7 +190,7 @@ class MappingRulesTest {
         val scoped = name("留 架空科目A", "架空科目A", "3_IT", international = true)
         val day = assertNotNull(SchoolDate(iso8601 = "2032-04-05"))
         for (aliases in listOf(listOf(generic), listOf(scoped), listOf(generic, scoped), listOf(scoped, generic))) {
-            val mapping = decodePackage(mappingPackage(subjects = aliases)).rules
+            val mapping = applicationRules(subjects = aliases)
             for (cls in listOf("3_IT", "2_IT")) {
                 val hidden = cls == "3_IT" && scoped in aliases
                 assertEquals(hidden, mapping.isInternationalStudentSubject("架空科目A", cls))
@@ -287,7 +287,7 @@ class MappingRulesTest {
         assertEquals("架空正式教員A,架空正式教員B", shown.before.detailTeacher)
         assertEquals("架空正式教員B,架空正式教員A", shown.after.detailTeacher)
         assertEquals("架空略科A(架空教員B,架空教員A)", row.afterSubject)
-        val names = decodePackage(mappingPackage()).rules
+        val names = applicationRules()
         val before = "架空科目X（分野A）（架空教員A）"
         val after = "架空略科A（架空教員A）（架空室A）"
         val source = fictionalChange(after, before, className = "3_XY")

@@ -2,7 +2,6 @@ package jp.n624.takupoke.core.common
 
 import java.time.Instant
 import jp.n624.takupoke.core.links.SavedLinks
-import jp.n624.takupoke.core.mapping.SavedMapping
 import jp.n624.takupoke.core.times.SavedTimetableTimes
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,9 +31,7 @@ class LegacyAccountDataTest {
         val links = store.read("links/saved", SavedLinks.serializer())!!
         assertEquals("架空リンク", links.payload.categories.single().buttons.single().label)
         assertEquals(revision to Instant.ofEpochMilli(1000), links.revision to links.checkedAt)
-        val mapping = store.read("mapping/saved", SavedMapping.serializer())!!
-        assertEquals("架空科目A", mapping.rules.subjects.single().fullName)
-        assertEquals(revision to Instant.ofEpochMilli(2000), mapping.revision to mapping.fetchedAt)
+        assertNull(store.read("mapping/saved"))
         assertEquals(Instant.ofEpochMilli(3000), store.read("times/saved", SavedTimetableTimes.serializer())!!.fetchedAt)
     }
 

@@ -117,7 +117,7 @@ class StatusCheckCenterTest {
         setup.center.start(null)
         runCurrent()
         assertFalse(setup.state.running)
-        assertEquals(4, setup.network.requests.size)
+        assertEquals(3, setup.network.requests.size)
         assertEquals("確認が必要なデータがあります。", setup.state.headline)
         assertEquals(listOf("リンク一覧、授業時刻、シラバスの更新状況を確認できませんでした。"), setup.state.details)
         assertEquals(Tone.attention, setup.state.tone)
