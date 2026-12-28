@@ -19,6 +19,8 @@ import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Companio
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleSource
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +99,7 @@ class ScheduleNotifications(
     private val specialsPreference = preferences.boolean("notifySpecialSchedules")
     private val setupCompleted = preferences.boolean("notificationsSetupCompleted")
     private val selectedClassesPreference = preferences.string("timetableSelectedClasses")
+    private val art = preferences.string(ArtElective.STORAGE_KEY)
     private val international = preferences.boolean("timetableInternationalStudent")
     private val includesChanges = preferences.boolean("timetableIncludesChanges", true)
     private val schoolYear = preferences.string("changeDefaultSchoolYear")
@@ -386,15 +389,16 @@ class ScheduleNotifications(
             if (prepared == null) return null
             while (true) {
                 val mapping = request.mapping()
+                val lessons = lessonVisibility(mapping)
                 val current = preparedVisibility
-                if (current?.mappingRevision == ScheduleNotificationSnapshot.ChangeVisibility.revision(mapping)) {
+                if (current?.mappingRevision == ScheduleNotificationSnapshot.ChangeVisibility.revision(mapping, lessons)) {
                     return ScheduleNotificationSnapshot.ChangeScope(
                         current, international.value, includesChanges.value,
                         prepared.previousRows, prepared.analysis.manualNoticeEvidence,
                     )
                 }
                 val visibility = withContext(background) {
-                    ScheduleNotificationSnapshot.ChangeVisibility(prepared.rows, mapping)
+                    ScheduleNotificationSnapshot.ChangeVisibility(prepared.rows, mapping, lessons)
                 }
                 if (!dataIsCurrent()) return null
                 preparedVisibility = visibility
@@ -489,9 +493,10 @@ class ScheduleNotifications(
                 if (!mayContinue() || !enabled(kind)) return null
                 // A preference change during the write can precede its observer's next reconciliation.
                 val mapping = scope.visibility.mappingRevision
+                val latest = request.mapping()
                 if (classes != selectedClasses() || day != today() || scope.international != international.value ||
                     scope.showsChanges != includesChanges.value ||
-                    mapping != ScheduleNotificationSnapshot.ChangeVisibility.revision(request.mapping())
+                    mapping != ScheduleNotificationSnapshot.ChangeVisibility.revision(latest, lessonVisibility(latest))
                 ) continue
                 val content = content(kind, notice)
                 val document = request.changeDocument ?: return content
@@ -521,6 +526,9 @@ class ScheduleNotifications(
 
     private fun today() = now().schoolDate
     private fun currentPeriod() = SchoolDataPeriod.current(now())
+
+    private fun lessonVisibility(mapping: SavedMapping?) =
+        LessonVisibility(ArtElective.fromRawValue(art.value), selectedClasses(), mapping?.rules)
 
     private fun selectedClasses(): Set<String> = selectedClassesPreference.value.split('|').filter { it.isNotEmpty() }
         .mapTo(mutableSetOf()) { ChangeNormalizer.canonicalClassName(it) }

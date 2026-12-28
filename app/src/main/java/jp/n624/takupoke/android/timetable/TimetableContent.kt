@@ -10,6 +10,7 @@ import jp.n624.takupoke.core.materials.MaterialRecord
 import jp.n624.takupoke.core.pdf.PDFLesson
 import jp.n624.takupoke.core.personal.PersonalEventDay
 import jp.n624.takupoke.core.personal.PersonalEventExactStyle
+import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.ChangeSelection
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
@@ -42,6 +43,12 @@ class TimetableContent(
         rules?.isInternationalStudentChangeField(subject, className, schoolYear) == true
     }
 
+    fun shows(change: ScheduleChange): Boolean =
+        schedule.visibility.shows(change) && TimetableSchedule.shouldDisplay(change, international, matchedByRule)
+
+    fun shows(lesson: SpecialScheduleLesson): Boolean =
+        schedule.visibility.shows(lesson) && TimetableSchedule.shouldDisplay(lesson, international, matchedByRule)
+
     private val periodTimes = HashMap<Pair<Int, List<LocalDate>>, String?>()
 
     /** The time of a period when all shown lessons of these days agree on it. */
@@ -67,6 +74,7 @@ class TimetableContent(
         specials = schedule.specials,
         matchedByRule = matchedByRule,
         sourceIndex = schedule.sourceIndex,
+        visibility = schedule.visibility,
     )
 
     fun dayLayout(day: LocalDate): TimetableSchedule.DayLayout = TimetableSchedule.dayLayout(
@@ -80,6 +88,7 @@ class TimetableContent(
         isInternationalStudent = international,
         matchedByRule = matchedByRule,
         sourceIndex = schedule.sourceIndex,
+        visibility = schedule.visibility,
     )
 
     fun reachableWeeks(anchor: LocalDate): ClosedRange<LocalDate> = TimetableSchedule.reachableWeekBounds(
@@ -93,7 +102,7 @@ class TimetableContent(
         sourceIndex = schedule.sourceIndex,
     )
 
-    fun lessonNames(lesson: PDFLesson): TimetableLessonNames = rules?.applying(lesson.names, lesson.className) ?: lesson.names
+    fun lessonNames(lesson: PDFLesson): TimetableLessonNames = presentation.names(lesson)
 
     fun changeNames(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)
 

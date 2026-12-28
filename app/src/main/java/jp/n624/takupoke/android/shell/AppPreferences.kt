@@ -19,6 +19,7 @@ import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.writeAtomically
+import jp.n624.takupoke.core.timetable.ArtElective
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,7 @@ class AppPreferences private constructor(
     /** Class names joined with `|`. */
     val timetableSelectedClasses: Preference<String> = string("timetableSelectedClasses")
     val timetableChangeClasses: Preference<String> = string("timetableChangeClasses")
+    val timetableArtElective: Preference<String> = string(ArtElective.STORAGE_KEY)
     val timetableInternationalStudent: Preference<Boolean> = boolean("timetableInternationalStudent")
     val timetableIncludesChanges: Preference<Boolean> = boolean("timetableIncludesChanges", true)
     val timetableChangeRange: Preference<String> = string("timetableChangeRange", "今日以降")

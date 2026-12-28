@@ -134,6 +134,7 @@ fun homeDetailRevision(
     add(home.day)
     add(home.classes)
     add(international)
+    add(home.schedule.visibility.artRevision)
     add(timesRevision)
     add(namesRevision)
     for (kind in listOf(MaterialKind.timetable, MaterialKind.changes)) {

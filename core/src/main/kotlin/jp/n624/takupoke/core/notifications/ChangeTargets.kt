@@ -85,8 +85,11 @@ internal fun visibleTarget(target: ChangeTarget, rows: List<Change>, scope: Chan
     val evidence = target.visibilityEvidence ?: return target.takeIf { rows.isNotEmpty() }
     val updated = evidence.updatedRows.toSet()
     groupIDs(rows.filter { it.fingerprint in updated }, target)?.let { return target.copy(expansionIDs = it) }
-    val removed = if (scope.international) evidence.removedVisibleRow
-    else evidence.removedOrdinaryUnderRules == scope.visibility.mappingRevision
+    val removed = if (scope.international) {
+        evidence.removedVisibleRow && evidence.removedArtRevision == scope.visibility.artRevision
+    } else {
+        evidence.removedOrdinaryUnderRules == scope.visibility.mappingRevision
+    }
     if (!removed) return null
     return target.copy(
         expansionIDs = if (scope.international) evidence.removedTimetableGroups else evidence.removedOrdinaryGroups)

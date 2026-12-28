@@ -49,6 +49,7 @@ import jp.n624.takupoke.core.personal.PersonalEventsModel
 import jp.n624.takupoke.core.special.ScheduleLoadState
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.scheduleWarning
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /** What Home asks of the documents' models; [sources] of [HomeView] shows the result. */
@@ -100,6 +101,7 @@ private fun Today(
     val app = LocalApplicationData.current
     val navigator = LocalNavigator.current
     val classesValue by app.preferences.timetableSelectedClasses.flow.collectAsStateWithLifecycle()
+    val art by app.preferences.timetableArtElective.flow.collectAsStateWithLifecycle()
     val international by app.preferences.timetableInternationalStudent.flow.collectAsStateWithLifecycle()
     val changeSchoolYear by app.preferences.changeDefaultSchoolYear.flow.collectAsStateWithLifecycle()
     // Each boundary draws again; the time itself is always read anew.
@@ -109,8 +111,8 @@ private fun Today(
     val classes = remember(classesValue) { decodeClasses(classesValue) }
 
     // Home shows the confirmed changes whatever the timetable tab shows.
-    val content = remember(sources, classes, international, day) {
-        sources.content(classes, international, includesChanges = true, today = day)
+    val content = remember(sources, classes, international, art, day) {
+        sources.content(classes, international, includesChanges = true, today = day, art = ArtElective.fromRawValue(art))
     }
     val home = remember(content) { HomeSchedule(content.presentation, day, classes, international) }
     val revision = remember(home) {

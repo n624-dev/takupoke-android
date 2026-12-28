@@ -22,6 +22,7 @@ import jp.n624.takupoke.core.pdf.PDFSchoolEvent
 import jp.n624.takupoke.core.personal.PersonalEventsModel
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule.DayIssue
 import jp.n624.takupoke.core.widget.WidgetSnapshot.Today
 import jp.n624.takupoke.core.personal.PersonalEvent
@@ -69,6 +70,33 @@ class WidgetSnapshotBuilderTest {
 
     private fun changes(rows: List<ScheduleChange>) =
         ChangeAnalysis(sourceDigest = "fictional", sourceName = "fictional.xlsx", parsedAt = Instant.EPOCH, records = rows)
+
+    @Test
+    fun artChoiceUpdatesWeekCellsNextLessonsAndTheSeparateChangeList() {
+        val shared = PDFLesson("1_1", 1, 1, TimetableLessonNames("芸術", "架空甲・架空乙・架空丙", "a・b・c"), "", 1)
+        val music = change("2032-04-05", 1).copy(beforeSubject = "芸術（音楽）", afterSubject = "芸術（音楽）")
+        val from = sources.copy(
+            timetable = timetable().copy(lessons = listOf(shared)),
+            changes = changes(listOf(music, music.copy(className = "1_IT", sourceRow = 2))),
+            changeClasses = listOf("1_1", "1_IT"),
+        )
+        val at = "2032-04-05T00:00:00Z"
+        val all = build(at, from)
+        val monday = all.days.first { it.day == "2032-04-05" }
+        assertEquals(2, monday.lessons.size)
+        assertEquals("芸術（音楽•美術•書道）", monday.lessons.first().subject)
+        assertEquals("a・b・c", monday.lessons.first().room)
+        assertEquals(2, all.changes.size)
+        val own = build(at, from.copy(art = ArtElective.art))
+        val lesson = own.days.first { it.day == monday.day }.lessons.single()
+        assertEquals("芸術（美術）", lesson.subject)
+        assertEquals("b", lesson.room)
+        val cell = assertNotNull(lesson.cell)
+        assertEquals("芸術（美術）", cell.subject)
+        assertEquals("架空乙", cell.teacher)
+        assertEquals("b", cell.room)
+        assertEquals("1-IT", own.changes.single().classes)
+    }
 
     @Test
     fun unavailableSourcesNeverReplaceTheSnapshot() {

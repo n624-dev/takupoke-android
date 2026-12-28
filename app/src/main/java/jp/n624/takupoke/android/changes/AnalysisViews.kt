@@ -22,6 +22,7 @@ import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.rememberSchoolYearInput
+import jp.n624.takupoke.android.timetable.decodeClasses
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
@@ -38,6 +39,9 @@ import jp.n624.takupoke.core.materials.source
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
+import jp.n624.takupoke.core.timetable.lessonNames
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -161,7 +165,15 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
             cancel = { model.cancelCurrentOperation() },
             showSelectedPDF = { showPDF(state.pdfURLs[kind]) },
             showAnalysisPDF = { showPDF(state.analysisPDFURLs[kind]) },
-            openLesson = { lesson -> navigator.push("pdf-lesson") { PDFLessonDetail(lesson, mappings.names(lesson)) } },
+            openLesson = { lesson ->
+                navigator.push("pdf-lesson") {
+                    val classes by preferences.timetableSelectedClasses.flow.collectAsState()
+                    val art by preferences.timetableArtElective.flow.collectAsState()
+                    val names by mappings.state.collectAsState()
+                    val visibility = LessonVisibility(ArtElective.fromRawValue(art), decodeClasses(classes))
+                    PDFLessonDetail(lesson, names.current?.rules.lessonNames(lesson, visibility))
+                }
+            },
             selectClass = { preferences.pdfAnalysisSelectedClass.value = it },
             selectWeekday = { preferences.pdfAnalysisSelectedWeekday.value = it },
             recover = {

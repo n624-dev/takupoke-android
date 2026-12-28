@@ -1,1 +1,8 @@
-{}
+{
+ "芸術の選択科目": "Art Elective",
+ "音楽": "Music",
+ "美術": "Art",
+ "書道": "Calligraphy",
+ "選ぶと、ほかの選択科目だけの授業・試験・返却・変更を表示しません。未選択ではすべて表示します。": "After you choose one, lessons, exams, exam returns, and changes that belong only to the other electives are hidden. If none is selected, everything is shown.",
+ "1年生は追加クラスと、芸術の選択科目も選べます。留学生向けの授業を見る場合は「留学生向けの授業も表示」をオンにします。": "First-year students can also choose an additional class and an art elective. To see lessons for international students, turn on Show Lessons for International Students."
+}
