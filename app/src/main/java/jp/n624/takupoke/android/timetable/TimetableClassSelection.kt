@@ -28,6 +28,7 @@ import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.shell.ToggleRow
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.special.TimetableDisplayText
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /**
@@ -36,13 +37,24 @@ import jp.n624.takupoke.core.timetable.TimetableSchedule
  */
 @Composable
 fun TimetablePrimaryClassSelection(classes: List<String>, value: String, onValue: (String) -> Unit, setupMode: Boolean = false) {
-    val setting = LocalApplicationData.current.preferences.timetableInternationalStudent
+    val preferences = LocalApplicationData.current.preferences
+    val setting = preferences.timetableInternationalStudent
+    val art by preferences.timetableArtElective.flow.collectAsState()
     val international by setting.flow.collectAsState()
     val fields = @Composable {
         if (setupMode) {
             Section(tr("クラスを選ぶ")) { ListRow { Text(tr("時間割に表示するクラスを選びます。1年生は追加クラスも選べます。")) } }
         }
         PrimaryClassFields(classes, value, onValue, international) { setting.value = it }
+        if (decodeClasses(value).any { ArtElective.applies(it) }) {
+            Section(footer = tr("選ぶと、ほかの選択科目だけの授業・試験・返却・変更を表示しません。未選択ではすべて表示します。")) {
+                PickerRow(
+                    tr("芸術の選択科目"), listOf<ArtElective?>(null) + ArtElective.entries, ArtElective.fromRawValue(art),
+                    label = { tr(it?.rawValue ?: "未選択") },
+                    modifier = Modifier.testTag("art-elective"),
+                ) { preferences.timetableArtElective.value = it?.rawValue.orEmpty() }
+            }
+        }
     }
     if (setupMode) FormContent { fields() } else FormScreen(tr("クラス")) { fields() }
 }

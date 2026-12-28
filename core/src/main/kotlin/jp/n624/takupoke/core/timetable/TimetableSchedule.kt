@@ -247,8 +247,10 @@ object TimetableSchedule {
         val displayedSpecialLessons: List<SpecialItem> get() = if (changes.isEmpty()) specialLessons else emptyList()
 
         /** Applies the display scope before deciding whether a change replaces a lesson. */
-        fun filteringChanges(isInternationalStudent: Boolean, matchedByRule: InternationalStudentRule? = null): Slot =
-            copy(changes = changes.filter { shouldDisplay(it, isInternationalStudent, matchedByRule) })
+        fun filteringChanges(
+            isInternationalStudent: Boolean, matchedByRule: InternationalStudentRule? = null,
+            visibility: LessonVisibility = LessonVisibility(),
+        ): Slot = copy(changes = changes.filter { visibility.shows(it) && shouldDisplay(it, isInternationalStudent, matchedByRule) })
 
         val applicationLessons: List<DayChangePlan.Lesson>
             get() = (baseLessons.map { DayChangePlan.Lesson.of(it) } + specialLessons.map { DayChangePlan.Lesson.of(it) })
@@ -479,6 +481,7 @@ object TimetableSchedule {
      */
     class DayChangePlan internal constructor(
         val applications: List<Application>,
+        private val visibility: LessonVisibility,
         private val slotsByClass: Map<String, Map<Int, Slot>>,
         private val applicationIndicesByClass: Map<String, Map<Int, List<Int>>>,
         private val confirmedCounterpartLessons: Map<String, Map<Int, Set<Lesson>>>,
@@ -524,8 +527,8 @@ object TimetableSchedule {
             val applied = applications(className, period)
             val affected = confirmedCounterpartLessons[className]?.get(period).orEmpty() + applied.map { it.affectedLesson }
             return Slot(
-                baseLessons = slot.baseLessons.filter { Lesson.of(it) !in affected },
-                specialLessons = slot.specialLessons.filter { Lesson.of(it) !in affected },
+                baseLessons = slot.baseLessons.filter { Lesson.of(it) !in affected && visibility.shows(it) },
+                specialLessons = slot.specialLessons.filter { Lesson.of(it) !in affected && visibility.shows(it.lesson) },
                 changes = listOfNotNull(applied.firstOrNull()?.memberships?.get(className)),
             )
         }
@@ -569,14 +572,15 @@ object TimetableSchedule {
         matchedByRule: InternationalStudentRule? = null,
         sourceIndex: SourceIndex? = null,
         periods: IntRange = TimetablePeriods.all,
+        visibility: LessonVisibility = LessonVisibility(),
     ): DayChangePlan {
         val slots = classes.distinct().associateWith { className ->
             periods.associateWith { period ->
                 slot(day, period, className, timetable, changes, includesChanges, events, specials, sourceIndex)
-                    .filteringChanges(isInternationalStudent, matchedByRule)
+                    .filteringChanges(isInternationalStudent, matchedByRule, visibility)
             }
         }
-        return TimetableCards.changePlan(slots)
+        return TimetableCards.changePlan(slots, visibility)
     }
 
     fun blocks(
@@ -590,9 +594,10 @@ object TimetableSchedule {
         isInternationalStudent: Boolean = false,
         matchedByRule: InternationalStudentRule? = null,
         sourceIndex: SourceIndex? = null,
+        visibility: LessonVisibility = LessonVisibility(),
     ): List<GridBlock> = dayChangePlan(
         day, listOf(className), timetable, changes, includesChanges, events, specials,
-        isInternationalStudent, matchedByRule, sourceIndex,
+        isInternationalStudent, matchedByRule, sourceIndex, visibility = visibility,
     ).blocks(className, isInternationalStudent, matchedByRule)
 
     fun dayLayout(
@@ -606,10 +611,11 @@ object TimetableSchedule {
         isInternationalStudent: Boolean,
         matchedByRule: InternationalStudentRule? = null,
         sourceIndex: SourceIndex? = null,
+        visibility: LessonVisibility = LessonVisibility(),
     ): DayLayout {
         val plan = dayChangePlan(
             day, classes, timetable, changes, includesChanges, events, specials,
-            isInternationalStudent, matchedByRule, sourceIndex,
+            isInternationalStudent, matchedByRule, sourceIndex, visibility = visibility,
         )
         val candidates = classes.flatMap { className ->
             plan.blocks(className, isInternationalStudent, matchedByRule).map { block ->
@@ -651,14 +657,15 @@ object TimetableSchedule {
         specials: List<SpecialScheduleAnalysis> = emptyList(),
         matchedByRule: InternationalStudentRule? = null,
         sourceIndex: SourceIndex? = null,
+        visibility: LessonVisibility = LessonVisibility(),
     ): List<LocalDate> {
         fun showsLesson(day: LocalDate): Boolean = classes.any { className ->
             TimetablePeriods.all.any { period ->
                 val item = slot(day, period, className, timetable, changes, includesChanges, events, specials, sourceIndex)
-                    .filteringChanges(isInternationalStudent, matchedByRule)
+                    .filteringChanges(isInternationalStudent, matchedByRule, visibility)
                 item.changes.isNotEmpty() ||
-                    item.displayedLessons.any { shouldDisplay(it, isInternationalStudent, matchedByRule) } ||
-                    item.displayedSpecialLessons.any { shouldDisplay(it, isInternationalStudent, matchedByRule) }
+                    item.displayedLessons.any { visibility.shows(it) && shouldDisplay(it, isInternationalStudent, matchedByRule) } ||
+                    item.displayedSpecialLessons.any { visibility.shows(it.lesson) && shouldDisplay(it, isInternationalStudent, matchedByRule) }
             }
         }
         return week(weekStart).filter { day ->

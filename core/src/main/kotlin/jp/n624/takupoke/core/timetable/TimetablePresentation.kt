@@ -34,7 +34,7 @@ class TimetablePresentation(
 
     fun normalTime(start: Int, end: Int): String = schedule.normalTime(start, end)
 
-    fun names(lesson: PDFLesson): TimetableLessonNames = rules?.applying(lesson.names, lesson.className) ?: lesson.names
+    fun names(lesson: PDFLesson): TimetableLessonNames = rules.lessonNames(lesson, schedule.visibility)
 
     fun names(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)
 
@@ -56,7 +56,7 @@ class TimetablePresentation(
     private fun originals(change: ScheduleChange): List<Original> {
         val day = SchoolDate(iso8601 = change.changeDate) ?: return emptyList()
         return change.detailPeriods.orEmpty().map { period ->
-            Original(period, schedule.sourceIndex.slot(day, period, change.displayClassName, includesChanges = false))
+            Original(period, schedule.visibleSlot(day, period, change.displayClassName, includesChanges = false))
         }
     }
 

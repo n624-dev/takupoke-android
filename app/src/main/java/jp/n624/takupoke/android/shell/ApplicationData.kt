@@ -197,7 +197,7 @@ class ApplicationData(
         val choices = merge(
             preferences.timetableSelectedClasses.flow, preferences.timetableInternationalStudent.flow,
             preferences.timetableChangeClasses.flow, preferences.changeDefaultSchoolYear.flow,
-            preferences.timetableIncludesChanges.flow,
+            preferences.timetableIncludesChanges.flow, preferences.timetableArtElective.flow,
         )
         val documents = merge(
             materials.state.map { listOf(it.library, it.ready, it.operation.countdownReady, it.operation.documentFailed) }.distinctUntilChanged(),

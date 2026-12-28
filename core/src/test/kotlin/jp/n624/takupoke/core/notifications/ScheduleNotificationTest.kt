@@ -31,6 +31,8 @@ import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Prepared
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Readiness
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.VisibilityEvidence
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -64,6 +66,39 @@ class ScheduleNotificationTest {
     private fun ScheduleNotificationSnapshot.changeNotice() = pending["changes"]
     private fun ScheduleNotificationSnapshot.targets() = pending["changes"]?.changeTargets
     private fun ScheduleNotificationSnapshot.sent() = withoutPending("changes")
+
+    @Test fun artChoiceFiltersTargetsWithoutChangingTheBaseline() {
+        val own = setOf("1_1")
+        fun row(period: String, subject: String) =
+            ScheduleChange(today.toString(), "1_1", period, subject, subject, "", "架空室", "", "", "")
+        val known = row("3", "架空科目")
+        val rows = listOf(known, row("1", "芸術（音楽）"), row("2", "芸術（美術）"))
+        val chosen = LessonVisibility(ArtElective.art, own)
+        val all = LessonVisibility()
+        for (international in listOf(false, true)) {
+            fun ScheduleNotificationSnapshot.update(records: List<ScheduleChange>, visibility: LessonVisibility): ScheduleNotificationSnapshot {
+                val changes = rowsByChange(records)
+                return reconciling(
+                    changes.keys, emptyMap(), changesOnly, today, own, changesEnabled = true, specialsEnabled = false,
+                    scope = ChangeScope(ChangeVisibility(changes, null, visibility), international),
+                ).restored()
+            }
+            val initial = ScheduleNotificationSnapshot()
+            val both = initial.update(listOf(known), all).update(rows, all)
+            assertEquals(listOf("1", "2"), both.targets()?.map { it.period })
+            val narrowed = initial.update(listOf(known), chosen).update(rows, chosen)
+            assertEquals(listOf("2"), narrowed.targets()?.map { it.period })
+            assertEquals(listOf("2"), both.update(rows, chosen).targets()?.map { it.period })
+            val baseline = initial.update(rows, all).update(rows, chosen)
+            assertNull(baseline.changeNotice())
+            assertNull(baseline.update(rows, all).changeNotice())
+            val withoutMusic = rows.filterNot { it.period == "1" }
+            assertNull(baseline.update(withoutMusic, chosen).changeNotice())
+            val withdrawal = initial.update(rows, all).update(withoutMusic, all)
+            assertEquals(listOf("1"), withdrawal.targets()?.map { it.period })
+            assertNull(withdrawal.update(withoutMusic, chosen).changeNotice())
+        }
+    }
 
     /** Resolves the rows as a partial edition and compares them. */
     private fun ScheduleNotificationSnapshot.resolving(

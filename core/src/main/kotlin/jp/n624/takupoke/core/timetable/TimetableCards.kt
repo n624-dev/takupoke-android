@@ -21,7 +21,7 @@ internal object TimetableCards {
 
     private class MutableApplication(val slot: LessonSlot, val memberships: MutableMap<String, ScheduleChange>)
 
-    fun changePlan(slotsByClass: Map<String, Map<Int, Slot>>): DayChangePlan {
+    fun changePlan(slotsByClass: Map<String, Map<Int, Slot>>, visibility: LessonVisibility): DayChangePlan {
         val candidates = mutableListOf<Candidate>()
         val confirmed = HashMap<LessonSlot, MutableSet<String>>()
         for ((className, slots) in slotsByClass) {
@@ -65,6 +65,7 @@ internal object TimetableCards {
         return DayChangePlan(
             applications = applications.map { DayChangePlan.Application(it.slot.period, it.slot.lesson, it.memberships) },
             slotsByClass = slotsByClass,
+            visibility = visibility,
             applicationIndicesByClass = indices,
             confirmedCounterpartLessons = counterparts,
         )

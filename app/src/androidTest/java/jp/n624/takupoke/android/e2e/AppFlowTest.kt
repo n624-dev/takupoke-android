@@ -414,6 +414,75 @@ class AppFlowTest {
         compose.onNode(hasText("2 / 4")).assertExists()
     }
 
+    @Test fun artElectiveAppearsOnlyForTheFirstYearDuringSetup() {
+        val test = testData()
+        launch(test)
+        compose.await(hasText(tr("データを取得")))
+        compose.tap(hasText(tr("次へ")))
+        compose.await("material-row-timetable")
+        compose.tap(hasText(tr("次へ")))
+        compose.await("class-primary")
+        val row = compose.onNodeWithTag("art-elective")
+        row.assertDoesNotExist()
+        val selection = test.data.preferences.timetableSelectedClasses
+        onMain { selection.value = "AI_1" }
+        row.assertDoesNotExist()
+        onMain { selection.value = "1_IT" }
+        row.performScrollTo().assertIsDisplayed()
+        val toggle = compose.onNodeWithTag("class-international").fetchSemanticsNode()
+        assertTrue(row.fetchSemanticsNode().positionInRoot.y >= toggle.positionInRoot.y + toggle.size.height)
+        visible("選ぶと、ほかの選択科目だけの授業・試験・返却・変更を表示しません。未選択ではすべて表示します。")
+        compose.tap("art-elective")
+        compose.tap(hasText(tr("書道")))
+        assertEquals("書道", test.data.preferences.timetableArtElective.value)
+        onMain { selection.value = "2_IT" }
+        row.assertDoesNotExist()
+        onMain { selection.value = "1_1" }
+        compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("書道")), unmerged = false)
+    }
+
+    @Test fun artElectiveSurvivesTheSchoolDataPeriodSwitch() {
+        val first = testData()
+        SampleData.fill(first)
+        onMain { first.data.preferences.timetableArtElective.value = "音楽" }
+        File(first.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        open.remove(first)
+        val restored = first.relaunched().also { open += it }
+        launch(restored)
+        compose.await(shows(tr("保存データを削除しました")))
+        assertEquals("音楽", restored.data.preferences.timetableArtElective.value)
+    }
+
+    @Test fun artElectiveCanBeChosenAndClearedAcrossRelaunch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        onMain { test.data.preferences.timetableSelectedClasses.value = "1_IT" }
+        fun openClass(choice: String) {
+            compose.tap("tab-settings")
+            compose.tap(hasText(tr("クラス")) and hasText("1-IT"))
+            compose.await(hasText(tr("芸術の選択科目")) and hasText(tr(choice)), unmerged = false)
+        }
+        LaunchedApp(test).use {
+            openClass("未選択")
+            compose.tap("art-elective")
+            compose.await(hasText(tr("音楽")))
+            compose.await(hasText(tr("書道")))
+            compose.tap(hasText(tr("美術")))
+            compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("美術")), unmerged = false)
+            assertEquals("美術", test.data.preferences.timetableArtElective.value)
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        openClass("美術")
+        compose.tap("art-elective")
+        compose.tap(hasText(tr("未選択")))
+        compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("未選択")), unmerged = false)
+        assertEquals("", restored.data.preferences.timetableArtElective.value)
+    }
+
     @Test fun settingsClassIsSharedWithTheTimetableAndSurvivesRelaunch() {
         val test = testData()
         SampleData.fill(test, documents = false)

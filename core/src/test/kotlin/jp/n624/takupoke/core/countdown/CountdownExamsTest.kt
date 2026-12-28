@@ -21,6 +21,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleLesson
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleSource
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -121,6 +122,28 @@ class CountdownExamsTest {
         assertEquals(listOf("架空通常試験", "架空変更後"), subjects(listOf("1_1", "1_IT"), false))
         assertEquals(listOf("架空変更後", "架空限定科目"), subjects(listOf("1_IT"), true))
         assertTrue(schedule.examSubjects(day(date), listOf("2_IT"), false).isEmpty())
+    }
+
+    @Test fun artChoiceAdvancesToTheNextExamTheStudentTakes() {
+        val dates = listOf("2032-06-07", "2032-06-08")
+        val exams = analysis(
+            SpecialScheduleKind.exam, dates,
+            listOf(lesson(dates[0], "1_1", 1, "芸術（音楽）"), lesson(dates[1], "1_1", 2, "芸術（美術・書道）")),
+        )
+        val record = SpecialScheduleRecord(
+            SpecialScheduleKind.exam, "fictional.pdf", "fictional.pdf", 10, exams.sourceDigest, day("2032-06-01").dateInJapan()!!, exams,
+        )
+        val source = SpecialScheduleSource(record.kind, record.originalName, record.storedName, 10, record.digest, record.acquiredAt)
+        val available = SpecialScheduleAvailability(true, false, false, mapOf(record.kind to source), mapOf(record.kind to record))
+        fun cards(art: ArtElective?) = selectedClassCards(
+            CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass), CountdownClassSelection(listOf("1_1"), false, art),
+            CountdownExamSources(MaterialLibraryState(), true, false, 2032, available, listOf(exams)),
+            SchoolDataPeriod(2032, 1), day(dates.first()), day(dates.first()).dateInJapan(12)!!,
+        )
+        assertEquals(dates.map(::day), cards(null).map { it.dates?.start })
+        assertEquals(day(dates.last()), cards(ArtElective.art).single().dates?.start)
+        assertEquals(listOf("芸術（美術・書道）"), cards(ArtElective.calligraphy).single().classSubjects)
+        assertEquals(day(dates.first()), cards(ArtElective.music).single().dates?.start)
     }
 
     @Test fun `each coming exam day of the classes gets its own card`() {

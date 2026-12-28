@@ -15,6 +15,7 @@ import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.common.monday
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.materials.MaterialKind
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot
 import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.timetable.TimetableSchedule
@@ -109,7 +110,7 @@ class TimetableScreenState(today: LocalDate) {
             selectedClasses = selected,
             allowsRememberedDates = content.includesChanges && update.kind == ScheduleUpdateNotice.Kind.changes && selected.isNotEmpty(),
             international = content.international,
-            mappingRevision = sources.mapping?.archiveSHA256 ?: "no-mapping",
+            mappingRevision = ScheduleNotificationSnapshot.ChangeVisibility.revision(sources.mapping, content.schedule.visibility),
         )?.takeIf { it.monday in content.reachableWeeks(day) }
         week = (target ?: day).monday
         focus = target
@@ -133,11 +134,11 @@ class TimetableScreenState(today: LocalDate) {
             if (!content.includesChanges) return emptySet()
             sources.changes?.records.orEmpty().filter {
                 it.displayClassName in content.classes && it.detailPeriods != null &&
-                    TimetableSchedule.shouldDisplay(it, content.international, content.matchedByRule)
+                    content.shows(it)
             }.map { it.changeDate }
         } else {
             sources.specials.records[specialKind(update)]?.analysis?.lessons.orEmpty().filter {
-                it.className in content.classes && TimetableSchedule.shouldDisplay(it, content.international, content.matchedByRule)
+                it.className in content.classes && content.shows(it)
             }.map { it.date }
         }
         return dates.mapNotNull { SchoolDate(iso8601 = it) }.toSet()
