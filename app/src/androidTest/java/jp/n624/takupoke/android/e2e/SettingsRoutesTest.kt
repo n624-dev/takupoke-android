@@ -187,6 +187,24 @@ class SettingsRoutesTest {
 
     @Test fun japaneseClassAndDepartmentKeepTheOriginalNames() = classAndDepartment(Locale.JAPAN)
 
+    /**
+     * Every line lies inside the text's own box and none is shortened. `hasVisualOverflow` of a layout asked for later
+     * compares that box with the width that was available, so it also reports text that is simply shorter than its row.
+     */
+    private fun assertWhole(text: String, layout: TextLayoutResult) {
+        assertEquals(text, layout.layoutInput.text.text)
+        val last = layout.lineCount - 1
+        val measured = "$text: box ${layout.size}, " +
+            (0..last).joinToString { "${layout.getLineLeft(it)}..${layout.getLineRight(it)} to ${layout.getLineBottom(it)}" }
+        assertEquals(measured, text.length, layout.getLineEnd(last))
+        // The box is rounded to whole pixels.
+        assertTrue(measured, layout.getLineBottom(last) <= layout.size.height + 1)
+        for (line in 0..last) {
+            assertTrue(measured, !layout.isLineEllipsized(line))
+            assertTrue(measured, layout.getLineRight(line) - layout.getLineLeft(line) <= layout.size.width + 1)
+        }
+    }
+
     @Test fun theWholeDataTitleIsVisibleInSettingsAndOnTheScreen() {
         open(Locale.JAPAN)
         val title = "リンク・シラバス・授業時刻"
@@ -194,8 +212,7 @@ class SettingsRoutesTest {
             val results = mutableListOf<TextLayoutResult>()
             compose.onNode(hasText(title), useUnmergedTree = true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-            assertEquals(title, results.single().layoutInput.text.text)
-            assertTrue(!results.single().hasVisualOverflow)
+            assertWhole(title, results.single())
         }
         compose.onNode(hasText(title)).performScrollTo()
         checkTitle()
@@ -383,8 +400,7 @@ class SettingsRoutesTest {
                 val results = mutableListOf<TextLayoutResult>()
                 compose.onNode(hasText(label), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-                assertEquals(label, results.single().layoutInput.text.text)
-                assertTrue(!results.single().hasVisualOverflow)
+                assertWhole(label, results.single())
             }
         }
     }

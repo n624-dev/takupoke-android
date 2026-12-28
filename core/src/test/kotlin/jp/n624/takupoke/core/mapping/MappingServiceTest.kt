@@ -27,13 +27,13 @@ class MappingServiceTest {
     private fun service(host: String) = MappingService(network, "https://$host")
 
     @Test fun revisionCheckUsesConditionalRequestAndNoCredentials() = runTest {
-        assertEquals(MappingRevisionResult.Unchanged, service("unchanged.example.test").checkRevision(fictionalRevision, "links-revision"))
+        assertEquals(MappingRevisionResult.Unchanged, service("unchanged.example.test").checkRevision(fictionalRevision, "v2/links/public/revision"))
         assertNull(network.requests.single().headers["Authorization"])
-        assertEquals("/links-revision", network.requests.single().path)
+        assertEquals("/v2/links/public/revision", network.requests.single().path)
     }
 
     @Test fun changedRevisionDoesNotDownloadBody() = runTest {
-        val result = service("changed.example.test").checkRevision(installed = null, path = "links-revision")
+        val result = service("changed.example.test").checkRevision(installed = null, path = "v2/links/public/revision")
         assertEquals(MappingRevisionResult.Available(fictionalRevision), result)
         assertEquals(1, network.requests.size)
     }
