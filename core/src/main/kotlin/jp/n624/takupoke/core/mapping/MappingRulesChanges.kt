@@ -9,10 +9,10 @@ import jp.n624.takupoke.core.special.TimetableLessonNames
 internal val ScheduleChange.schoolYear: Int?
     get() = SchoolDate(iso8601 = changeDate)?.schoolYear
 
-private class Suffix(val subject: String, val token: String)
+internal class Suffix(val subject: String, val token: String)
 
 /** The last parenthesis of a field, full- or half-width: 「架空科目A（架空教員A）」 → (架空科目A, 架空教員A). */
-private fun suffix(value: String): Suffix? {
+internal fun suffix(value: String): Suffix? {
     val closing = value.lastOrNull()
     val opening = when (closing) {
         ')' -> '('
@@ -47,11 +47,7 @@ fun MappingRules.isInternationalStudentChangeField(source: String, className: St
 }
 
 private fun MappingRules.presenting(names: TimetableLessonNames, className: String, schoolYear: Int?): TimetableLessonNames {
-    val standard = applying(names, className)
-    val teacher = metadataName(names.teacher, MetadataKind.teacher) {
-        contextualTeacher(it, names.subject, className, schoolYear)
-    }
-    return standard.copy(teacherFullName = teacher ?: standard.teacherFullName)
+    return applying(names, className, year = schoolYear)
 }
 
 /**
@@ -80,7 +76,7 @@ fun MappingRules.separatingRoomChange(source: String, className: String? = null,
 }
 
 /**
- * Split only trailing metadata confirmed by the installed mapping. A subject component such as
+ * Split only trailing metadata confirmed by the current rules. A subject component such as
  * 「架空科目X（分野A）」 remains part of the subject.
  */
 fun MappingRules.separatingChangeField(source: String, className: String? = null, schoolYear: Int? = null): TimetableLessonNames {

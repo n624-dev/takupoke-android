@@ -1,116 +1,63 @@
 package jp.n624.takupoke.core.mapping
 
-import jp.n624.takupoke.core.common.BoundedHTTPResponse
-import jp.n624.takupoke.core.common.HttpResponse
-import jp.n624.takupoke.core.common.MemoryDocumentStore
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import java.util.UUID
+import jp.n624.takupoke.core.pdf.RoomLegend
+import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.syllabus.SyllabusData
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class MappingModelTest {
-    private val documents = MemoryDocumentStore()
-    private var body = mappingPackage()
-    private var unavailable = false
-    private val network = StubNetwork { request ->
-        when {
-            unavailable -> HttpResponse(503)
-            request.path == "/mapping-revision" -> HttpResponse(200, mapOf("ETag" to "\"$fictionalRevision\""))
-            request.headers["Authorization"] != "Bearer synthetic-token" -> HttpResponse(401)
-            else -> HttpResponse(
-                200,
-                mapOf(
-                    "Content-Type" to "application/zip", "X-Mapping-Version" to "v1",
-                    "X-Mapping-Revision" to fictionalRevision, "ETag" to "\"zip\"",
-                ),
-                body,
-            )
+    private val lesson = fictionalLesson("2_CN", "架工").copy(names = TimetableLessonNames("架工", "見本", "室A"))
+    private val key = MappingModel.Key(UUID.randomUUID(), UUID.randomUUID(), null, 2032)
+
+    private fun source(room: String, teacher: String? = null): MappingModel.Source {
+        val table = fictionalTimetable(listOf(lesson), 2026).copy(legend = RoomLegend(listOf(RoomLegend.Room("室A", room))))
+        val data = teacher?.let {
+            val subject = SyllabusData.Subject("S1", "subject_code", "架空工学", "架空", "必修", listOf(2), emptyList(), 2026, listOf(it))
+            SyllabusData(2, 1, listOf(SyllabusData.Department("35", 2026, listOf(subject))))
         }
+        return MappingModel.Source(key.copy(materials = UUID.randomUUID(), syllabus = teacher), table, null, emptyList(), data)
     }
 
-    private fun TestScope.model() =
-        MappingModel(documents, backgroundScope, network, "https://mapping.example.test", StandardTestDispatcher(testScheduler))
-
-    private suspend fun MappingModel.loaded() = also {
-        it.loadIfNeeded()
-        it.waitForLoad()
+    @Test fun aNewFileOrSyllabusReplacesOnlyTheCompletedResult() = runTest {
+        val model = MappingModel(backgroundScope, StandardTestDispatcher(testScheduler))
+        val first = source("架空室甲")
+        model.update(first)
+        model.waitUntilCurrent()
+        assertTrue(model.state.value.ready)
+        assertEquals("架空室甲", model.names(lesson).detailRoom)
+        assertEquals("架工", model.names(lesson).detailSubject)
+        val next = source("架空室乙")
+        model.update(source("架空室丙"))
+        model.update(next)
+        assertEquals("架空室甲", model.names(lesson).detailRoom)
+        model.waitUntilCurrent()
+        assertEquals("架空室乙", model.names(lesson).detailRoom)
+        val data = source("架空室乙", "見本　甲").syllabus
+        model.update(MappingModel.Source(next.key.copy(syllabus = "v2"), next.timetable, null, emptyList(), data))
+        model.waitUntilCurrent()
+        assertEquals("架空工学", model.names(lesson).detailSubject)
+        assertEquals("見本　甲", model.names(lesson).detailTeacher)
     }
 
-    @Test fun unreadableSavedDataIsReplacedOnlyByAValidatedDownload() = runTest {
-        val damaged = "{fictional corrupt mapping".encodeToByteArray()
-        documents.write("mapping/saved", damaged)
-        val model = model().loaded()
-        assertTrue(model.state.value.ready && model.state.value.failed)
-        val warning = assertNotNull(model.state.value.message)
-
-        unavailable = true
-        assertFails { model.revision() }
-        unavailable = false
-        assertEquals(MappingRevisionResult.Available(fictionalRevision), model.revision())
-        assertTrue(model.state.value.failed && model.state.value.updateAvailable)
-        assertEquals(warning, model.state.value.message)
-
-        val error = assertFails { model.download("invalid-token", fictionalRevision, network) }
-        model.report(error)
-        assertTrue(assertNotNull(model.state.value.message).startsWith(warning + "\n"))
-        body = "fictional invalid archive".encodeToByteArray()
-        assertFails { model.download("synthetic-token", fictionalRevision, network) }
-        body = mappingPackage()
-        documents.beforeWrite = { error("fictional failure") }
-        assertFails { model.download("synthetic-token", fictionalRevision, network) }
-        documents.beforeWrite = {}
-        assertContentEquals(damaged, documents.read("mapping/saved"))
-        assertNull(model.current)
-
-        model.download("synthetic-token", fictionalRevision, network)
-        assertFalse(model.state.value.failed)
-        val reopened = model().loaded()
-        assertFalse(reopened.state.value.failed)
-        assertEquals(assertNotNull(model.current), reopened.current)
-        assertEquals(DistributedRevisionConfirmation.Outcome.adopted, reopened.state.value.revisionConfirmation?.outcome)
-    }
-
-    @Test fun startupCheckFailureHasOneTextForEveryCause() = runTest {
-        val model = model().loaded()
-        network.answer = { throw BoundedHTTPResponse.Failure.DeadlineExceeded() }
-        model.checkAtStartup()
-        runCurrent()
-        assertEquals("名称データの更新を確認できませんでした。", model.state.value.message)
-        assertTrue(model.state.value.failed)
-    }
-
-    @Test fun resetDuringLoadDiscardsTheSnapshotAndBlocksLateReadsUntilResumed() = runTest {
-        val model = model()
-        model.loadIfNeeded()
+    @Test fun resetDuringRebuildDiscardsTheSnapshotAndBlocksLateUpdatesUntilResumed() = runTest {
+        val model = MappingModel(backgroundScope, StandardTestDispatcher(testScheduler))
+        model.update(source("架空室甲"))
         model.resetForRetention()
-        model.loadIfNeeded()
-        runCurrent()
+        model.update(source("架空室乙"))
+        model.waitUntilCurrent()
         assertFalse(model.state.value.ready)
+        assertNull(model.current)
         model.resumeAfterRetention()
-        assertTrue(model.loaded().state.value.ready)
-    }
-
-    @Test fun invalidReplacementsKeepTheInstalledRulesAndBytes() = runTest {
-        val model = model().loaded()
-        model.download("synthetic-token", fictionalRevision, network)
-        val saved = assertNotNull(model.current)
-        val bytes = assertNotNull(documents.read("mapping/saved"))
-        for (invalid in listOf(mappingPackage(corruptDigest = true), mappingPackage(extraEntry = true))) {
-            body = invalid
-            assertFails { model.download("synthetic-token", fictionalRevision, network) }
-            assertEquals(saved, model.current)
-            assertContentEquals(bytes, documents.read("mapping/saved"))
-            assertEquals(saved, model().loaded().current)
-        }
+        model.update(source("架空室丙"))
+        model.waitUntilCurrent()
+        assertTrue(model.state.value.ready)
+        assertEquals("架空室丙", model.names(lesson).detailRoom)
     }
 }

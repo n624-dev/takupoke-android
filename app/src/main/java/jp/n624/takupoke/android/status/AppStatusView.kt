@@ -24,7 +24,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
 import jp.n624.takupoke.android.account.AccountDataSettingsView
 import jp.n624.takupoke.android.account.LinksDataDetailView
-import jp.n624.takupoke.android.account.MappingSettingsView
 import jp.n624.takupoke.android.account.SyllabusDetailView
 import jp.n624.takupoke.android.account.TimetableTimesDetailView
 import jp.n624.takupoke.android.events.SchoolEventsStatusDetailView
@@ -117,7 +116,6 @@ private fun RefreshDistributedData(application: ApplicationData) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             application.schoolEvents.reevaluate()
             launch { application.links.refresh(force = true) }
-            launch { application.mappings.check() }
             launch { application.times.check() }
             launch { application.syllabus.check() }
         }
@@ -162,10 +160,6 @@ private fun DistributedDataSection(application: ApplicationData, evidence: AppSt
     val links by application.links.state.collectAsStateWithLifecycle()
     StatusRow(tr("リンク一覧"), links.acquisitionStatus, Modifier.testTag("status-links"), showsDetail = false) {
         navigator.push("status/links") { LinksDataDetailView() }
-    }
-    val mappings by application.mappings.state.collectAsStateWithLifecycle()
-    StatusRow(tr("名称データ"), mappings.acquisitionStatus, Modifier.testTag("status-mappings"), showsDetail = false) {
-        navigator.push("status/mappings") { MappingSettingsView() }
     }
     val times by application.times.state.collectAsStateWithLifecycle()
     StatusRow(tr("授業時刻"), times.acquisitionStatus, Modifier.testTag("status-times"), showsDetail = false) {

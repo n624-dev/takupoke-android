@@ -7,7 +7,7 @@ import jp.n624.takupoke.core.mapping.API_BASE_URL
 import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
 import jp.n624.takupoke.core.mapping.MappingError
-import jp.n624.takupoke.core.mapping.MappingPackage
+import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +29,7 @@ class TimetableTimesModel(
     override fun installation(value: SavedTimetableTimes) = Installation(value.revision, value.fetchedAt)
 
     override fun validate(value: SavedTimetableTimes) {
-        if (!MappingPackage.validRevision(value.revision)) throw TimetableTimesError.Storage()
+        if (!MappingRevisionResult.isValidRevision(value.revision)) throw TimetableTimesError.Storage()
         value.data.validated()
     }
 

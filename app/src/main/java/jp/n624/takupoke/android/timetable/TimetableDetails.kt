@@ -82,7 +82,7 @@ fun TimetableDetailView(detail: TimetableDetail, content: TimetableContent, onCl
     }
     when (detail) {
         is TimetableDetail.Lesson -> DetailScreen(tr("授業詳細"), modifier, close) { LessonDetail(detail.selection, content) }
-        is TimetableDetail.Special -> DetailScreen(tr("授業詳細"), modifier, close) { SpecialDetail(detail.selection) }
+        is TimetableDetail.Special -> DetailScreen(tr("授業詳細"), modifier, close) { SpecialDetail(detail.selection, content) }
         is TimetableDetail.Change -> {
             // The same change as it applies to another class of its row.
             var affiliation by remember(detail) { mutableStateOf<ChangeSelection?>(null) }
@@ -148,16 +148,17 @@ private fun LessonDetail(selection: LessonSelection, content: TimetableContent) 
 }
 
 @Composable
-private fun SpecialDetail(selection: SpecialSelection) {
+private fun SpecialDetail(selection: SpecialSelection, content: TimetableContent) {
     val lesson = selection.item.lesson
+    val names = content.lessonNames(selection.item)
     Section(selection.item.kind.title) {
         LabeledContent(tr("日付"), JapaneseDateDisplay.full(iso8601 = lesson.date))
         LabeledContent(tr("クラス"), TimetableDisplayText.classNames(selection.classNames.ifEmpty { listOf(lesson.className) }))
         LabeledContent(tr("時限"), TimetableDisplayText.periodLabel(selection.startPeriod, selection.endPeriod))
         selection.timeRange?.let { LabeledContent(tr("時刻"), TimetableDisplayText.clockRange(it)) }
-        LabeledContent(tr("科目"), TimetableDisplayText.continuous(lesson.subject))
-        LabeledContent(tr("教員"), written(lesson.teacher))
-        LabeledContent(tr("教室"), written(lesson.room))
+        LabeledContent(tr("科目"), TimetableDisplayText.continuous(names.detailSubject))
+        LabeledContent(tr("教員"), written(names.detailTeacher))
+        LabeledContent(tr("教室"), written(names.detailRoom))
         DisclosureGroup(tr("元のセルの記載")) {
             for ((lines, periods) in selection.originalCells) {
                 if (selection.originalCells.size > 1) Caption(TimetableDisplayText.periodListLabel(periods))

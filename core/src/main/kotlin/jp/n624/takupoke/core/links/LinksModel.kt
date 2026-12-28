@@ -10,7 +10,6 @@ import jp.n624.takupoke.core.mapping.API_BASE_URL
 import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
 import jp.n624.takupoke.core.mapping.MappingError
-import jp.n624.takupoke.core.mapping.MappingPackage
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import jp.n624.takupoke.core.mapping.MappingService
 import kotlinx.coroutines.CancellationException
@@ -92,7 +91,7 @@ class LinksModel(
         if (response.statusCode == 401 || response.statusCode == 403) throw MappingError.Authentication()
         if (response.statusCode != 200) throw LinksError(LinksError.Code.unavailable)
         val received = response.header("X-Links-Revision")
-        if (received == null || !MappingPackage.validRevision(received)) throw LinksError(LinksError.Code.invalidResponse)
+        if (received == null || !MappingRevisionResult.isValidRevision(received)) throw LinksError(LinksError.Code.invalidResponse)
         if (received != revision) throw MappingError.ChangedDuringDownload()
         // Up to 3 MB of JSON: not on the main thread.
         return withContext(Dispatchers.Default) {

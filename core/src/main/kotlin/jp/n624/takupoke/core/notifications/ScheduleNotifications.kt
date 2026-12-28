@@ -12,7 +12,7 @@ import jp.n624.takupoke.core.common.schoolDate
 import jp.n624.takupoke.core.countdown.CountdownNotice
 import jp.n624.takupoke.core.countdown.CountdownNoticeTarget
 import jp.n624.takupoke.core.l10n.tr
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Companion.CHANGES
@@ -124,7 +124,7 @@ class ScheduleNotifications(
         val revision: Int,
         val accepted: ChangeAnalysis?,
         val latestAnalysis: ChangeAnalysis?,
-        val mapping: () -> SavedMapping?,
+        val mapping: () -> SchoolNames?,
         val specials: Map<String, String>,
         val availability: ScheduleNotificationSnapshot.Availability,
         val period: SchoolDataPeriod,
@@ -290,7 +290,7 @@ class ScheduleNotifications(
     suspend fun reconcile(
         state: MaterialLibraryState, records: Map<SpecialScheduleKind, SpecialScheduleRecord>,
         sources: Map<SpecialScheduleKind, SpecialScheduleSource>, period: SchoolDataPeriod,
-        materialsReady: Boolean = true, specialsReady: Boolean = true, mapping: () -> SavedMapping? = { null },
+        materialsReady: Boolean = true, specialsReady: Boolean = true, mapping: () -> SchoolNames? = { null },
     ) = withContext(main) {
         if (period != currentPeriod()) return@withContext
         val source = state.record(MaterialKind.changes)

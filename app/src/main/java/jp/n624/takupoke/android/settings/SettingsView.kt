@@ -51,7 +51,7 @@ fun SettingsView(destinations: SettingsDestinations) {
             NavigationRow(tr("学校行事"), Modifier.testTag("settings-school-events")) {
                 navigator.push("events") { SchoolEventsSettingsView(data.schoolEvents) }
             }
-            NavigationRow(tr("リンク・名称・授業時刻"), value = distributedDataState()) {
+            NavigationRow(tr("リンク・シラバス・授業時刻"), value = distributedDataState()) {
                 navigator.push("account/data") { AccountDataSettingsView() }
             }
         }
@@ -135,11 +135,10 @@ internal fun ClassSelection(setupMode: Boolean) {
 @Composable
 private fun distributedDataState(): String? {
     val data = LocalApplicationData.current
-    val mappings by data.mappings.state.collectAsState()
     val links by data.links.state.collectAsState()
     val times by data.times.state.collectAsState()
     val syllabus by data.syllabus.state.collectAsState()
-    val all = listOf(mappings, links, times, syllabus)
+    val all = listOf(links, times, syllabus)
     return when {
         all.any { it.current != null && it.updateAvailable } -> tr("更新あり")
         all.any { it.failed } -> tr("要確認")

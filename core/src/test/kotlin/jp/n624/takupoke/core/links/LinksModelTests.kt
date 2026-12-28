@@ -205,7 +205,7 @@ class LinksModelTests {
     }
 
     @Test fun syllabusDownloadChecksItsRevisionAndContent() = runTest {
-        val json = """{"schemaVersion":1,"schoolId":39,"departments":[]}""".encodeToByteArray()
+        val json = """{"schemaVersion":2,"schoolId":39,"departments":[]}""".encodeToByteArray()
         fun response(revision: String, body: ByteArray = json, type: String = "application/json; charset=utf-8") =
             HttpResponse(200, mapOf("Content-Type" to type, "X-Syllabus-Revision" to revision), body)
 

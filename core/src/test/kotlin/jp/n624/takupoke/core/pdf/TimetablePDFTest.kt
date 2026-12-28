@@ -69,6 +69,26 @@ private data class ReferencePage(val width: Double, val height: Double, val glyp
 
 class TimetablePDFTest {
     @Test
+    fun notesAreSavedWithoutChangingTheLessonsOrProvenBlanks() {
+        val page = timetable()
+        val plain = parse(page)
+        fun withNote(note: String) = parse(page.copy(glyphs = page.glyphs + text(note, 20.0, 500.0)))
+        val result = withNote("＊ 架空室Q：架空演習室（架空棟2階）")
+        assertEquals(plain.lessons, result.lessons)
+        assertEquals(plain.strictTimetableSlots, result.strictTimetableSlots)
+        assertEquals("架空演習室（架空棟2階）", result.legend?.rooms?.single()?.fullName)
+        val json = jp.n624.takupoke.core.common.storageJson
+        fun reopen(value: PDFAnalysis) = json.decodeFromString(PDFAnalysis.serializer(), json.encodeToString(PDFAnalysis.serializer(), value))
+        assertEquals(result, reopen(result))
+        assertNull(reopen(plain.copy(version = 38)).legend)
+        assertTrue(PDFAnalysis.currentVersion(MaterialKind.timetable) > 38)
+        assertEquals(4, PDFAnalysis.currentVersion(MaterialKind.events))
+        val damaged = withNote("* 架空室Q：" + "架".repeat(81))
+        assertNull(damaged.legend)
+        assertEquals(plain.lessons, damaged.lessons)
+    }
+
+    @Test
     fun invalidPageScopeAndTableLabelsHaveDistinctDiagnostics() {
         val base = timetable()
         fun reject(pages: List<PDFPageLayout>, expected: PDFParseError) {

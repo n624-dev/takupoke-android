@@ -7,8 +7,6 @@ import androidx.compose.ui.test.*
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.account.SignInActivity
 import jp.n624.takupoke.android.testing.*
-import jp.n624.takupoke.core.common.HttpRequest
-import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.MappingError
 import kotlinx.coroutines.runBlocking
@@ -17,9 +15,9 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AccountRecoveryTest : ScreenFlow() {
-    private val titles = listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")
-    private val sources get() = listOf(data.links, data.mappings, data.times, data.syllabus)
-    private val revisions = listOf("links-revision", "mapping-revision", "timetable-times-revision", "syllabus-revision")
+    private val titles = listOf("リンク一覧", "授業時刻", "シラバス")
+    private val sources get() = listOf(data.links, data.times, data.syllabus)
+    private val revisions = listOf("links-revision", "timetable-times-revision", "syllabus-revision")
 
     private fun rows(status: String) {
         val heights = mutableListOf<Float>()
@@ -107,15 +105,15 @@ class AccountRecoveryTest : ScreenFlow() {
         compose.await("tab-home")
         runBlocking { sources.forEach { it.revision() } }
         compose.await("home-update-notice")
-        compose.onNodeWithTag("home-update-notice").assert(shows(tr("名称データ"))).performClick()
+        compose.onNodeWithTag("home-update-notice").assert(shows(tr("授業時刻"))).performClick()
         rows("更新あり")
-        val warning = tr("%@保存済みの対応表を使用します。", tr("認証を完了できませんでした。"))
+        val warning = tr("%@ 保存済みの一覧を表示しています。", tr("認証を完了できませんでした。"))
         failSignIn("更新を確認")
         visible(warning)
         assertEquals(before, sources.map { it.current })
         back()
         compose.tap("tab-settings")
-        tap("リンク・名称・授業時刻")
+        tap("リンク・シラバス・授業時刻")
         failSignIn("更新を確認")
         visible(warning)
         rows("要確認")
@@ -126,7 +124,6 @@ class AccountRecoveryTest : ScreenFlow() {
             compose.onNode(row).performScrollTo().assertIsDisplayed().assertHasNoClickAction()
             visible(when (title) {
                 "リンク一覧" -> tr("%@ 保存済みの一覧を表示しています。", auth)
-                "名称データ" -> warning
                 else -> auth
             })
             back()
@@ -139,7 +136,7 @@ class AccountRecoveryTest : ScreenFlow() {
         rows("要確認")
         compose.onNodeWithText(tr("次へ")).assertIsDisplayed().assertIsEnabled()
         tap("あとで設定")
-        tap("リンク・名称・授業時刻")
+        tap("リンク・シラバス・授業時刻")
         replies.offline = true
         tap("更新を確認")
         waitUntil("revision check fails") { !data.account.busy.value && sources.all { it.state.value.failed } }
@@ -153,7 +150,6 @@ class AccountRecoveryTest : ScreenFlow() {
         rows("要確認")
         val linkFailure = tr("%@ 保存済みの一覧を表示しています。", tr("一覧を取得できませんでした。通信状態を確認して再試行してください。"))
         visible(linkFailure)
-        visible(tr("%@保存済みの対応表を使用します。", tr("名称データを取得できませんでした。")))
         visible(tr("授業時刻を取得できませんでした。"))
         visible(tr("シラバスの科目データを取得できませんでした。"))
         assertEquals(before, sources.map { it.current })
@@ -195,42 +191,17 @@ class AccountRecoveryTest : ScreenFlow() {
         assertFalse(data.serviceStatus.state.value.cache.failed)
     }
 
-    @Test fun invalidArchiveAndFailedWriteKeepInstalledNamesUntilReplacement() {
+    @Test fun reopeningDiscardsOnlyTheRetiredNameData() {
         SampleData.fill(test, documents = false)
+        val store = data.database.school
+        val syllabus = checkNotNull(store.read("syllabus/saved"))
+        store.write("mapping/saved", byteArrayOf(1))
+        store.write("mapping/revision-check", byteArrayOf(2))
+        reopen()
         launch()
-        compose.tap("tab-settings")
-        tap("リンク・名称・授業時刻")
-        compose.tap(hasText(tr("名称データ")) and hasClickAction() and !isToggleable())
-        val model = data.mappings
-        val before = checkNotNull(model.current)
-        val bytes = data.database.school.read("mapping/saved")
-        val revision = SampleData.revision("replacement")
-        val url = "${SampleData.API}/mappings/current"
-        val original = runBlocking { replies.read(HttpRequest(url, emptyMap()), Int.MAX_VALUE) }
-        val headers = original.headers + ("x-mapping-revision" to revision)
-        fun download() = runBlocking {
-            try {
-                model.download("sample", revision, replies)
-            } catch (failure: MappingError) {
-                onMain { model.report(failure) }
-            }
-        }
-        fun retained(reason: String) {
-            download()
-            visible(tr("%@保存済みの対応表を使用します。", tr(reason)))
-            assertEquals(before, model.current)
-            assertArrayEquals(bytes, data.database.school.read("mapping/saved"))
-        }
-        replies.answer(url) { HttpResponse(200, headers, original.body.copyOf(12)) }
-        retained("名称データの形式または整合性を確認できませんでした。")
-        replies.answer(url) { HttpResponse(200, headers, original.body) }
-        rejectWrite("mapping/saved") { retained("名称データを保存できませんでした。") }
-        download()
-        visible(tr("名称データを更新しました。"))
-        assertEquals(revision, model.current?.revision)
-        assertEquals(before.rules, model.current?.rules)
-        assertFalse(model.state.value.failed)
-        assertFalse(bytes.contentEquals(data.database.school.read("mapping/saved")))
+        waitUntil("school data reopened") { data.state.value.readyForCurrentPeriod && data.mappings.state.value.ready }
+        assertTrue(data.database.school.keys("mapping/").isEmpty())
+        assertArrayEquals(syllabus, data.database.school.read("syllabus/saved"))
     }
 
     @Test fun brokenLinksAndPreferencesHaveIndependentRecovery() {

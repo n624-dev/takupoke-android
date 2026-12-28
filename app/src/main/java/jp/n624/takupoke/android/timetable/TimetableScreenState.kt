@@ -109,7 +109,7 @@ class TimetableScreenState(today: LocalDate) {
             selectedClasses = selected,
             allowsRememberedDates = content.includesChanges && update.kind == ScheduleUpdateNotice.Kind.changes && selected.isNotEmpty(),
             international = content.international,
-            mappingRevision = sources.mapping?.archiveSHA256 ?: "no-mapping",
+            mappingRevision = sources.mapping?.revision ?: "no-mapping",
         )?.takeIf { it.monday in content.reachableWeeks(day) }
         week = (target ?: day).monday
         focus = target

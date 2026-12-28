@@ -51,6 +51,22 @@ class SpecialScheduleTest {
 
     private fun parse(page: PDFPageLayout, kind: SpecialScheduleKind = exam) = parse(listOf(page), kind)
 
+    @Test
+    fun bothSpecialTimetablesKeepNotesAndAcceptOldAnalyses() {
+        for ((kind, pages) in listOf(exam to examPages(), examReturn to listOf(returnPageWithSplitCell()))) {
+            val original = parse(pages, kind)
+            val last = pages.last()
+            val noted = parse(pages.dropLast(1) + last.adding("* 架A:架空別室(別棟)", 20.0, last.height - 6), kind)
+            assertEquals(original.lessons, noted.lessons)
+            assertEquals("架空別室（別棟）", noted.legend?.rooms?.single()?.fullName)
+            val json = jp.n624.takupoke.core.common.storageJson
+            assertEquals(noted, json.decodeFromString<SpecialScheduleAnalysis>(json.encodeToString(noted)))
+            val legacy = original.copy(version = 43, legend = null)
+            assertEquals(legacy, json.decodeFromString<SpecialScheduleAnalysis>(json.encodeToString(legacy)))
+            assertTrue(noted.version > legacy.version)
+        }
+    }
+
     private fun failure(pages: List<PDFPageLayout>, kind: SpecialScheduleKind = exam, label: String? = null) =
         assertFailsWith<PDFParseError>(label) { parse(pages, kind) }
 

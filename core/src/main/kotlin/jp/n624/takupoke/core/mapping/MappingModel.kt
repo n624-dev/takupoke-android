@@ -1,66 +1,106 @@
 package jp.n624.takupoke.core.mapping
 
+import java.util.UUID
+import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ScheduleChange
-import jp.n624.takupoke.core.common.DocumentStore
-import jp.n624.takupoke.core.common.HttpNetwork
-import jp.n624.takupoke.core.l10n.tr
-import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
+import jp.n624.takupoke.core.mapping.SchoolNames.ChangeField
+import jp.n624.takupoke.core.mapping.SchoolNames.Lesson
+import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.pdf.PDFLesson
+import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
+import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.TimetableLessonNames
+import jp.n624.takupoke.core.syllabus.SyllabusData
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** Name data (名称データ). */
-class MappingModel(
-    documents: DocumentStore,
-    private val scope: CoroutineScope,
-    network: HttpNetwork,
-    private val baseURL: String = API_BASE_URL,
-    storage: CoroutineDispatcher = Dispatchers.IO,
-) : DistributedDataModel<SavedMapping>(documents, scope, network, "mapping", SavedMapping.serializer(), storage) {
-    private var checkedAtStartup = false
+/** Owned by the application scope on the main thread. The previous result stays visible during a rebuild. */
+class MappingModel(private val scope: CoroutineScope, private val worker: CoroutineDispatcher = Dispatchers.Default) {
+    data class Key(val materials: UUID, val specials: UUID, val syllabus: String?, val schoolYear: Int)
 
-    override val readWarning get() = tr("保存した名称データを読み込めません。学校アカウントで取得し直してください。")
-    override val currentMessage get() = tr("名称データは最新です。")
-    override val updatedMessage get() = tr("名称データを更新しました。")
-
-    override fun installation(value: SavedMapping) = Installation(value.revision, value.fetchedAt)
-
-    override fun validate(value: SavedMapping) {
-        if (!MappingPackage.validRevision(value.revision)) throw MappingError.InvalidPackage()
-        MappingPackage.validate(value.rules, value.schemaVersion)
+    class Source(
+        val key: Key, val timetable: PDFAnalysis?, val changes: ChangeAnalysis?,
+        val specials: List<SpecialScheduleAnalysis>, val syllabus: SyllabusData?,
+    ) {
+        fun input(): SchoolNames.Input {
+            val year = timetable?.schoolYear ?: specials.maxOfOrNull { it.schoolYear } ?: key.schoolYear
+            val active = specials.filter { it.schoolYear == year }
+            fun lessons(kind: SpecialScheduleKind) = active.filter { it.kind == kind }.flatMap { analysis ->
+                analysis.lessons.map { Lesson(it.className, it.subject, it.teacher, it.room) }
+            }
+            val rows = changes?.scheduleRecords.orEmpty().filter { (it.schoolYear ?: year) == year }
+            return SchoolNames.Input(
+                schoolYear = year,
+                weekly = timetable?.lessons.orEmpty().map { Lesson(it.className, it.names.subject, it.names.teacher, it.names.room) },
+                weeklyLegend = timetable?.legend,
+                exam = lessons(SpecialScheduleKind.exam),
+                examLegend = active.lastOrNull { it.kind == SpecialScheduleKind.exam }?.legend,
+                returned = lessons(SpecialScheduleKind.examReturn),
+                returnLegend = active.lastOrNull { it.kind == SpecialScheduleKind.examReturn }?.legend,
+                changes = rows.flatMap {
+                    listOf(
+                        ChangeField(it.displayClassName, it.beforeSubject),
+                        ChangeField(it.displayClassName, it.afterSubject, it.isRoomChange, it.teacher),
+                    )
+                },
+                changeTeachers = rows.map { it.teacher },
+                changeRooms = rows.map { it.room },
+                syllabus = syllabus,
+            )
+        }
     }
 
-    override suspend fun fetchRevision(installed: String?, network: HttpNetwork) =
-        MappingService(network, baseURL).checkRevision(installed)
+    data class State(val current: SchoolNames? = null, val ready: Boolean = false)
+    private val mutableState = MutableStateFlow(State())
+    val state = mutableState.asStateFlow()
+    val current get() = state.value.current
+    private var key: Key? = null
+    private var task: Job? = null
+    private var retired = false
 
-    override suspend fun fetch(token: String, revision: String, network: HttpNetwork) =
-        MappingService(network, baseURL).download(token, revision)
-
-    override fun storageError() = MappingError.Storage()
-
-    override fun description(error: Throwable, checkingRevision: Boolean): String =
-        (error as? MappingError ?: MappingError.Unavailable()).message
-
-    /** A failed check always has the same text. */
-    override fun cause(error: Throwable, checkingRevision: Boolean): String =
-        if (checkingRevision) tr("名称データの更新を確認できませんでした。") else super.cause(error, checkingRevision)
-
-    override fun failureMessage(text: String): String =
-        if (current == null) text else tr("%@保存済みの対応表を使用します。", text)
-
-    /** Once per start, after the saved data was read. */
-    fun checkAtStartup() {
-        if (!state.value.ready || checkedAtStartup || busy) return
-        checkedAtStartup = true
-        scope.launch { check() }
+    fun update(source: Source) {
+        if (retired || key == source.key) return
+        key = source.key
+        task?.cancel()
+        task = scope.launch {
+            val names = withContext(worker) {
+                try {
+                    SchoolNames(source.input()) { ensureActive() }
+                } catch (_: MappingError.InvalidPackage) {
+                    // Too many rules. The source spelling is still usable.
+                    null
+                }
+            }
+            ensureActive()
+            if (key == source.key) mutableState.value = State(names, ready = true)
+        }
     }
 
-    override fun resetForRetention() {
-        super.resetForRetention()
-        checkedAtStartup = false
+    suspend fun waitUntilCurrent() {
+        while (true) {
+            val running = task ?: return
+            running.join()
+            if (running === task) return
+        }
+    }
+
+    fun resetForRetention() {
+        retired = true
+        task?.cancel()
+        task = null
+        key = null
+        mutableState.value = State()
+    }
+
+    fun resumeAfterRetention() {
+        retired = false
     }
 
     fun names(lesson: PDFLesson): TimetableLessonNames = current?.rules?.applying(lesson.names, lesson.className) ?: lesson.names

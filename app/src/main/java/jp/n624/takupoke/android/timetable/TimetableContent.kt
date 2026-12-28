@@ -93,6 +93,12 @@ class TimetableContent(
         sourceIndex = schedule.sourceIndex,
     )
 
+    fun lessonNames(item: TimetableSchedule.SpecialItem): TimetableLessonNames {
+        val lesson = item.lesson
+        val printed = TimetableLessonNames(lesson.subject, lesson.teacher, lesson.room)
+        return rules?.applying(printed, lesson.className, item.kind) ?: printed
+    }
+
     fun lessonNames(lesson: PDFLesson): TimetableLessonNames = rules?.applying(lesson.names, lesson.className) ?: lesson.names
 
     fun changeNames(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)

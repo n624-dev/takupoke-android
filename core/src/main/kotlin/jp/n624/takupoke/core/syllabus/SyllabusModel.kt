@@ -7,7 +7,6 @@ import jp.n624.takupoke.core.mapping.API_BASE_URL
 import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
 import jp.n624.takupoke.core.mapping.MappingError
-import jp.n624.takupoke.core.mapping.MappingPackage
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +27,7 @@ class SyllabusModel(
     override fun storageError() = SyllabusError(SyllabusError.Code.storage)
 
     override fun validate(value: SavedSyllabus) {
-        if (!MappingPackage.validRevision(value.revision)) throw SyllabusError(SyllabusError.Code.storage)
+        if (!MappingRevisionResult.isValidRevision(value.revision)) throw SyllabusError(SyllabusError.Code.storage)
         value.data.validated()
     }
 

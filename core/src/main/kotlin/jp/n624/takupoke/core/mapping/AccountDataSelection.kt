@@ -17,7 +17,7 @@ value class AccountDataSelection(val rawValue: Int) {
     val scope: String
         get() = listOfNotNull(
             "openid",
-            "mapping.read".takeIf { intersects(mappings + times) },
+            "mapping.read".takeIf { intersects(times) },
             "links.read".takeIf { intersects(links + syllabus) },
         ).joinToString(" ")
 
@@ -33,11 +33,10 @@ value class AccountDataSelection(val rawValue: Int) {
         const val STRICT = "urn:takunin:assurance:strict"
 
         val links = AccountDataSelection(1)
-        val mappings = AccountDataSelection(2)
         val times = AccountDataSelection(4)
 
         /** Syllabus subjects, served with the links permission. */
         val syllabus = AccountDataSelection(8)
-        val all = links + mappings + times + syllabus
+        val all = links + times + syllabus
     }
 }

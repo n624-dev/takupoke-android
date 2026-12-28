@@ -3,6 +3,8 @@ package jp.n624.takupoke.core.mapping
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.common.MemoryDocumentStore
+import jp.n624.takupoke.core.times.TimetableTimesModel
+import jp.n624.takupoke.core.times.TimetableTimesError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -70,16 +72,14 @@ class AccountDataModelTest {
     }) = AccountDataModel(backgroundScope, browser, network)
 
     @Test fun oneSignInSuppliesEveryDataSetAndFailuresStayIndependent() = runTest {
-        val mappings = Source()
         val links = Source(failure = MappingError.ChangedDuringDownload())
         val times = Source()
         val syllabus = Source(newer = false)
         val account = account()
-        assertNotNull(account.refresh(mappings, links, times, syllabus)).join()
+        assertNotNull(account.refresh(links, times, syllabus)).join()
         assertEquals(1, signIns.size)
         assertEquals("openid mapping.read links.read", signIns[0]["scope"])
         assertFalse("acr_values" in signIns[0])
-        assertEquals("fictional-token", mappings.token)
         assertEquals("fictional-token", times.token)
         assertIs<MappingError.ChangedDuringDownload>(links.reported)
         assertNull(syllabus.token)
@@ -96,55 +96,55 @@ class AccountDataModelTest {
         var revisionStatus = 200
         network.answer = { request ->
             when (request.path) {
-                "/mapping-revision" -> HttpResponse(revisionStatus, mapOf("ETag" to "\"$fictionalRevision\""))
-                "/mappings/current" -> HttpResponse(status)
+                "/timetable-times-revision" -> HttpResponse(revisionStatus, mapOf("ETag" to "\"$fictionalRevision\""))
+                "/timetable-times" -> HttpResponse(status)
                 else -> issuerAnswer(request)
             }
         }
         val account = account()
-        val model = MappingModel(MemoryDocumentStore(), backgroundScope, network, storage = StandardTestDispatcher(testScheduler))
+        val model = TimetableTimesModel(MemoryDocumentStore(), backgroundScope, network, storage = StandardTestDispatcher(testScheduler))
         suspend fun download() {
-            assertNotNull(account.refresh(model, Source(), Source(), Source(), AccountDataSelection.mappings)).join()
+            assertNotNull(account.refresh(Source(), model, Source(), AccountDataSelection.times)).join()
             assertTrue(model.state.value.failed)
         }
         download()
         assertEquals(1, signIns.size)
         revisionStatus = 403
         download()
-        assertEquals(MappingError.Unavailable().message, model.state.value.message)
+        assertEquals("授業時刻を取得できませんでした。", model.state.value.message)
         revisionStatus = 200
         status = 403
         download()
         assertEquals(1, signIns.size)
-        assertEquals(MappingError.Authentication().message, model.state.value.message)
+        assertEquals(TimetableTimesError.Authentication().message, model.state.value.message)
         status = 401
         download()
         assertEquals(2, signIns.size)
         download()
         assertEquals(3, signIns.size)
-        assertEquals(4, network.requests.count { it.path == "/mappings/current" })
+        assertEquals(4, network.requests.count { it.path == "/timetable-times" })
     }
 
     @Test fun aDifferentScopeOrAFailedSignInIsReportedForEverySelectedDataSet() = runTest {
         grantedScope = "openid mapping.read"
-        val (mappings, links, times, syllabus) = List(4) { Source() }
-        val selection = AccountDataSelection.mappings + AccountDataSelection.links
-        assertNotNull(account().refresh(mappings, links, times, syllabus, selection)).join()
-        assertIs<MappingError.Authentication>(mappings.reported)
+        val (links, times, syllabus) = List(3) { Source() }
+        val selection = AccountDataSelection.times + AccountDataSelection.links
+        assertNotNull(account().refresh(links, times, syllabus, selection)).join()
+        assertIs<MappingError.Authentication>(times.reported)
         assertIs<MappingError.Authentication>(links.reported)
-        assertNull(times.reported)
+        assertNull(syllabus.reported)
     }
 
     @Test fun waitingTooLongAndCancellingAreDifferent() = runTest {
         val waiting = account { _, _ -> awaitCancellation() }
         val timedOut = Source()
-        assertNotNull(waiting.refresh(timedOut, Source(), Source(), Source())).join()
+        assertNotNull(waiting.refresh(timedOut, Source(), Source())).join()
         assertIs<MappingError.AuthenticationTimedOut>(timedOut.reported)
         val cancelled = Source()
-        assertNotNull(waiting.refresh(cancelled, Source(), Source(), Source()))
+        assertNotNull(waiting.refresh(cancelled, Source(), Source()))
         runCurrent()
         assertTrue(waiting.busy.value)
-        assertNull(waiting.refresh(cancelled, Source(), Source(), Source()))
+        assertNull(waiting.refresh(cancelled, Source(), Source()))
         waiting.cancel()
         runCurrent()
         assertFalse(waiting.busy.value)

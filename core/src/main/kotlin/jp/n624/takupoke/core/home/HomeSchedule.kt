@@ -102,7 +102,7 @@ class HomeSchedule(
         is GridBlock.Content.Special -> {
             val lesson = content.item.lesson
             val printed = TimetableLessonNames(lesson.subject, lesson.teacher, lesson.room)
-            presentation.rules?.applying(printed, lesson.className) ?: printed
+            presentation.rules?.applying(printed, lesson.className, content.item.kind) ?: printed
         }
         is GridBlock.Content.Change -> presentation.names(content.change).after
     }

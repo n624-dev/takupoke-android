@@ -15,14 +15,13 @@ import jp.n624.takupoke.core.status.StatusPresentation.Tone
 /** The data sets that come from the school account. */
 data class DistributedEvidence(
     val links: DistributedDataState<*>,
-    val mappings: DistributedDataState<*>,
     val times: DistributedDataState<*>,
     val syllabus: DistributedDataState<*>,
 ) {
     /** In display order, with the displayed names. */
     val all: List<Pair<String, DistributedDataState<*>>>
         get() = listOf(
-            tr("リンク一覧") to links, tr("名称データ") to mappings, tr("授業時刻") to times, tr("シラバス") to syllabus,
+            tr("リンク一覧") to links, tr("授業時刻") to times, tr("シラバス") to syllabus,
         )
 }
 

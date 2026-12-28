@@ -4,7 +4,6 @@ import jp.n624.takupoke.core.common.BoundedHTTPResponse
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpRequest
 import jp.n624.takupoke.core.mapping.API_BASE_URL
-import jp.n624.takupoke.core.mapping.MappingPackage
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import jp.n624.takupoke.core.mapping.MappingService
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +15,7 @@ class SyllabusService(private val network: HttpNetwork, private val baseURL: Str
         MappingService(network, baseURL).checkRevision(installed, "syllabus-revision")
 
     suspend fun download(token: String, revision: String): SavedSyllabus {
-        if (!MappingPackage.validRevision(revision) || token.isEmpty()) throw SyllabusError(SyllabusError.Code.invalidData)
+        if (!MappingRevisionResult.isValidRevision(revision) || token.isEmpty()) throw SyllabusError(SyllabusError.Code.invalidData)
         val request = HttpRequest("$baseURL/syllabus", mapOf("Authorization" to "Bearer $token"))
         val response = BoundedHTTPResponse.read(request, network, SyllabusData.maximumBytes)
         if (response.statusCode == 401 || response.statusCode == 403) throw SyllabusError(SyllabusError.Code.authentication)

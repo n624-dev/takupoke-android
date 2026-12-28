@@ -83,7 +83,7 @@ class SavedFilesFlowTest {
         test.data.database.school.write("sample", byteArrayOf(1))
         LaunchedApp(test).use {
             compose.await(hasText(tr("保存データを削除しました")))
-            compose.onNodeWithText(tr("保存期間が切り替わりました。ファイルの再選択とリンク一覧・名称データ・授業時刻の再取得が必要です。")).assertIsDisplayed()
+            compose.onNodeWithText(tr("保存期間が切り替わりました。ファイルの再選択と授業時刻の再取得が必要です。リンク一覧とシラバスは自動で取得し直します。")).assertIsDisplayed()
             click("あとで")
             compose.await("tab-home")
             compose.onNode(warning).assertDoesNotExist()

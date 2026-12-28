@@ -60,7 +60,7 @@ internal fun ApplicationData.widgetSources(): WidgetSnapshotSources {
     return WidgetSnapshotSources(
         scheduleReady = regular.operation.widgetReady && special.operation.widgetReady,
         countdownsLoaded = cards.storageState != CountdownState.StorageState.unloaded,
-        namesSettled = names.ready || names.failed,
+        namesSettled = names.ready,
         timesSettled = lessonTimes.ready || lessonTimes.failed,
         timetable = regular.library.pdfAnalyses[MaterialKind.timetable.rawValue],
         changes = regular.library.changeAnalysis,

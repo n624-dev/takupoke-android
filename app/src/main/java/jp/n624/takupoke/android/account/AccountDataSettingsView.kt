@@ -28,30 +28,28 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
     val data = LocalApplicationData.current
     val navigator = LocalNavigator.current
     val links by data.links.state.collectAsStateWithLifecycle()
-    val mappings by data.mappings.state.collectAsStateWithLifecycle()
     val times by data.times.state.collectAsStateWithLifecycle()
     val syllabus by data.syllabus.state.collectAsStateWithLifecycle()
     val accountBusy by data.account.busy.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableIntStateOf(AccountDataSelection.all.rawValue) }
 
-    val states = listOf(links, mappings, times, syllabus)
+    val states = listOf(links, times, syllabus)
     val selection = AccountDataSelection(selected)
     val busy = accountBusy || states.any { it.busy }
 
     LaunchedEffect(data) {
-        listOf(data.links, data.mappings, data.times, data.syllabus).forEach { it.loadIfNeeded() }
+        listOf(data.links, data.times, data.syllabus).forEach { it.loadIfNeeded() }
     }
 
     FormScreen(if (setupMode) tr("データを取得") else tr("accountData.navigationTitle")) {
         if (setupMode) {
             Section(tr("学校アカウントで取得する")) {
-                ListRow { Text(tr("リンク一覧・名称データ・授業時刻・シラバスをまとめて取得します。")) }
+                ListRow { Text(tr("リンク一覧とシラバスは自動で取得します。学内限定のデータは、学内ネットワークに接続しているときに取得します。")) }
             }
         }
         Section {
             listOf(
                 tr("リンク一覧") to AccountDataSelection.links,
-                tr("名称データ") to AccountDataSelection.mappings,
                 tr("授業時刻") to AccountDataSelection.times,
                 tr("シラバス") to AccountDataSelection.syllabus,
             ).forEach { (title, item) ->
@@ -65,7 +63,7 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
                     if (selection.permitsSchoolNetwork) {
                         tr("リンク一覧・シラバスだけ取得します。学内ネットワークではMicrosoft認証を省略できます。")
                     } else {
-                        tr("名称データ・授業時刻には学校アカウントでの認証が必要です。選択したデータを1回の認証で取得します。")
+                        tr("授業時刻の取得には、学校アカウントでの認証が必要です。")
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
@@ -80,14 +78,11 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
             ButtonRow(
                 if (states.any { it.current == null }) tr("学校アカウントで取得") else tr("更新を確認"),
                 enabled = !busy && !selection.isEmpty,
-            ) { data.account.refresh(data.mappings, data.links, data.times, data.syllabus, selection) }
+            ) { data.account.refresh(data.links, data.times, data.syllabus, selection) }
         }
         Section(tr("データ")) {
             AcquisitionStatusRow(tr("リンク一覧"), links.acquisitionStatus) {
                 navigator.push("account/links") { LinksDataDetailView() }
-            }
-            AcquisitionStatusRow(tr("名称データ"), mappings.acquisitionStatus) {
-                navigator.push("account/mappings") { MappingSettingsView() }
             }
             AcquisitionStatusRow(tr("授業時刻"), times.acquisitionStatus) {
                 navigator.push("account/times") { TimetableTimesDetailView() }

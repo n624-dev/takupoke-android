@@ -184,14 +184,14 @@ class SettingsRoutesTest {
         open(Locale.JAPAN)
         select("利用中のデータ")
         compose.onNodeWithTag("status-data-summary").assertIsDisplayed()
-        for ((id, title) in listOf("links" to "リンク一覧", "mappings" to "名称データ", "times" to "授業時刻", "syllabus" to "シラバス")) {
+        for ((id, title) in listOf("links" to "リンク一覧", "times" to "授業時刻", "syllabus" to "シラバス")) {
             compose.onNodeWithTag("status-$id").performScrollTo().assertIsEnabled().performClick()
             compose.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading), useUnmergedTree = true)
                 .assertIsDisplayed()
             back()
         }
         val features = mapOf(
-            MonitoredService.api to listOf("events", "links", "mappings", "timetable-times"),
+            MonitoredService.api to listOf("events", "links", "timetable-times"),
             MonitoredService.authentication to listOf("database", "oidc"),
         )
         for ((service, ids) in features) {
@@ -276,7 +276,7 @@ class SettingsRoutesTest {
             "はじめに" to listOf("1. OneDriveを準備する", "2. データを取得する", "3. 時間割ファイルを選ぶ", "4. 学校行事を取得する", "5. クラスを選ぶ"),
             "時間割を見る" to listOf("今日の予定", "週の時間割", "時間割変更", "個人予定"),
             "リンクを使う" to listOf("リンクを開く", "お気に入り・色・非表示"),
-            "更新と通知" to listOf("ファイルと学校行事", "リンク・名称・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
+            "更新と通知" to listOf("ファイルと学校行事", "リンク・シラバス・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
             "困ったとき" to listOf("ファイルが更新されない", "解析に失敗する", "時間割変更の日付がおかしい", "ファイル選択が消えた", "通知が届かない"),
         )
         for ((topic, headings) in topics) {
@@ -390,8 +390,8 @@ class SettingsRoutesTest {
         open(Locale.US, documents = true)
         listOf("ステータス", "データ", "時間割・学習", "アプリ設定", "サポート").forEach(::heading)
         compose.onNode(hasText(tr("初期設定"))).assertHasClickAction()
-        select("リンク・名称・授業時刻")
-        for (name in listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")) {
+        select("リンク・シラバス・授業時刻")
+        for (name in listOf("リンク一覧", "授業時刻", "シラバス")) {
             compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable() and !hasTestTag("tab-links")).assertExists()
         }
         for (name in listOf("最終取得", "件数", "名称対応表")) compose.onNode(hasText(tr(name))).assertDoesNotExist()

@@ -12,16 +12,16 @@ class HomeUpdateNoticeTest {
 
     @Test
     fun `names the data with a newer version in a fixed order`() {
-        assertNull(homeUpdateNotice(same, same, same, same))
-        assertEquals("一覧・シラバスに更新があります", homeUpdateNotice(newer, same, same, newer))
-        assertEquals("一覧・名称データ・授業時刻・シラバスに更新があります", homeUpdateNotice(newer, newer, newer, newer))
+        assertNull(homeUpdateNotice(same, same, same))
+        assertEquals("一覧・シラバスに更新があります", homeUpdateNotice(newer, same, newer))
+        assertEquals("一覧・授業時刻・シラバスに更新があります", homeUpdateNotice(newer, newer, newer))
     }
 
     @Test
     fun `first downloads are not updates on home or in the status list`() {
-        val notice = homeUpdateNotice(notDownloaded, notDownloaded, notDownloaded, notDownloaded)
+        val notice = homeUpdateNotice(notDownloaded, notDownloaded, notDownloaded)
         assertNull(notice)
         assertEquals("未取得", notDownloaded.acquisitionStatus.title)
-        assertEquals("一覧に更新があります", homeUpdateNotice(newer, notDownloaded, notDownloaded, notDownloaded))
+        assertEquals("一覧に更新があります", homeUpdateNotice(newer, notDownloaded, notDownloaded))
     }
 }

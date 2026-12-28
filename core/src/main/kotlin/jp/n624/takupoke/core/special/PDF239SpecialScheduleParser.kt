@@ -5,6 +5,7 @@ import java.time.LocalDate
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.pdf.PDF239Grid
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.RoomLegend
 import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFPageLayout
@@ -94,6 +95,7 @@ object PDF239SpecialScheduleParser {
             dedicatedTimeDate = dedicatedTimeDate, scopes = scopes,
             strictComparisonCoverage = true.takeIf { fullScopeProven && slotCount <= PDF239SchoolParser.maximumRecords },
             consecutiveTimes = periodTimes.consecutive,
+            legend = RoomLegend.read(pages, check),
         )
         if (!analysis.validScopes) {
             throw PDFParseError(Code.ambiguous, stage = Stage.duplicateClass, branch = Branch.b427)

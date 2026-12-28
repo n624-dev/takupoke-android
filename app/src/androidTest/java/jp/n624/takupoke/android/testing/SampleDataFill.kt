@@ -31,7 +31,6 @@ fun SampleData.fill(test: TestData, documents: Boolean = true) {
 
     runBlocking {
         val sources = listOf(
-            data.mappings to "mapping-revision",
             data.links to "links-revision",
             data.times to "timetable-times-revision",
             data.syllabus to "syllabus-revision",

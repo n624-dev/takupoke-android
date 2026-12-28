@@ -49,8 +49,6 @@ data class HomeTodayState(
     /** The events of today's school year are saved. */
     val eventsAvailable: Boolean,
     val materialWarnings: List<String> = emptyList(),
-    /** The saved name data could not be read, so the printed names are shown. */
-    val namesUnavailable: Boolean = false,
     val personalEvents: List<PersonalEventDay.Item> = emptyList(),
 )
 
@@ -119,7 +117,6 @@ private fun ClassRows(group: HomeSchedule.ClassGroup, state: HomeTodayState, sel
     val home = state.home
     GroupTitle(TimetableDisplayText.className(group.name))
     group.missing.forEach { Warning(it) }
-    if (state.namesUnavailable) Warning(tr("名称データを読み込めません。資料に記載された名称で表示しています。"))
     if (group.pending.isNotEmpty()) ListRow { ChangePendingWarning(group.pending, "home-change-pending-targets") }
     group.sharedChanges.forEach { change ->
         val period = TimetableDisplayText.changePeriod(change)
@@ -127,7 +124,7 @@ private fun ClassRows(group: HomeSchedule.ClassGroup, state: HomeTodayState, sel
         ButtonRow(title) { select(home.selection(change)) }
     }
     // The event titles are already shown once above all classes.
-    val confirmedEmpty = group.isEmpty && !state.namesUnavailable && home.schedule.changes != null && state.eventsAvailable
+    val confirmedEmpty = group.isEmpty && home.schedule.changes != null && state.eventsAvailable
     if (confirmedEmpty) {
         val plan = home.schedule.sourceIndex.plan(home.day)
         Status(if (plan.isSupplementary && !plan.isNoClass) tr("補講の登録はありません。") else tr("授業はありません。"))

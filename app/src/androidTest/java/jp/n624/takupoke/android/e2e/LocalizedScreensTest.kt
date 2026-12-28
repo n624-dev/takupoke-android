@@ -217,8 +217,8 @@ class LocalizedScreensTest {
         compose.onNode(shows("架空学校行事")).assertIsDisplayed()
         back()
         back()
-        select("リンク・名称・授業時刻")
-        for (key in listOf("リンク一覧", "名称データ", "授業時刻", "シラバス")) {
+        select("リンク・シラバス・授業時刻")
+        for (key in listOf("リンク一覧", "授業時刻", "シラバス")) {
             select(key)
             title(key)
             compose.onNodeWithText("Last Download").assertExists()

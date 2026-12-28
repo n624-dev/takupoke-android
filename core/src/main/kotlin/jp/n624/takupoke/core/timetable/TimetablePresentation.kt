@@ -68,7 +68,7 @@ class TimetablePresentation(
             slot.specialLessons.map { item ->
                 val printed = TimetableLessonNames(item.lesson.subject, item.lesson.teacher, item.lesson.room)
                 ChangeBaseCandidate(
-                    names = rules?.applying(printed, change.displayClassName) ?: printed,
+                    names = rules?.applying(printed, change.displayClassName, item.kind) ?: printed,
                     source = when (item.kind) {
                         SpecialScheduleKind.exam -> ChangeBaseCandidate.Source.exam
                         SpecialScheduleKind.examReturn -> ChangeBaseCandidate.Source.examReturn

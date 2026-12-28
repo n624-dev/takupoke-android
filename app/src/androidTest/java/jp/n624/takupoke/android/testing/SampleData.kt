@@ -56,7 +56,7 @@ object SampleData {
      * Rows 1_CN, 2_CN and 2_ES. 2_CN has a double lesson, a single lesson, a free period and another
      * double lesson each day; 2_ES has long names and two parallel lessons on Mondays.
      */
-    fun timetablePdf(prefix: String = "架空科目"): ByteArray {
+    fun timetablePdf(prefix: String = "架空科目", note: String? = null): ByteArray {
         val page = SyntheticPage(width = 1760.0, height = 600.0)
         val period = 40.0
         val left = 100.0
@@ -94,6 +94,7 @@ object SampleData {
             }
         }
         page.vertical(right, 100.0, 280.0)
+        if (note != null) page.write(note, 20.0, 500.0)
         return syntheticPdf(page)
     }
 
@@ -266,43 +267,17 @@ object SampleData {
     val favoriteLinks = listOf("sample-2", "sample-5")
 
     fun ScriptedNetwork.addAccountData() {
-        revisionAndBody("mapping-revision", "mappings/current", "X-Mapping-Revision", mappingZip(), "application/zip",
-            mapOf("X-Mapping-Version" to "sample-1"))
         revisionAndBody("links-revision", "links", "X-Links-Revision", linksJson())
         revisionAndBody("timetable-times-revision", "timetable-times", "X-Timetable-Times-Revision", timesJson())
         revisionAndBody("syllabus-revision", "syllabus", "X-Syllabus-Revision", syllabusJson())
     }
 
     private fun ScriptedNetwork.revisionAndBody(
-        revisionPath: String, path: String, header: String, body: ByteArray, type: String = "application/json",
-        extra: Map<String, String> = emptyMap(),
+        revisionPath: String, path: String, header: String, body: ByteArray,
     ) {
         val revision = revision(revisionPath)
         answer("$API/$revisionPath", ByteArray(0), "\"$revision\"")
-        answer("$API/$path", body, "\"${hash(body)}\"", mapOf("Content-Type" to type, header to revision) + extra)
-    }
-
-    private fun mappingZip(): ByteArray {
-        fun JsonArrayBuilder.rule(alias: String, fullName: String) = addJsonObject {
-            put("alias", alias)
-            put("fullName", fullName)
-        }
-        val mappings = buildJsonObject {
-            putJsonArray("subjects") { rule("架空演習3", "架空総合演習") }
-            putJsonArray("teachers") { rule("架空教員F", "架空教員 花子") }
-            putJsonArray("rooms") { rule("架空室F", "架空演習室（架空棟2階）") }
-            putJsonArray("teacherContexts") {}
-        }.toString()
-        val manifest = buildJsonObject {
-            put("schemaVersion", 2)
-            put("version", "sample-1")
-            put("publishedAt", "2026-04-01T00:00:00Z")
-            putJsonObject("mappings") {
-                put("sha256", hash(mappings.encodeToByteArray()))
-                put("bytes", mappings.encodeToByteArray().size)
-            }
-        }.toString()
-        return syntheticZip("manifest.json" to manifest, "mappings.json" to mappings)
+        answer("$API/$path", body, "\"${hash(body)}\"", mapOf("Content-Type" to "application/json", header to revision))
     }
 
     private fun linksJson(): ByteArray {
@@ -365,7 +340,7 @@ object SampleData {
 
     private fun syllabusJson(): ByteArray = bytes(
         buildJsonObject {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
             put("schoolId", 39)
             putJsonArray("departments") {
                 addJsonObject {
@@ -374,6 +349,7 @@ object SampleData {
                     putJsonArray("subjects") {
                         for (weekday in 1..5) addJsonObject {
                             put("subjectCode", "900$weekday")
+                            putJsonArray("teachers") {}
                             put("linkParameter", "subject_code")
                             put("name", subject(weekday))
                             put("category", "専門")
@@ -472,7 +448,7 @@ object SampleData {
         )
         val type = mapOf("Content-Type" to "application/json")
         answer("https://status.n624.jp/index.json") { HttpResponse(200, type, page()) }
-        functional("$API/status", "takupoke-api", listOf("events", "links", "mappings", "timetable-times"), unavailable = "links")
+        functional("$API/status", "takupoke-api", listOf("events", "links", "timetable-times"), unavailable = "links")
         functional("https://takuma-gakunin.n624.jp/status", "takunin", listOf("database", "oidc"))
     }
 

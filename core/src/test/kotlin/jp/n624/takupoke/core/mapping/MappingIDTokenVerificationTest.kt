@@ -107,13 +107,13 @@ class MappingIDTokenVerificationTest {
     }
 
     @Test fun allPrivateResourceCombinationsUseOneAppropriateAuthentication() {
-        // links = 1, mappings = 2, times = 4, syllabus = 8 (served with the links permission).
+        // links = 1, retired = 2, times = 4, syllabus = 8 (served with the links permission).
         for (mask in 0..<16) {
             val selection = AccountDataSelection(mask)
             val linksOnly = mask in listOf(1, 8, 9)
             assertEquals(linksOnly, selection.permitsSchoolNetwork)
             assertEquals(mask and 9 != 0, "links.read" in selection.scope)
-            assertEquals(mask and 6 != 0, "mapping.read" in selection.scope)
+            assertEquals(mask and 4 != 0, "mapping.read" in selection.scope)
             assertTrue(selection.acceptsAssurance("urn:takunin:assurance:strict", listOf("microsoft")))
             assertEquals(linksOnly, selection.acceptsAssurance("urn:takunin:assurance:standard", listOf("school_network")))
             assertFalse(selection.acceptsAssurance("urn:takunin:assurance:standard", listOf("microsoft")))

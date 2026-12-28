@@ -29,7 +29,7 @@ class AppStatusEvidenceTest {
             installed, lastAttemptAt = now, outcome = DistributedRevisionConfirmation.Outcome.adopted,
         ),
     )
-    private val distributed = DistributedEvidence(confirmed, confirmed, confirmed, confirmed)
+    private val distributed = DistributedEvidence(confirmed, confirmed, confirmed)
     private val files =
         FileStatusEvidence(ready = true, failed = false, updates = listOf(DataStatusItem("架空資料", DataUpdateState.confirmed)))
     private val device = DeviceStatusEvidence(NetworkPathState.satisfied, true, 2032, null)

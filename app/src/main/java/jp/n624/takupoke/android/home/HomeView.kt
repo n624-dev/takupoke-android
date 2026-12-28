@@ -84,10 +84,9 @@ private fun UpdateNotice() {
     val app = LocalApplicationData.current
     val navigator = LocalNavigator.current
     val links by app.links.state.collectAsStateWithLifecycle()
-    val mappings by app.mappings.state.collectAsStateWithLifecycle()
     val times by app.times.state.collectAsStateWithLifecycle()
     val syllabus by app.syllabus.state.collectAsStateWithLifecycle()
-    val notice = homeUpdateNotice(links, mappings, times, syllabus) ?: return
+    val notice = homeUpdateNotice(links, times, syllabus) ?: return
     Section {
         NavigationRow(notice, Modifier.testTag("home-update-notice")) { navigator.push("account-data") { AccountDataSettingsView() } }
     }
@@ -133,7 +132,6 @@ private fun Today(
         eventsReady = sources.events.load.ready,
         eventsAvailable = SchoolEventsCoverage(sources.events.savedYears).contains(day),
         materialWarnings = listOf(MaterialKind.timetable, MaterialKind.changes).mapNotNull { sources.materials.scheduleWarning(it, year) },
-        namesUnavailable = sources.mappingFailed && sources.mapping == null,
         personalEvents = personalEvents?.let { personalItems(it, day) }.orEmpty(),
     )
     val actions = HomeTodayActions(
@@ -142,7 +140,6 @@ private fun Today(
             documents.loadMaterials()
             documents.loadSpecials()
             app.schoolEvents.loadIfNeeded()
-            app.mappings.loadIfNeeded()
         },
         retrySpecials = documents.loadSpecials,
         openSpecial = documents.openSpecial,

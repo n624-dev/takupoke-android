@@ -7,7 +7,6 @@ import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinksModel
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import jp.n624.takupoke.core.syllabus.SyllabusModel
 import jp.n624.takupoke.core.times.TimetableTimesModel
@@ -60,7 +59,6 @@ data class StatusCheckState(
 class StatusCheckCenter(
     private val events: SchoolEventsModel,
     private val links: LinksModel,
-    private val mappings: MappingModel,
     private val times: TimetableTimesModel,
     private val syllabus: SyllabusModel,
     private val services: ServiceStatusModel,
@@ -109,7 +107,6 @@ class StatusCheckCenter(
             events.reevaluate()
             coroutineScope {
                 launch { links.refresh(force = true) }
-                launch { mappings.check() }
                 launch { times.check() }
                 launch { syllabus.check() }
             }
@@ -156,7 +153,7 @@ class StatusCheckCenter(
     }
 
     private fun distributed() =
-        DistributedEvidence(links.state.value, mappings.state.value, times.state.value, syllabus.state.value)
+        DistributedEvidence(links.state.value, times.state.value, syllabus.state.value)
 
     private fun eventsLine(year: Int): StatusFileChecks.Result {
         val format = events.saved[year]?.payload?.format?.name ?: "v2"

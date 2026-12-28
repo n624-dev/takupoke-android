@@ -4,7 +4,7 @@ import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
@@ -39,8 +39,7 @@ data class TimetableSources(
         ready = false, busy = false, failed = false, sources = emptyMap(), records = emptyMap(),
     ),
     val events: EventsSource = EventsSource(),
-    val mapping: SavedMapping? = null,
-    val mappingFailed: Boolean = false,
+    val mapping: SchoolNames? = null,
     val times: SavedTimetableTimes? = null,
     /** The saved data belongs to the current half of the school year. */
     val readyForCurrentPeriod: Boolean = true,

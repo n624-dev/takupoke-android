@@ -2,6 +2,8 @@ package jp.n624.takupoke.core.mapping
 
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.pdf.PDFLesson
+import jp.n624.takupoke.core.pdf.RoomLegend
+import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -9,7 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import java.text.Normalizer
 
-/** Name data. Only the four rule lists are stored and compared; the indexes are rebuilt from them. */
+/** Name data. Indexes are rebuilt from the rules. */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MappingRules(
@@ -17,6 +19,9 @@ data class MappingRules(
     val teachers: List<MappingRule>,
     val rooms: List<MappingRule>,
     @EncodeDefault val teacherContexts: List<TeacherContextRule> = emptyList(),
+    val returnRooms: List<MappingRule> = emptyList(),
+    val schoolYear: Int? = null,
+    val electives: List<RoomLegend.Elective> = emptyList(),
 ) {
     enum class MetadataKind { teacher, room }
 
@@ -36,7 +41,7 @@ data class MappingRules(
     }
 
     init {
-        if (subjects.size + teachers.size + rooms.size + teacherContexts.size > MAXIMUM_RULE_COUNT) {
+        if (subjects.size + teachers.size + rooms.size + teacherContexts.size + returnRooms.size > MAXIMUM_RULE_COUNT) {
             throw MappingError.InvalidPackage()
         }
     }
@@ -44,6 +49,8 @@ data class MappingRules(
     @Transient private val subjectsByAlias = AliasIndex(subjects)
 
     @Transient private val teachersByAlias = AliasIndex(teachers)
+
+    @Transient private val returnRoomsByAlias = AliasIndex(returnRooms)
 
     @Transient private val roomsByAlias = AliasIndex(rooms)
 
@@ -64,10 +71,15 @@ data class MappingRules(
         TeacherContextKey(comparable(it.alias), comparable(it.subject), it.className, it.schoolYear)
     }
 
-    fun applying(names: TimetableLessonNames, className: String): TimetableLessonNames = names.copy(
+    fun applying(
+        names: TimetableLessonNames, className: String, special: SpecialScheduleKind? = null, year: Int? = schoolYear,
+    ): TimetableLessonNames = names.copy(
         subjectFullName = subjectsByAlias.match(names.subject, className) ?: names.subjectFullName,
-        teacherFullName = metadataName(names.teacher, MetadataKind.teacher) ?: names.teacherFullName,
-        roomFullName = metadataName(names.room, MetadataKind.room) ?: names.roomFullName,
+        teacherFullName = metadataName(names.teacher, MetadataKind.teacher) {
+            contextualTeacher(it, names.subject, className, year)
+        } ?: names.teacherFullName,
+        roomFullName = (if (special == SpecialScheduleKind.examReturn) returnRoomsByAlias.match(names.room, null) else null)
+            ?: metadataName(names.room, MetadataKind.room) ?: names.roomFullName,
     )
 
     /**
@@ -117,8 +129,11 @@ data class MappingRules(
 
     /** Keeps the source separators and unregistered names. Whole-field aliases precede splitting a list of names. */
     fun metadataName(source: String, kind: MetadataKind, contextual: (String) -> String? = { null }): String? {
-        resolve(source, kind, contextual)?.let { return it }
-        val fields = metadataFields(source)
+        val fields = SchoolNameMatching.fields(source)
+        // Locally observed teacher spellings only confirm a suffix. Resolve each member in its own lesson.
+        if (kind != MetadataKind.teacher || schoolYear == null || fields.size == 1) {
+            resolve(source, kind, contextual)?.let { return it }
+        }
         if (fields.size < 2) return null
         var resolved = false
         val result = fields.joinToString("") { (value, separator) ->
@@ -135,37 +150,22 @@ data class MappingRules(
      */
     fun confirmsMetadata(source: String, kind: MetadataKind, contextual: (String) -> String? = { null }): Boolean {
         if (resolve(source, kind, contextual) != null) return true
-        val fields = metadataFields(source)
+        val fields = SchoolNameMatching.fields(source)
         return fields.size > 1 && fields.all { (value, _) -> resolve(value, kind, contextual) != null }
     }
 
     private fun resolve(value: String, kind: MetadataKind, contextual: (String) -> String?): String? {
         val index = if (kind == MetadataKind.teacher) teachersByAlias else roomsByAlias
-        return contextual(value.trim()) ?: index.match(value, className = null)
-    }
-
-    /** The members of a comma-separated field, each with the separator after it. */
-    private fun metadataFields(source: String): List<Pair<String, String>> = buildList {
-        var start = 0
-        var depth = 0
-        source.forEachIndexed { index, character ->
-            when (character) {
-                '(', '（' -> depth += 1
-                ')', '）' -> depth = maxOf(0, depth - 1)
-                ',', '，', '、' -> if (depth == 0) {
-                    add(source.substring(start, index) to character.toString())
-                    start = index + 1
-                }
-            }
-        }
-        add(source.substring(start) to "")
+        contextual(value.trim())?.let { return it }
+        val match = index.match(value, className = null) ?: return null
+        return if (kind == MetadataKind.teacher && schoolYear != null) value.trim() else match
     }
 
     companion object {
         const val MAXIMUM_RULE_COUNT = 10_000
         internal const val INTERNATIONAL_PREFIX = "留 "
 
-        /** No name data: used to read a 教室変更 row before the mapping is installed. */
+        /** No name data: used to read a 教室変更 row before names are ready. */
         val empty = MappingRules(emptyList(), emptyList(), emptyList())
 
         fun comparable(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC).trim()

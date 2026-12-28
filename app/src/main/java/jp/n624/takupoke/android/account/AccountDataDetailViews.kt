@@ -43,7 +43,6 @@ import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.SyllabusLinkPolicy
 import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedDataState
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.status.StatusPresentation
 
 /** [title] with the symbol of [status]; TalkBack reads the state's name. */
@@ -86,20 +85,6 @@ private fun DownloadSection(acquiredAt: Instant, count: Int, version: String? = 
     if (version != null) LabeledContent(tr("バージョン"), version)
     LabeledContent(tr("最終取得"), JapaneseDateDisplay.dateTime(acquiredAt))
     LabeledContent(tr("件数"), tr("%lld件", count))
-}
-
-@Composable
-fun MappingSettingsView(model: MappingModel = LocalApplicationData.current.mappings) {
-    val state by model.state.collectAsStateWithLifecycle()
-    val accountBusy by LocalApplicationData.current.account.busy.collectAsStateWithLifecycle()
-    FormScreen(tr("名称データ")) {
-        StateSection(tr("名称データ"), state, model, checking = state.busy || accountBusy)
-        state.current?.let { saved ->
-            val rules = saved.rules
-            val count = rules.subjects.size + rules.teachers.size + rules.rooms.size + rules.teacherContexts.size
-            DownloadSection(saved.fetchedAt, count, saved.version)
-        }
-    }
 }
 
 @Composable

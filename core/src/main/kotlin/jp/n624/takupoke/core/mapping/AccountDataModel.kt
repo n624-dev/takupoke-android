@@ -30,15 +30,13 @@ class AccountDataModel(
 
     /** The returned job belongs to the app, not to the screen that started it. Null when nothing was started. */
     fun refresh(
-        mappings: AccountDataSource,
         links: AccountDataSource,
         times: AccountDataSource,
         syllabus: AccountDataSource,
         selection: AccountDataSelection = AccountDataSelection.all,
     ): Job? {
-        if (!selection.isValid || busy.value || mappings.busy || times.busy || syllabus.busy) return null
+        if (!selection.isValid || busy.value || times.busy || syllabus.busy) return null
         val selected = listOf(
-            AccountDataSelection.mappings to mappings,
             AccountDataSelection.links to links,
             AccountDataSelection.times to times,
             AccountDataSelection.syllabus to syllabus,

@@ -53,7 +53,6 @@ import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.iso8601
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.special.TimetableDisplayText
-import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock
 import kotlin.math.roundToInt
@@ -391,7 +390,7 @@ internal fun cardLabel(card: TimetableSchedule.DayCard, day: LocalDate, content:
     var kind: String? = null
     val names = when (val shown = block.content) {
         is GridBlock.Content.Normal -> content.lessonNames(shown.lesson)
-        is GridBlock.Content.Special -> shown.item.lesson.let { TimetableLessonNames(it.subject, it.teacher, it.room) }
+        is GridBlock.Content.Special -> content.lessonNames(shown.item)
         is GridBlock.Content.Change -> {
             val named = TimetableDisplayText.changeKind(shown.change).ifEmpty { tr("授業・行事") }
             kind = if (shown.change.retainedFrom == null) named else tr("前回結果の%@", named)

@@ -34,6 +34,7 @@ import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.materials.FileCheckCenter
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
 import jp.n624.takupoke.core.materials.FileServices
+import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialsModel
 import jp.n624.takupoke.core.materials.ScopedMaterialSelection
 import jp.n624.takupoke.core.materials.SpecialSchedulesModel
@@ -101,7 +102,7 @@ class ApplicationData(
 
     private val legacy = LegacyData(context)
 
-    val mappings = MappingModel(database.school, scope, network)
+    val mappings = MappingModel(scope)
     val times = TimetableTimesModel(database.school, scope, network)
     val links = LinksModel(database.school, preferences, scope, network)
     val syllabus = SyllabusModel(database.school, scope, network)
@@ -205,6 +206,9 @@ class ApplicationData(
                 listOf(it.records, it.sources, it.ready, it.operation.countdownReady, it.operation.documentFailed)
             }.distinctUntilChanged(),
         )
+        scope.launch {
+            merge(materials.state, specialSchedules.state, syllabus.state, state).collect { updateNames() }
+        }
         val names = mappings.state.map { it.current }.distinctUntilChanged()
         val events = schoolEvents.state.map { listOf(it.saved, it.sourcePresentationRevision, it.ready, it.failed) }.distinctUntilChanged()
 
@@ -243,7 +247,23 @@ class ApplicationData(
         if (readyForCurrentPeriod || state.value.retentionFailure) countdown.update(homeClock.currentDate)
     }
 
+    private fun updateNames() {
+        val period = state.value.loadedPeriod ?: return
+        val regular = materials.state.value
+        val special = specialSchedules.state.value
+        val saved = syllabus.current
+        mappings.update(
+            MappingModel.Source(
+                MappingModel.Key(regular.scheduleGeneration, special.scheduleGeneration, saved?.revision, period.schoolYear),
+                regular.library.pdfAnalyses[MaterialKind.timetable.rawValue], regular.library.changeAnalysis,
+                special.scheduleAnalyses, saved?.data,
+            ),
+        )
+    }
+
     private suspend fun checkNotifications() {
+        updateNames()
+        mappings.waitUntilCurrent()
         val period = state.value.loadedPeriod
         if (!readyForCurrentPeriod || period == null) return
         val special = specialSchedules.state.value
@@ -273,6 +293,9 @@ class ApplicationData(
             }
             if (!canPublishWidgetSnapshot) return@launch
             if (personalEvents.showsInWidgets) personalEvents.prepareWidgetEvents(WidgetSnapshotBuilder.weeks(homeClock.currentDate))
+            if (!canPublishWidgetSnapshot) return@launch
+            updateNames()
+            mappings.waitUntilCurrent()
             if (!canPublishWidgetSnapshot) return@launch
             val outcome = widgetSnapshot()
             WidgetSnapshotStore.publish(outcome) { canPublishWidgetSnapshot && widgetSnapshot() == outcome }
@@ -349,7 +372,10 @@ class ApplicationData(
             // Once the marker requires a switch, finish retiring the old data before another opening.
             withContext(NonCancellable) { switchPeriod(retention, installed, period, invalid) }
         }
-        withContext(Dispatchers.IO) { legacy.importAccountData(database.school) }
+        withContext(Dispatchers.IO) {
+            database.school.removeAll("mapping/")
+            legacy.importAccountData(database.school)
+        }
         materials.resumeAfterRetention()
         specialSchedules.resumeAfterRetention()
         projections.resume()
@@ -443,11 +469,11 @@ class ApplicationData(
         if (!prepare() || !foreground) return
         mutableState.update { it.copy(foregroundPeriodVerified = true) }
         resumeAccountData()
-        // These read on their own queues, alongside the saved names and times.
+        // These read on their own queues, alongside the syllabus and times.
         materials.loadAutomatically()
         specialSchedules.loadAutomatically()
         if (!mappings.state.value.ready || !schoolEvents.ready || !times.state.value.ready || !syllabus.state.value.ready) {
-            // Keep the loading row until the timetable can use the saved names and times.
+            // Keep the loading row until the timetable can use the names and times.
             if (opening) mutableState.update { it.copy(ready = false) }
             val started = generation
             loadSavedData()
@@ -461,7 +487,6 @@ class ApplicationData(
         updateCountdown()
         checkNotifications()
         scheduleWidgetSnapshot()
-        mappings.checkAtStartup()
         if (foreground) setFileMonitoring(true)
         if (!account.busy.value) {
             coroutineScope {
@@ -481,15 +506,15 @@ class ApplicationData(
     }
 
     private suspend fun loadSavedData() {
-        mappings.loadIfNeeded()
         schoolEvents.loadIfNeeded()
         times.loadIfNeeded()
         syllabus.loadIfNeeded()
         links.loadIfNeeded()
-        mappings.waitForLoad()
         schoolEvents.waitForLoad()
         times.waitForLoad()
         syllabus.waitForLoad()
+        updateNames()
+        mappings.waitUntilCurrent()
     }
 
     private fun setFileMonitoring(active: Boolean) {
@@ -538,12 +563,16 @@ class ApplicationData(
                 add(async { schoolEvents.refreshInBackground() })
                 if (!account.busy.value) {
                     add(async { links.refresh() })
-                    add(async { mappings.check() })
                     add(async { times.check() })
                     add(async { syllabus.check() })
                 }
             }.awaitAll()
         }
+        if (started !== generation || state.value.loadedPeriod != SchoolDataPeriod.current()) return true
+        syllabus.loadIfNeeded()
+        syllabus.waitForLoad()
+        updateNames()
+        mappings.waitUntilCurrent()
         if (started !== generation || state.value.loadedPeriod != SchoolDataPeriod.current()) return true
         if (opening) mutableState.update { it.copy(ready = true) }
         updateCountdown()

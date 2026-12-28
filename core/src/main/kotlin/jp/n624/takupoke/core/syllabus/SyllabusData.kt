@@ -5,13 +5,14 @@ import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkText
 import jp.n624.takupoke.core.links.SyllabusLinkPolicy
 import jp.n624.takupoke.core.mapping.MappingRules
+import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
 import java.net.URI
 import java.time.Instant
 
 /**
  * Subjects of the public syllabus site per department and opening year. The data is distributed
- * behind the links permission and holds no teachers.
+ * with the teachers listed for each subject.
  */
 @Serializable
 data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departments: List<Department>) {
@@ -25,6 +26,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         val grades: List<Int>,
         val quarters: List<String>,
         val linkYear: Int,
+        @Required val teachers: List<String> = emptyList(),
     )
 
     @Serializable
@@ -33,7 +35,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
     }
 
     fun validated(): SyllabusData {
-        val valid = schemaVersion == 1 && schoolId > 0 && departments.size <= 100 &&
+        val valid = schemaVersion == 2 && schoolId > 0 && departments.size <= 100 &&
             departments.distinctBy { it.key }.size == departments.size &&
             departments.sumOf { it.subjects.size } <= 5000 &&
             departments.all { department -> isValid(department) && department.subjects.all { isValid(it) } }
@@ -49,6 +51,8 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         val quarters = subject.quarters.map { quarterNames.indexOf(it) }
         return LinkText.isID(subject.subjectCode, 32) && subject.linkParameter in linkParameters &&
             validText(subject.name, 200) && validText(subject.category, 40) && validText(subject.requirement, 40) &&
+            subject.teachers.size <= 30 && subject.teachers.distinct().size == subject.teachers.size &&
+            subject.teachers.all { validText(it, 80) } &&
             subject.linkYear in years &&
             subject.grades.isNotEmpty() && subject.grades.all { it in 1..5 } && ascending(subject.grades) &&
             -1 !in quarters && ascending(quarters)
