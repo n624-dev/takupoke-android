@@ -22,16 +22,22 @@ class SetupResumeTest : ScreenFlow() {
         assertEquals(index, data.preferences.setupStep.value)
     }
 
+    /** The decision is an effect of the screen, so the screen has to run once the saved data is loaded. */
+    private fun setupDecided() {
+        waitUntil("saved data after restart") {
+            data.materials.state.value.ready && data.specialSchedules.state.value.ready &&
+                data.links.state.value.ready && data.mappings.state.value.ready
+        }
+        compose.waitForIdle()
+    }
+
     private fun staysClosed() {
         compose.await("home")
         assertFalse(data.preferences.setupOpen)
         reopen()
         launch()
         compose.await("home")
-        waitUntil("setup decision after restart") {
-            data.materials.state.value.ready && data.specialSchedules.state.value.ready &&
-                data.links.state.value.ready && data.mappings.state.value.ready
-        }
+        setupDecided()
         compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
         assertTrue(data.preferences.setupPresented.value)
         assertFalse(data.preferences.setupOpen)
@@ -169,7 +175,10 @@ class SetupResumeTest : ScreenFlow() {
         onMain { data.preferences.setupPresented.clear() }
         reopen()
         launch()
-        waitUntil("existing data skips first setup") { data.preferences.setupPresented.value }
+        compose.await("home")
+        setupDecided()
+        compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
+        assertTrue(data.preferences.setupPresented.value)
         staysClosed()
     }
 
