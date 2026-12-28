@@ -18,13 +18,13 @@ class SetupResumeTest : ScreenFlow() {
         val position = hasText("${index + 1} / 4")
         compose.await(position)
         compose.onNode(position).assertIsDisplayed()
-        assertTrue(data.preferences.setupStep.isSet)
+        assertTrue(data.preferences.setupOpen)
         assertEquals(index, data.preferences.setupStep.value)
     }
 
     private fun staysClosed() {
         compose.await("home")
-        assertFalse(data.preferences.setupStep.isSet)
+        assertFalse(data.preferences.setupOpen)
         reopen()
         launch()
         compose.await("home")
@@ -34,7 +34,7 @@ class SetupResumeTest : ScreenFlow() {
         }
         compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
         assertTrue(data.preferences.setupPresented.value)
-        assertFalse(data.preferences.setupStep.isSet)
+        assertFalse(data.preferences.setupOpen)
     }
 
     @Test fun savingDataDuringFirstSetupDoesNotEndIt() {
@@ -46,7 +46,7 @@ class SetupResumeTest : ScreenFlow() {
         reopen()
         launch()
         step(1)
-        assertNotNull(data.links.state.value.current)
+        waitUntil("saved links") { data.links.state.value.current != null }
         compose.await("material-row-timetable")
         tap("あとで設定")
         staysClosed()
@@ -132,13 +132,13 @@ class SetupResumeTest : ScreenFlow() {
             tap("あとで設定")
             compose.await("events-year")
             compose.onNodeWithTag("tab-settings").assertIsSelected()
-            assertFalse(data.preferences.setupStep.isSet)
+            assertFalse(data.preferences.setupOpen)
         }
     }
 
     @Test fun unreadableFilesDoNotHoldTheSetupBack() {
         SampleData.fill(test)
-        onMain { data.preferences.setupStep.value = 2 }
+        onMain { data.preferences.openSetup(2) }
         reopen()
         File(File(root, "SchoolMaterials"), "library.json").writeText("broken")
         LaunchedApp(test, WidgetDestination.intent(targetContext, WidgetKind.schoolEvents)).use {
@@ -147,14 +147,14 @@ class SetupResumeTest : ScreenFlow() {
             step(2)
             tap("あとで設定")
             compose.await("events-year")
-            assertFalse(data.preferences.setupStep.isSet)
+            assertFalse(data.preferences.setupOpen)
         }
     }
 
     @Test fun invalidSavedStepStartsSafelyOnTheFirstPage() {
         onMain {
             data.preferences.setupPresented.value = true
-            data.preferences.setupStep.value = Int.MAX_VALUE
+            data.preferences.openSetup(Int.MAX_VALUE)
         }
         reopen()
         launch()
@@ -175,15 +175,16 @@ class SetupResumeTest : ScreenFlow() {
 
     private fun expiredSetup() {
         SampleData.fill(test, documents = false)
-        onMain { data.preferences.setupStep.value = 2 }
+        val expired = SchoolDataPeriod(SampleData.today.minusMonths(6))
+        onMain { data.preferences.openSetup(2, expired) }
         File(root, "school-data-period.json").writeText(
-            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+            Json.encodeToString(SchoolDataPeriod.serializer(), expired),
         )
         reopen()
         launch()
         compose.await(shows(tr("保存データを削除しました")))
         compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
-        assertFalse(data.preferences.setupStep.isSet)
+        assertFalse(data.preferences.setupOpen)
     }
 
     @Test fun laterAfterRetentionDiscardsSetup() {

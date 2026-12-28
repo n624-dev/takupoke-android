@@ -68,7 +68,7 @@ fun SettingsView(destinations: SettingsDestinations) {
                 }
                 navigator.push("settings/setup", close) { SetupView(destinations, setup, finish = navigator::pop) }
                 // After the push: a double tap closes only the duplicate.
-                data.preferences.setupStep.value = 0
+                data.preferences.openSetup()
             }
             NavigationRow(tr("使い方")) { navigator.push("settings/help") { UsageHelpView() } }
             NavigationRow(tr("このアプリについて")) { navigator.push("settings/about") { AboutView() } }

@@ -91,7 +91,7 @@ fun ContentView(navigation: AppNavigation) {
     }
     Setup(navigation, data, ready, state.retentionNotice)
     // A setup about to be restored holds the destinations too.
-    val pendingSetup = !navigation.setupChecked && data.preferences.setupStep.isSet
+    val pendingSetup = !navigation.setupChecked && data.preferences.setupOpen
     OpenedDestinations(navigation, data, ready && !state.retentionNotice && !pendingSetup)
     Alerts(data, state)
 }
@@ -266,15 +266,15 @@ private fun Setup(navigation: AppNavigation, data: ApplicationData, ready: Boole
     LaunchedEffect(ready, retentionNotice) {
         if (!ready || retentionNotice || navigation.setupChecked) return@LaunchedEffect
         navigation.setupChecked = true
-        if (data.preferences.setupStep.isSet) navigation.showingSetup = true
+        if (data.preferences.setupOpen) navigation.showingSetup = true
     }
     LaunchedEffect(loaded, retentionNotice, presented) {
         // A saved step here belongs to a setup that is already open, in Settings or above the tabs.
-        if (!loaded || retentionNotice || presented || data.preferences.setupStep.isSet) return@LaunchedEffect
+        if (!loaded || retentionNotice || presented || data.preferences.setupOpen) return@LaunchedEffect
         val hasFiles = materials.record(MaterialKind.timetable) != null || materials.record(MaterialKind.changes) != null ||
             specials.sources.isNotEmpty() || data.importsDocuments
         if (!hasFiles && links.current == null && names.current == null) {
-            data.preferences.setupStep.value = 0
+            data.preferences.openSetup()
             navigation.showingSetup = true
         } else data.preferences.setupPresented.value = true
     }
@@ -332,7 +332,7 @@ private fun Alerts(data: ApplicationData, state: ApplicationState) {
             text = { Text(tr("保存期間が切り替わりました。ファイルの再選択とリンク一覧・名称データ・授業時刻の再取得が必要です。")) },
             confirmButton = {
                 TextButton({
-                    data.preferences.setupStep.value = 0
+                    data.preferences.openSetup()
                     data.dismissRetentionNotice()
                 }) { Text(tr("設定する")) }
             },
