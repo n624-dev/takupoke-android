@@ -18,6 +18,8 @@ enum class AppTab { home, links, timetable, settings }
 class AppNavigation : ViewModel() {
     var selected by mutableStateOf(AppTab.home)
         private set
+    // The Settings stack survives rotation. Only a new navigation needs to resume from preferences.
+    var setupChecked by mutableStateOf(false)
     var showingSetup by mutableStateOf(false)
     val setup = Navigator()
     var todayRequest by mutableStateOf(false)
@@ -33,6 +35,7 @@ class AppNavigation : ViewModel() {
         navigators.values.forEach { it.popToRoot() }
         updateRequest = null
         todayRequest = false
+        setupChecked = false
         showingSetup = false
         schoolDataGeneration = generation
     }
@@ -40,7 +43,7 @@ class AppNavigation : ViewModel() {
     fun navigator(tab: AppTab): Navigator = navigators.getValue(tab)
 
     override fun onCleared() {
-        navigators.values.forEach { it.popToRoot() }
+        navigators.values.forEach { it.release() }
         setup.popToRoot()
     }
 

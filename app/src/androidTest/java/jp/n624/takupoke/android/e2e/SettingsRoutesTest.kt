@@ -333,6 +333,37 @@ class SettingsRoutesTest {
         }
     }
 
+    private fun oneDriveInstructions(locale: Locale, vararg instructions: String) {
+        open(locale)
+        select("初期設定")
+        compose.onNode(hasText(tr("次へ"))).performClick()
+        select("OneDriveの準備")
+        heading("1. OneDriveを準備する")
+        val rows = instructions.map { compose.onNode(hasText(it)) }
+        val positions = rows.map { it.fetchSemanticsNode().positionInRoot.y }
+        assertTrue(positions.zipWithNext().all { (first, second) -> first < second })
+        for (row in rows) row.performScrollTo().assertIsDisplayed()
+        heading("2. データを取得する")
+        back()
+        compose.onNode(hasText("2 / 4")).assertIsDisplayed()
+    }
+
+    @Test fun oneDriveInstructionsFromSetupInJapanese() = oneDriveInstructions(
+        Locale.JAPAN,
+        "一覧タブの「デンパポータル ファイル一覧」を開き、学校アカウントでサインインします。一覧がまだない場合は、先に「2. データを取得する」を行います。",
+        "「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。",
+        "OneDriveアプリを開き、学校アカウントでサインインします。",
+        "追加したフォルダー内の対象ファイルの「⋯」から「オフラインで使用可能にする」を選びます。ダウンロードが完了するまで待ってください。",
+    )
+
+    @Test fun oneDriveInstructionsFromSetupInEnglish() = oneDriveInstructions(
+        Locale.US,
+        "On the Links tab, open “デンパポータル ファイル一覧” and sign in with your school account. If the list isn’t available yet, follow “2. Download Data” first.",
+        "Select “⋯” to the right of “Documents”, then choose “Add shortcut to OneDrive”. You can save it in either “Shortcuts” or “My files”.",
+        "Open the OneDrive app and sign in with your school account.",
+        "In the folder you added, tap “⋯” next to each file you need and select “Make available offline”. Wait for the downloads to finish.",
+    )
+
     @Test fun setupCanBeSkippedAfterAllFourSteps() {
         open(Locale.US, documents = true)
         select("初期設定")

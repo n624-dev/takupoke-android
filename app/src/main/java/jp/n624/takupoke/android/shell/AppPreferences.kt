@@ -75,6 +75,8 @@ class AppPreferences private constructor(
     val linkOpeningMode: Preference<String> = string("linkOpeningMode", "inApp")
     val syllabusDepartmentID: Preference<String> = string("syllabusDepartmentID")
     val setupPresented: Preference<Boolean> = boolean("setupPresented")
+    /** Presence means setup is open, including on its first page (zero). */
+    val setupStep: Preference<Int> = int("setupStep")
     val notificationsSetupCompleted: Preference<Boolean> = boolean("notificationsSetupCompleted")
     val notifyScheduleChanges: Preference<Boolean> = boolean("notifyScheduleChanges")
     val notifySpecialSchedules: Preference<Boolean> = boolean("notifySpecialSchedules")

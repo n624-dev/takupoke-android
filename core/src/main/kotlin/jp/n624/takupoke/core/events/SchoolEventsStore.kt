@@ -89,7 +89,7 @@ class SchoolEventsStore(private val root: Path, private val check: () -> Unit = 
     }
 
     fun save(
-        payload: SchoolEventsPayload, apiETag: String? = null, fetchedAt: Instant = Instant.now(),
+        payload: SchoolEventsPayload, apiETag: String? = null, fetchedAt: Instant? = Instant.now(),
         responseDataVersion: String? = null, lastEventsCheckedAt: Instant? = null,
     ) = save(SavedSchoolEvents(fetchedAt, payload, apiETag, responseDataVersion, lastEventsCheckedAt))
 
@@ -242,7 +242,7 @@ class LegacySchoolEvents(private val rows: () -> Map<String, String>) {
             store.save(
                 payload,
                 apiETag = values["events-etag:$year"]?.takeIf(SchoolEventsResponse::validETag),
-                fetchedAt = time(values["events-fetched:$year"]) ?: checked ?: Instant.EPOCH,
+                fetchedAt = time(values["events-fetched:$year"]),
                 lastEventsCheckedAt = checked,
             )
         }

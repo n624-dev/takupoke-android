@@ -201,7 +201,7 @@ private fun ResultSummary(model: SchoolEventsModel, year: Int, saved: SavedSchoo
         LabeledContent(tr("年度の期間"), JapaneseDateDisplay.period(start, end), Modifier.testTag("events-school-year-range"))
     }
     LabeledContent(tr("件数"), tr("%lld件", payload.identifiedEvents?.size ?: payload.events.size))
-    LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(saved.fetchedAt))
+    saved.fetchedAt?.let { LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(it)) }
     saved.lastEventsCheckedAt?.let { LabeledContent(tr("行事データの更新確認"), JapaneseDateDisplay.dateTime(it)) }
     sourcePresentation(model, year)?.let { status ->
         ListRow { Caption(status.message) }

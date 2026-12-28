@@ -68,6 +68,15 @@ class Navigator {
     fun popToRoot() {
         while (canPop) pop()
     }
+
+    /** True once the activity has ended: its screens are released, but the user did not leave them. */
+    internal var released = false
+        private set
+
+    internal fun release() {
+        released = true
+        popToRoot()
+    }
 }
 
 val LocalNavigator = staticCompositionLocalOf<Navigator> { error("No navigator") }

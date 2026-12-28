@@ -34,6 +34,43 @@ class SchoolEventsModelTest {
     private fun TestScope.fixture(dispatcher: TestDispatcher = StandardTestDispatcher(testScheduler)) =
         SchoolEventsFixture(this, Files.createTempDirectory(root, "case"), dispatcher)
 
+    @Test fun unknownUpdatesSurvive304AndIdentical200UntilContentChanges() = runTest {
+        val f = fixture()
+        val original = f.store.loadAll().mapValues { it.value.copy(fetchedAt = null) }
+        original.values.forEach { f.store.save(it) }
+        f.model = f.loaded()
+        val analysis = assertNotNull(f.model.analysis)
+        assertEquals(Instant.EPOCH, analysis.parsedAt)
+        assertEquals(2032, analysis.schoolYear)
+        assertEquals(original.values.flatMap { it.payload.projectedEvents }, analysis.events)
+        assertTrue(analysis.lessons.isEmpty())
+        val generation = f.model.scheduleGeneration
+        for (forceBody in listOf(false, true)) {
+            f.network.bypassNotModified = forceBody
+            f.advanceTime(3600)
+            f.fetch(2032)
+            assertEquals(original.getValue(2032).apiETag, f.network.bodyValidators.last())
+            val saved = f.store.loadAll()
+            assertNull(saved.getValue(2032).fetchedAt)
+            assertEquals(f.now, saved.getValue(2032).lastEventsCheckedAt)
+            assertEquals(original.getValue(2032).payload, saved.getValue(2032).payload)
+            assertEquals(original.getValue(2033), saved.getValue(2033))
+            assertEquals(saved, f.model.saved)
+            assertEquals(generation, f.model.scheduleGeneration)
+            assertEquals(analysis, f.model.analysis)
+        }
+        f.network.updated = true
+        f.advanceTime(3600)
+        f.fetch(2032)
+        val reopened = f.loaded()
+        assertEquals(f.now, reopened.saved.getValue(2032).fetchedAt)
+        assertEquals(original.getValue(2033), reopened.saved.getValue(2033))
+        val updated = assertNotNull(reopened.analysis)
+        assertEquals(f.now, updated.parsedAt)
+        assertEquals(listOf("架空更新行事", "架空保存行事"), updated.events.map { it.title })
+        assertTrue(updated.lessons.isEmpty())
+    }
+
     @Test fun protectedDataLostBeforePublicationAllowsRetry() = runTest {
         var unlocked = true
         val dispatcher = StandardTestDispatcher(testScheduler)

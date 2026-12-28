@@ -41,7 +41,7 @@ class SettingsDestinations(
 @Composable
 fun SettingsView(destinations: SettingsDestinations) {
     val navigator = LocalNavigator.current
-    val schoolEvents = LocalApplicationData.current.schoolEvents
+    val data = LocalApplicationData.current
     FormScreen(tr("設定")) {
         Section(tr("ステータス")) {
             destinations.statusSummary { navigator.push("settings/status", destinations.status) }
@@ -49,7 +49,7 @@ fun SettingsView(destinations: SettingsDestinations) {
         Section(tr("データ")) {
             NavigationRow(tr("時間割ファイル")) { navigator.push("settings/materials") { destinations.materials(false) } }
             NavigationRow(tr("学校行事"), Modifier.testTag("settings-school-events")) {
-                navigator.push("events") { SchoolEventsSettingsView(schoolEvents) }
+                navigator.push("events") { SchoolEventsSettingsView(data.schoolEvents) }
             }
             NavigationRow(tr("リンク・名称・授業時刻"), value = distributedDataState()) {
                 navigator.push("account/data") { AccountDataSettingsView() }
@@ -57,11 +57,18 @@ fun SettingsView(destinations: SettingsDestinations) {
         }
         LearningSection(destinations)
         AppSection(destinations)
-        PDFRecoverySettingSection(LocalApplicationData.current.preferences.usePDFRecovery)
+        PDFRecoverySettingSection(data.preferences.usePDFRecovery)
         Section(tr("サポート")) {
             ButtonRow(tr("初期設定")) {
                 val setup = Navigator()
-                navigator.push("settings/setup", setup::popToRoot) { SetupView(destinations, setup, finish = navigator::pop) }
+                val close = {
+                    setup.popToRoot()
+                    // Selecting the tab again or opening a widget leaves the setup too.
+                    if (!navigator.released) data.preferences.setupStep.clear()
+                }
+                navigator.push("settings/setup", close) { SetupView(destinations, setup, finish = navigator::pop) }
+                // After the push: a double tap closes only the duplicate.
+                data.preferences.setupStep.value = 0
             }
             NavigationRow(tr("使い方")) { navigator.push("settings/help") { UsageHelpView() } }
             NavigationRow(tr("このアプリについて")) { navigator.push("settings/about") { AboutView() } }

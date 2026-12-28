@@ -371,6 +371,43 @@ class SchoolEventsAPITest {
         }
     }
 
+    @Test fun legacyChecksNeverSupplyMissingUpdateTimes() {
+        val checked = Instant.ofEpochMilli(1_965_000_360_000)
+        val fetched = checked.minusSeconds(360)
+        val rows = mutableMapOf(
+            "events-checked:2033" to checked.toEpochMilli().toString(),
+            "events-checked:2034" to checked.toEpochMilli().toString(),
+            "events-fetched:2034" to fetched.toEpochMilli().toString(),
+        )
+        val expected = (2032..2034).associateWith { year ->
+            val body = SourceStatusScenario.events(year)
+            val tag = "\"sample-$year\""
+            rows["events:$year"] = body.decodeToString()
+            rows["events-etag:$year"] = tag
+            SavedSchoolEvents(
+                fetched.takeIf { year == 2034 }, SchoolEventsPayload.decode(body, year), tag,
+                lastEventsCheckedAt = checked.takeUnless { year == 2032 },
+            )
+        }
+        val store = SchoolEventsStore(root)
+        LegacySchoolEvents { rows }.importInto(store)
+        assertEquals(expected, store.loadAll())
+        for (year in 2032..2033) {
+            assertTrue(root.resolve("events-$year.json").readText().contains("\"fetchedAt\":\"1970-01-01T00:00:00Z\""))
+        }
+    }
+
+    @Test fun publishedEpochFileRetainsItsEventsValidatorAndCheck() {
+        val store = SchoolEventsStore(root)
+        val body = SourceStatusScenario.events(2032)
+        val check = Instant.parse("2032-05-01T12:00:00Z")
+        root.resolve("events-2032.json").writeText(
+            """{"fetchedAt":"1970-01-01T00:00:00Z","payload":${body.decodeToString()},"apiETag":"\"sample\"","lastEventsCheckedAt":"$check"}""",
+        )
+        val expected = SavedSchoolEvents(null, SchoolEventsPayload.decode(body, 2032), "\"sample\"", lastEventsCheckedAt = check)
+        assertEquals(mapOf(2032 to expected), store.loadAll())
+    }
+
     @Test fun eventsSavedByVersion011StayUsable() {
         val body = "{\"version\":\"v1\",\"schoolYear\":2032,\"sourcePdfSha256\":\"$hash\",\"sourcePdfETag\":null," +
             "\"events\":[{\"startDate\":\"2032-04-01\",\"endDate\":\"2032-04-02\",\"title\":\"架空保存行事\",\"tag\":\"行事\"}]}"

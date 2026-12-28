@@ -27,11 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +51,10 @@ private const val LAST_STEP = 3
 /** The first setup: data, files, class, notifications. Leaving early keeps what was already set. */
 @Composable
 fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: () -> Unit) {
-    var step by rememberSaveable { mutableIntStateOf(0) }
-    val completed by LocalApplicationData.current.preferences.notificationsSetupCompleted.flow.collectAsState()
+    val preferences = LocalApplicationData.current.preferences
+    val savedStep by preferences.setupStep.flow.collectAsState()
+    val step = savedStep.takeIf { it in 0..LAST_STEP } ?: 0
+    val completed by preferences.notificationsSetupCompleted.flow.collectAsState()
     var permission by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val busy = permission != null
@@ -62,20 +62,22 @@ fun SetupView(destinations: SettingsDestinations, navigator: Navigator, finish: 
     fun leave() {
         permission?.cancel()
         permission = null
+        preferences.setupPresented.value = true
+        preferences.setupStep.clear()
         finish()
     }
     fun changeStep(next: Int) {
         navigator.popToRoot()
-        step = next
+        preferences.setupStep.value = next
     }
     fun next() {
         when {
             step < LAST_STEP -> changeStep(step + 1)
-            completed -> finish()
+            completed -> leave()
             else -> permission = scope.launch {
                 destinations.enableNotificationsFromSetup()
                 permission = null
-                finish()
+                leave()
             }
         }
     }

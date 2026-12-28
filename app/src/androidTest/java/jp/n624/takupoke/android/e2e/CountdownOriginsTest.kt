@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.test.espresso.Espresso
 import java.security.MessageDigest
+import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -15,6 +16,7 @@ import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.countdown.*
+import jp.n624.takupoke.core.events.SchoolEventsStore
 import jp.n624.takupoke.core.l10n.tr
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -233,6 +235,53 @@ class CountdownOriginsTest : ScreenFlow() {
         compose.await(shows("架空試験期間"))
         compose.onNodeWithText(failed).assertDoesNotExist()
         assertEquals(original, library)
+    }
+
+    @Test fun unknownEventUpdateIsHiddenInResultsStatusAndCountdown() = eventDates(null)
+
+    @Test fun knownEventUpdateAppearsInResultsStatusAndCountdown() = eventDates(Instant.parse("2032-04-03T05:06:00Z"))
+
+    private fun eventDates(update: Instant?) {
+        SampleData.fill(test, documents = false)
+        val dates = CountdownDates("架空学校行事", listOf(CountdownRange(today, today)))
+        val target = CountdownRegistration.Target.School(CountdownEventReference(year, "sample-today"), dates, "架空別名")
+        assertTrue(runBlocking { model.save(CountdownRegistration(UUID.randomUUID(), target)) })
+        val saved = data.schoolEvents.saved.getValue(year)
+        val checked = requireNotNull(saved.lastEventsCheckedAt)
+        SchoolEventsStore(root.toPath().resolve(SchoolEventsStore.directoryName)).save(saved.copy(fetchedAt = update))
+        reopen()
+        launch()
+
+        fun checkRows() {
+            val lastCheck = hasText(tr("行事データの更新確認")) and hasText(JapaneseDateDisplay.dateTime(checked))
+            compose.await(lastCheck, unmerged = false)
+            compose.onNode(lastCheck).assertExists()
+            val label = hasText(tr("行事データの最終更新"))
+            if (update == null) {
+                compose.onNode(label).assertDoesNotExist()
+                compose.onNodeWithText(JapaneseDateDisplay.dateTime(Instant.EPOCH)).assertDoesNotExist()
+            } else {
+                compose.onNode(label).assert(hasText(JapaneseDateDisplay.dateTime(update)))
+            }
+        }
+
+        compose.tap("tab-settings")
+        compose.tap("settings-school-events")
+        compose.tap(hasContentDescription(tr("%@年度の学校行事の詳細を見る", year.toString())))
+        compose.await("events-result")
+        checkRows()
+        back()
+        back()
+        compose.tap(hasText(tr("利用中のデータ")))
+        compose.tap("status-events")
+        compose.await("status-events-detail")
+        checkRows()
+        back()
+        back()
+        compose.tap("countdown-settings")
+        compose.tap(hasTestTag("countdown-list-card") and hasText("架空別名"))
+        visible(tr("出典"))
+        checkRows()
     }
 
     @Test fun registeredAliasFollowsPublishedRangesAndSourceWarnings() {

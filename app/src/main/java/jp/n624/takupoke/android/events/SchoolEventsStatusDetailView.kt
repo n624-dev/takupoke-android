@@ -42,10 +42,10 @@ fun SchoolEventsStatusDetailView(
             )
             if (source != null && (source.updateWaiting || source.comparisonEnded)) SchoolEventsSourceLink(source)
         }
-        if (saved != null) {
+        if (saved != null && (saved.lastEventsCheckedAt != null || saved.fetchedAt != null)) {
             Section(tr("日時")) {
                 saved.lastEventsCheckedAt?.let { LabeledContent(tr("行事データの更新確認"), JapaneseDateDisplay.dateTime(it)) }
-                LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(saved.fetchedAt))
+                saved.fetchedAt?.let { LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(it)) }
             }
         }
         Section(tr("照合結果")) {

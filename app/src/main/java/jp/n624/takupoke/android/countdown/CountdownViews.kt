@@ -268,7 +268,7 @@ private fun Origin(card: CountdownCard) = Section(tr("出典")) {
             card.dates?.title?.let { LabeledContent(tr("学校公表の名称"), it) }
             if (card.dates?.title != card.title) LabeledContent(tr("自分用の名称"), card.title)
             events.saved[reference.year]?.let { saved ->
-                LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(saved.fetchedAt))
+                saved.fetchedAt?.let { LabeledContent(tr("行事データの最終更新"), JapaneseDateDisplay.dateTime(it)) }
                 saved.lastEventsCheckedAt?.let { LabeledContent(tr("行事データの更新確認"), JapaneseDateDisplay.dateTime(it)) }
                 model.sourcePresentation(reference.year)?.let { source ->
                     ListRow { Note(source.message) }

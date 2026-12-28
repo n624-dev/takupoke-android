@@ -381,6 +381,7 @@ class ApplicationData(
             database.closeSchool()
             had || expired
         }
+        if ((installed != null || hadPrivateData || invalid) && preferences.setupStep.isSet) preferences.setupStep.clear()
         mutableState.update { it.copy(retentionNotice = hadPrivateData && !invalid) }
         files.diagnostics.clear()
     }
