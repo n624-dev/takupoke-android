@@ -67,6 +67,29 @@ class SpecialScheduleTest {
         }
     }
 
+    @Test
+    fun anExamKeepsRoomNotesWithoutAStar() {
+        val pages = examPages()
+        val original = parse(pages)
+        fun noted(first: String, last: String, kind: SpecialScheduleKind = exam): SpecialScheduleAnalysis {
+            val all = if (kind == exam) pages else listOf(returnPageWithSplitCell())
+            val added = all.toMutableList()
+            added[0] = added[0].adding(first, 20.0, added[0].height - 6)
+            added[added.lastIndex] = added.last().adding(last, 20.0, added.last().height - 16)
+            return parse(added, kind)
+        }
+        val found = noted("架A：架空教室A(架空棟1階)", "(甲)：架空講義室（架空棟2階）/架A:架空教室A（架空棟1階）")
+        assertEquals(original.lessons, found.lessons)
+        assertEquals(original.periodTimes, found.periodTimes)
+        assertEquals(listOf("架A" to "架空教室A（架空棟1階）", "(甲)" to "架空講義室（架空棟2階）"), found.legend?.rooms?.map { it.alias to it.fullName })
+        for (text in listOf("架空の科目は架空教室で行います。", "架A：架空教室A", "連絡/架A：架空教室A(架空棟1階)", "架A(架空棟1階)")) {
+            assertNull(noted(text, text).legend, text)
+        }
+        // The other timetables mark their notes with a star.
+        val note = "架A：架空教室A(架空棟1階)"
+        assertNull(noted(note, note, examReturn).legend)
+    }
+
     private fun failure(pages: List<PDFPageLayout>, kind: SpecialScheduleKind = exam, label: String? = null) =
         assertFailsWith<PDFParseError>(label) { parse(pages, kind) }
 

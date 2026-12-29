@@ -2,6 +2,7 @@ package jp.n624.takupoke.core.special
 
 import jp.n624.takupoke.core.pdf.PDF239Grid
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFPageLayout
 import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.pdf.PDFParseError.Branch
@@ -18,13 +19,14 @@ fun PDF239SpecialScheduleParser.readPeriodTimes(
     page: PDFPageLayout,
     count: Int,
     pageNumber: Int,
+    rows: List<List<PDFGlyph>> = PDF239Grid.rows(page.glyphs),
 ): PDF239SpecialScheduleParser.Times {
     fun ambiguous(branch: Branch) =
         PDFParseError(Code.ambiguous, page = pageNumber, stage = Stage.periodHeading, branch = branch)
 
     val single = mutableMapOf<Int, String>()
     val consecutive = mutableMapOf<String, String>()
-    for (row in PDF239Grid.rows(page.glyphs)) {
+    for (row in rows) {
         val text = PDF239SchoolParser.key(row.text())
         val singles = singlePattern.findAll(text).toList()
         val pairs = consecutivePattern.findAll(text).toList()

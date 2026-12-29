@@ -3,7 +3,7 @@ package jp.n624.takupoke.core.pdf
 import kotlin.math.abs
 import kotlinx.serialization.Serializable
 
-/** Starred notes below the table. An absent or malformed legend leaves the lessons untouched. */
+/** Notes below the table, starred except in an exam. An absent or malformed legend leaves the lessons untouched. */
 @Serializable
 data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emptyList()) {
     @Serializable
@@ -26,18 +26,31 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
         const val maximumItems = 200
         const val maximumLength = 80
 
+        private val unstarredItem = Regex("""[^:/]+:[^:/()]+\([^:/()]+\)""")
+
+        /** Without a star, the whole row must consist of rooms with an abbreviation and a place. */
+        internal fun isUnstarredNote(row: List<PDFGlyph>) =
+            PDFSchoolParser.key(text(row)).split('/').all(unstarredItem::matches)
+
+        private fun text(row: List<PDFGlyph>) = ordered(row).joinToString("") { it.text }
+
         internal fun isMark(glyph: PDFGlyph) = glyph.text.trim().let { it == "*" || it == "＊" }
 
-        /** [marks] holds the stars of each page, for a caller that has already gone through the glyphs. */
+        /**
+         * [marks] holds the stars of each page, for a caller that has already gone through the glyphs.
+         * [notes] holds further rows, see [isUnstarredNote].
+         */
         fun read(
             pages: List<PDFPageLayout>, check: () -> Unit = {},
             marks: List<List<PDFGlyph>> = pages.map { it.glyphs.filter(::isMark) },
+            notes: List<List<PDFGlyph>> = emptyList(),
         ): RoomLegend? {
             val rooms = linkedSetOf<Room>()
             val electives = linkedMapOf<String, Elective>()
-            for ((page, stars) in pages.zip(marks)) {
+            val starred = pages.asSequence().zip(marks.asSequence()).map { (page, stars) -> lines(page, stars) }
+            for (group in starred + sequenceOf(notes.map(::text))) {
                 check()
-                for (line in lines(page, stars)) {
+                for (line in group) {
                     for (item in PDFSchoolParser.key(line).split('/')) {
                         val pairs = item.split(',').filter(String::isNotEmpty).map { it.split(':') }
                         if (pairs.size > 1) {
@@ -68,7 +81,7 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
                 val reach = maxOf(mark.height * 0.4, 1.0)
                 val row = page.glyphs.filter { abs(it.cy - mark.cy) <= reach }
                 if (row.any { it.cx < mark.cx && it.text.isNotBlank() }) return@mapNotNull null
-                ordered(row).joinToString("") { it.text }.trimStart().drop(1)
+                text(row).trimStart().drop(1)
             }
         }
 

@@ -56,6 +56,7 @@ object PDF239SpecialScheduleParser {
         val lessons = mutableListOf<SpecialScheduleLesson>()
         val scopes = mutableListOf<SpecialScheduleScope>()
         val marks = mutableListOf<List<PDFGlyph>>()
+        val notes = mutableListOf<List<PDFGlyph>>()
         for ((index, page) in pages.withIndex()) {
             check()
             val number = index + 1
@@ -66,7 +67,10 @@ object PDF239SpecialScheduleParser {
             }
             year = pageYear
             if (exam) validateDeclaredExamPages(page, count = pages.size, pageNumber = number)
-            val pageTimes = readPeriodTimes(page, count = kind.periodCount, pageNumber = number)
+            val rows = PDF239Grid.rows(page.glyphs)
+            // The room notes of an exam have no star.
+            if (exam) notes += rows.filter(RoomLegend::isUnstarredNote)
+            val pageTimes = readPeriodTimes(page, count = kind.periodCount, pageNumber = number, rows = rows)
             if (periodTimes != null && periodTimes != pageTimes) {
                 throw PDFParseError(Code.ambiguous, page = number, stage = Stage.periodHeading, branch = Branch.b392)
             }
@@ -96,7 +100,7 @@ object PDF239SpecialScheduleParser {
             dedicatedTimeDate = dedicatedTimeDate, scopes = scopes,
             strictComparisonCoverage = true.takeIf { fullScopeProven && slotCount <= PDF239SchoolParser.maximumRecords },
             consecutiveTimes = periodTimes.consecutive,
-            legend = RoomLegend.read(pages, check, marks),
+            legend = RoomLegend.read(pages, check, marks, notes),
         )
         if (!analysis.validScopes) {
             throw PDFParseError(Code.ambiguous, stage = Stage.duplicateClass, branch = Branch.b427)
