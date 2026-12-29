@@ -26,7 +26,7 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
         const val maximumItems = 200
         const val maximumLength = 80
 
-        private val unstarredItem = Regex("""[^:/]+:[^:/()]+\([^:/()]+\)""")
+        private val unstarredItem = Regex("""[^:/*]+:[^:/()]+\([^:/()]+\)""")
 
         /** Without a star, the whole row must consist of rooms with an abbreviation and a place. */
         internal fun isUnstarredNote(row: List<PDFGlyph>) =
