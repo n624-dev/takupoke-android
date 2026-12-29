@@ -5,6 +5,7 @@ import java.time.Instant
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.pdf.PDFClassAssignment
 import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.pdf.RoomLegend
 import jp.n624.takupoke.core.recovery.RecoveryConversion
 import jp.n624.takupoke.core.recovery.RecoveryJobState
 import jp.n624.takupoke.core.recovery.RecoveryPolicy
@@ -311,6 +312,8 @@ class SpecialScheduleStore(root: File, replace: (File, ByteArray) -> Unit = Sele
                 (analysis.strictComparisonCoverage == null || analysis.validStrictComparisonCoverage) && analysis.lessons.isNotEmpty() &&
                 analysis.lessons.all { lesson ->
                     lesson.period in 1..count && lesson.spanStart in 1..lesson.period && lesson.spanEnd in lesson.period..count &&
+                        (lesson.noteRoom == null || analysis.kind == SpecialScheduleKind.exam && lesson.cellRoom.isEmpty() &&
+                            lesson.noteRoom.length in 1..RoomLegend.maximumLength) &&
                         lesson.date in dates && (lesson.sourceClassName ?: lesson.className) in classes &&
                         PDFClassAssignment.assign(lesson) == lesson && analysis.applies(lesson.date, lesson.className) &&
                         analysis.timeRange(lesson) != null

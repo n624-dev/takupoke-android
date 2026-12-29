@@ -40,10 +40,14 @@ data class SpecialScheduleLesson(
     val lines: List<String>,
     val page: Int,
     val sourceClassName: String? = null,
+    /** The classroom given only in the remarks below the table; null when the cell has a room of its own. */
+    val noteRoom: String? = null,
 ) {
     val subject: String get() = lines.getOrElse(0) { "" }
     val teacher: String get() = lines.getOrElse(1) { "" }
-    val room: String get() = lines.getOrElse(2) { "" }
+    /** As printed in the cell of the lesson. */
+    val cellRoom: String get() = lines.getOrElse(2) { "" }
+    val room: String get() = cellRoom.ifEmpty { noteRoom.orEmpty() }
 
     internal fun sameNames(other: SpecialScheduleLesson): Boolean =
         sameText(subject, other.subject) && sameText(teacher, other.teacher) && sameText(room, other.room)
@@ -165,7 +169,7 @@ data class SpecialScheduleAnalysis(
                 day = lesson.date, period = lesson.period,
             )
             entries[slot] = entries[slot].orEmpty() + RecoveryManualComparison.Lesson(
-                subject = lesson.subject, teacher = lesson.teacher, room = lesson.room,
+                subject = lesson.subject, teacher = lesson.teacher, room = lesson.cellRoom,
                 spanStart = lesson.spanStart, spanEnd = lesson.spanEnd, time = timeRange(lesson),
             )
         }

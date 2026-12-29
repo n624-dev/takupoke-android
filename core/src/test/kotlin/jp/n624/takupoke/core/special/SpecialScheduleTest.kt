@@ -90,6 +90,52 @@ class SpecialScheduleTest {
         assertNull(noted(note, note, examReturn).legend)
     }
 
+    @Test
+    fun remarksNameTheRoomOfADepartmentsExam() {
+        fun rooms(text: String, vararg subjects: String, date: String = "2026-04-02"): List<String?> =
+            ExamRoomNotes(ExamRoomNotes.parse(text)).let { notes -> subjects.map { notes.room(date, it) } }
+        val each = "1年全学科 ４月２日（木）の架空基礎の試験会場は、CNが１年１組、ESが１年２組、ITが１年３組です。"
+        assertEquals(listOf("1年1組", "1年2組", "1年3組", null, null),
+            rooms(each, "架空基礎CN", "架空基礎ES", "架空基礎（IT）", "架空基礎", "架空応用ES"))
+        assertEquals(listOf<String?>(null), rooms(each, "架空基礎ES", date = "2026-04-01"))
+        val only = "４月２日（木）の架空演習ITの試験は、１年３組教室で"
+        assertEquals(listOf("1年3組", null), rooms("1年架空学科 ${only}架空学科のみ実施します。", "架空演習IT", "架空演習ES"))
+        // Another wording, or two different rooms, tells nothing.
+        for (text in listOf("${only}実施しません。", "４月２日（木）の架空演習ITの試験は、１年３組教室または１年２組教室で実施します。",
+            "${only}実施します。４月２日（木）の架空演習ITの試験は、１年２組教室で実施します。")) {
+            assertEquals(listOf<String?>(null), rooms(text, "架空演習IT"), text)
+        }
+    }
+
+    @Test
+    fun aRoomInTheRemarksFillsOnlyABlankCell() {
+        fun page(remarks: Boolean, cellRoom: Boolean = false): PDFPageLayout {
+            var page = flexibleExamPage(listOf("1-1", "1-2"), listOf(1, 2)).withoutGlyphs { it.y > 176 && it.y < 260 && it.x > 90 }
+            var line = 1000
+            fun write(text: String, x: Double, y: Double) {
+                page = page.adding(text, x, y, line = line, order = line * 100)
+                line += 1
+            }
+            for ((column, department) in listOf("CN", "ES").withIndex()) for (row in 0..1) {
+                val x = 94.0 + column * 240
+                val y = 182.0 + row * 45
+                write("架空基礎$department", x, y)
+                write("架空教員乙", x, y + 9)
+                if (cellRoom) write("架空教室丙", x, y + 18)
+            }
+            if (remarks) write("４月２日（木）の架空基礎の試験会場は、CNが１年１組、ESが１年２組です。", 60.0, 400.0)
+            return page
+        }
+        val noted = parse(page(remarks = true))
+        val plain = parse(page(remarks = false))
+        assertEquals(listOf("2026-04-01 CN ", "2026-04-01 ES ", "2026-04-02 CN 1年1組", "2026-04-02 ES 1年2組"),
+            noted.lessons.map { "${it.date} ${it.subject.takeLast(2)} ${it.room}" }.sorted())
+        assertEquals(plain.lessons, noted.lessons.map { it.copy(noteRoom = null) })
+        val json = jp.n624.takupoke.core.common.storageJson
+        assertEquals(noted, json.decodeFromString<SpecialScheduleAnalysis>(json.encodeToString(noted)))
+        assertTrue(parse(page(remarks = true, cellRoom = true)).lessons.all { it.room == "架空教室丙" && it.noteRoom == null })
+    }
+
     private fun failure(pages: List<PDFPageLayout>, kind: SpecialScheduleKind = exam, label: String? = null) =
         assertFailsWith<PDFParseError>(label) { parse(pages, kind) }
 

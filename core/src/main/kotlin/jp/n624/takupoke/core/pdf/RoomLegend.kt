@@ -32,7 +32,7 @@ data class RoomLegend(val rooms: List<Room>, val electives: List<Elective> = emp
         internal fun isUnstarredNote(row: List<PDFGlyph>) =
             PDFSchoolParser.key(text(row)).split('/').all(unstarredItem::matches)
 
-        private fun text(row: List<PDFGlyph>) = ordered(row).joinToString("") { it.text }
+        internal fun text(row: List<PDFGlyph>) = ordered(row).joinToString("") { it.text }
 
         internal fun isMark(glyph: PDFGlyph) = glyph.text.trim().let { it == "*" || it == "＊" }
 

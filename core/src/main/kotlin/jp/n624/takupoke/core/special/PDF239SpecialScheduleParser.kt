@@ -70,6 +70,7 @@ object PDF239SpecialScheduleParser {
             val rows = PDF239Grid.rows(page.glyphs)
             // The room notes of an exam have no star.
             if (exam) notes += rows.filter(RoomLegend::isUnstarredNote)
+            val remarks = if (exam) ExamRoomNotes.read(page, rows) else null
             val pageTimes = readPeriodTimes(page, count = kind.periodCount, pageNumber = number, rows = rows)
             if (periodTimes != null && periodTimes != pageTimes) {
                 throw PDFParseError(Code.ambiguous, page = number, stage = Stage.periodHeading, branch = Branch.b392)
@@ -84,7 +85,9 @@ object PDF239SpecialScheduleParser {
             if (!exam) dedicatedTimeDate = parsed.dates.first()
             scopes += SpecialScheduleScope(page = number, classes = parsed.classes, dates = parsed.dates.sorted())
             fullScopeProven = fullScopeProven && parsed.fullScopeProven
-            lessons += parsed.lessons
+            lessons += parsed.lessons.map {
+                if (remarks == null || it.cellRoom.isNotEmpty()) it else it.copy(noteRoom = remarks.room(it.date, it.subject))
+            }
             if (lessons.size > PDF239SchoolParser.maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b389)
         }
         val coveredClasses = scopes.flatMap { it.classes }.distinct().sorted()
