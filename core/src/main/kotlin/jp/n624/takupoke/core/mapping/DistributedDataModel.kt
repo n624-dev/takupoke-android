@@ -67,7 +67,7 @@ abstract class DistributedDataModel<Value : Any>(
     key: String,
     private val serializer: KSerializer<Value>,
     private val storage: CoroutineDispatcher,
-) : AccountDataSource {
+) {
     protected abstract val readWarning: String
     protected abstract val currentMessage: String
     protected abstract val updatedMessage: String
@@ -100,7 +100,7 @@ abstract class DistributedDataModel<Value : Any>(
     val state: StateFlow<DistributedDataState<Value>> = mutableState.asStateFlow()
 
     val current: Value? get() = state.value.current
-    override val busy: Boolean get() = state.value.busy
+    val busy: Boolean get() = state.value.busy
 
     private val savedKey = "$key/saved"
     private val confirmationKey = "$key/revision-check"
@@ -158,7 +158,7 @@ abstract class DistributedDataModel<Value : Any>(
         return Snapshot(saved, confirmation, invalid = false)
     }
 
-    override suspend fun revision(): MappingRevisionResult = revision(force = true)
+    suspend fun revision(): MappingRevisionResult = revision(force = true)
 
     /** Without [force], a check of the last five minutes is used again. */
     protected suspend fun revision(force: Boolean): MappingRevisionResult = onOwnThread {
@@ -230,7 +230,7 @@ abstract class DistributedDataModel<Value : Any>(
         }
     }
 
-    override suspend fun download(token: String, revision: String, network: HttpNetwork) = onOwnThread {
+    suspend fun download(token: String, revision: String, network: HttpNetwork) = onOwnThread {
         if (!state.value.ready) throw storageError()
         val operation = generation
         val saved = fetch(token, revision, network)
@@ -262,7 +262,7 @@ abstract class DistributedDataModel<Value : Any>(
         }
     }
 
-    override fun report(error: Throwable) = report(error, checkingRevision = false)
+    fun report(error: Throwable) = report(error, checkingRevision = false)
 
     private fun report(error: Throwable, checkingRevision: Boolean) {
         if (error is CancellationException) return

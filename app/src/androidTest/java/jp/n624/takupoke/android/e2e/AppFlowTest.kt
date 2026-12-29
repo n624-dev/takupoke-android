@@ -44,6 +44,7 @@ import jp.n624.takupoke.android.changes.ChangeEditorHolder
 import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.TestFile
 import jp.n624.takupoke.android.testing.answeringFileChooser
@@ -165,14 +166,17 @@ class AppFlowTest {
 
     @Test fun emptyLinksOfferAcquisitionAndExplainHiddenLinks() {
         val test = testData()
+        val replies = test.network as ScriptedNetwork
+        replies.offline = true
         onMain { test.data.preferences.setupPresented.value = true }
         launch(test)
         compose.tap("tab-links")
-        compose.await(hasText(tr("一覧はまだ取得されていません。")))
+        compose.await(hasText(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")))
         compose.onNodeWithText("設定の「リンク・名称・授業時刻」から学校アカウントで取得してください。").assertDoesNotExist()
-        compose.tap(hasText(tr("リンク一覧を取得")))
-        compose.await(hasText(tr("学校アカウントで取得")))
-        compose.tap(hasContentDescription(tr("戻る")))
+        replies.offline = false
+        compose.tap(hasText(tr("再試行")) and isEnabled())
+        compose.await(hasText("架空リンク1"))
+        compose.onNodeWithText(tr("学校アカウントで取得")).assertDoesNotExist()
         compose.tap(hasContentDescription(tr("非表示のリンク")))
         compose.onNodeWithText(tr("非表示のリンクはありません。")).assertIsDisplayed()
         compose.onNodeWithText(tr("再表示")).assertDoesNotExist()
@@ -273,18 +277,36 @@ class AppFlowTest {
         compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
         compose.onNodeWithText("たくポケへようこそ").assertDoesNotExist()
         compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+        compose.await(hasText(tr("ファイル一覧のリンクを取得できませんでした。")))
+        compose.onNodeWithText(tr("学校のファイル一覧を開く")).assertDoesNotExist()
+        compose.onNodeWithText(tr("再試行")).assertIsEnabled()
+        compose.tap(hasText(tr("次へ")))
         compose.await("material-row-timetable")
         checkMaterialChoices()
-        visible("学校行事を取得")
+        compose.onNodeWithText(tr("学校行事を取得")).assertDoesNotExist()
         compose.tap(hasText(tr("次へ")))
         visible("留学生向けの授業も表示")
         compose.tap(hasText(tr("次へ")))
         compose.onNodeWithText(tr("通知")).assertIsDisplayed()
         compose.onNodeWithText(tr("通知をオンにする")).assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText(tr("あとで設定")).assertIsDisplayed()
-        for (step in 3 downTo 1) {
+        compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText("6 / 6").assertIsDisplayed()
+        compose.onNodeWithTag("events-year").assertExists()
+        compose.onNodeWithTag("events-fetch").performScrollTo().assertIsDisplayed().assert(hasText(tr("学校行事を取得")))
+        compose.onNodeWithText(tr("はじめる")).assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText(tr("次へ")).assertDoesNotExist()
+        assertFalse(test.data.preferences.notificationsSetupCompleted.value)
+        for (step in 5 downTo 1) {
             compose.tap(hasText(tr("戻る")))
-            compose.onNodeWithText("$step / 4").assertIsDisplayed()
+            compose.onNodeWithText("$step / 6").assertIsDisplayed()
+            when (step) {
+                5 -> compose.onNodeWithText(tr("通知をオンにする")).assertIsEnabled()
+                4 -> compose.onNodeWithTag("class-primary").assertIsDisplayed()
+                3 -> compose.onNodeWithTag("material-row-timetable").assertExists()
+                2 -> compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+            }
         }
         compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
         compose.tap(hasText(tr("あとで設定")))
@@ -311,7 +333,11 @@ class AppFlowTest {
         val test = testData()
         onMain { test.data.preferences.notificationsSetupCompleted.value = true }
         launch(test)
-        repeat(3) { compose.tap(hasText(tr("次へ"))) }
+        repeat(4) { compose.tap(hasText(tr("次へ"))) }
+        compose.onNodeWithText(tr("時間割変更")).assertIsOff()
+        compose.onNodeWithText(tr("試験・返却")).assertIsOff()
+        compose.onNodeWithText(tr("通知をオンにする")).assertDoesNotExist()
+        compose.tap(hasText(tr("次へ")))
         compose.onNodeWithText(tr("はじめる")).assertIsDisplayed().performClick()
         compose.await("home")
     }
@@ -366,7 +392,7 @@ class AppFlowTest {
         compose.tap("tab-settings")
         compose.tap(hasText(tr("使い方")))
         val topics = listOf(
-            "はじめに" to "1. OneDriveを準備する",
+            "はじめに" to "1. データを取得する",
             "時間割を見る" to "今日の予定",
             "リンクを使う" to "リンクを開く",
             "更新と通知" to "ファイルと学校行事",
@@ -410,8 +436,80 @@ class AppFlowTest {
         compose.tap(hasContentDescription(tr("戻る")))
         compose.tap(hasText(tr("初期設定")))
         compose.tap(hasText(tr("次へ")))
+        compose.tap(hasText(tr("次へ")))
         cancel("changes", "時間割変更")
-        compose.onNode(hasText("2 / 4")).assertExists()
+        compose.onNode(hasText("3 / 6")).assertExists()
+    }
+
+    @Test fun artElectiveAppearsOnlyForTheFirstYearDuringSetup() {
+        val test = testData()
+        launch(test)
+        compose.await(hasText(tr("データを取得")))
+        compose.tap(hasText(tr("次へ")))
+        compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+        compose.tap(hasText(tr("次へ")))
+        compose.await("material-row-timetable")
+        compose.tap(hasText(tr("次へ")))
+        compose.await("class-primary")
+        val row = compose.onNodeWithTag("art-elective")
+        row.assertDoesNotExist()
+        val selection = test.data.preferences.timetableSelectedClasses
+        onMain { selection.value = "AI_1" }
+        row.assertDoesNotExist()
+        onMain { selection.value = "1_IT" }
+        row.performScrollTo().assertIsDisplayed()
+        val toggle = compose.onNodeWithTag("class-international").fetchSemanticsNode()
+        assertTrue(row.fetchSemanticsNode().positionInRoot.y >= toggle.positionInRoot.y + toggle.size.height)
+        visible("選ぶと、ほかの選択科目だけの授業・試験・返却・変更を表示しません。未選択ではすべて表示します。")
+        compose.tap("art-elective")
+        compose.tap(hasText(tr("書道")))
+        assertEquals("書道", test.data.preferences.timetableArtElective.value)
+        onMain { selection.value = "2_IT" }
+        row.assertDoesNotExist()
+        onMain { selection.value = "1_1" }
+        compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("書道")), unmerged = false)
+    }
+
+    @Test fun artElectiveSurvivesTheSchoolDataPeriodSwitch() {
+        val first = testData()
+        SampleData.fill(first)
+        onMain { first.data.preferences.timetableArtElective.value = "音楽" }
+        File(first.context.noBackupFilesDir, "school-data-period.json").writeText(
+            Json.encodeToString(SchoolDataPeriod.serializer(), SchoolDataPeriod(SampleData.today.minusMonths(6))),
+        )
+        open.remove(first)
+        val restored = first.relaunched().also { open += it }
+        launch(restored)
+        compose.await(shows(tr("保存データを削除しました")))
+        assertEquals("音楽", restored.data.preferences.timetableArtElective.value)
+    }
+
+    @Test fun artElectiveCanBeChosenAndClearedAcrossRelaunch() {
+        val test = testData()
+        SampleData.fill(test, documents = false)
+        onMain { test.data.preferences.timetableSelectedClasses.value = "1_IT" }
+        fun openClass(choice: String) {
+            compose.tap("tab-settings")
+            compose.tap(hasText(tr("クラス")) and hasText("1-IT"))
+            compose.await(hasText(tr("芸術の選択科目")) and hasText(tr(choice)), unmerged = false)
+        }
+        LaunchedApp(test).use {
+            openClass("未選択")
+            compose.tap("art-elective")
+            compose.await(hasText(tr("音楽")))
+            compose.await(hasText(tr("書道")))
+            compose.tap(hasText(tr("美術")))
+            compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("美術")), unmerged = false)
+            assertEquals("美術", test.data.preferences.timetableArtElective.value)
+        }
+        open.remove(test)
+        val restored = test.relaunched().also { open += it }
+        launch(restored)
+        openClass("美術")
+        compose.tap("art-elective")
+        compose.tap(hasText(tr("未選択")))
+        compose.await(hasText(tr("芸術の選択科目")) and hasText(tr("未選択")), unmerged = false)
+        assertEquals("", restored.data.preferences.timetableArtElective.value)
     }
 
     @Test fun settingsClassIsSharedWithTheTimetableAndSurvivesRelaunch() {

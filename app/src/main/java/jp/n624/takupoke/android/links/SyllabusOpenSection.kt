@@ -8,21 +8,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import jp.n624.takupoke.android.account.AccountDataSettingsView
+import java.net.URI
+import java.time.LocalDate
 import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.ListRow
+import jp.n624.takupoke.android.shell.LoadingRow
 import jp.n624.takupoke.android.shell.LocalApplicationData
-import jp.n624.takupoke.android.shell.LocalNavigator
-import jp.n624.takupoke.android.shell.NavigationRow
 import jp.n624.takupoke.android.shell.PickerRow
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.core.common.schoolYear
@@ -31,8 +33,7 @@ import jp.n624.takupoke.core.links.LinkOpeningMode
 import jp.n624.takupoke.core.links.SyllabusLinkPolicy
 import jp.n624.takupoke.core.syllabus.SyllabusDestination
 import jp.n624.takupoke.core.syllabus.SyllabusLookup
-import java.net.URI
-import java.time.LocalDate
+import kotlinx.coroutines.launch
 
 /**
  * Opens the syllabus page of a lesson, from the distributed syllabus data and the department chosen in
@@ -43,7 +44,8 @@ fun SyllabusOpenSection(subject: String, className: String, date: LocalDate, mod
     val data = LocalApplicationData.current
     val syllabus by data.syllabus.state.collectAsStateWithLifecycle()
     val departmentID by data.preferences.syllabusDepartmentID.flow.collectAsStateWithLifecycle()
-    val navigator = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(data) { data.syllabus.refresh() }
     val context = LocalContext.current
     var candidates by remember { mutableStateOf<List<SyllabusDestination.Candidate>?>(null) }
     var openFailed by remember { mutableStateOf(false) }
@@ -78,7 +80,13 @@ fun SyllabusOpenSection(subject: String, className: String, date: LocalDate, mod
                     if (warning != null) InlineWarning(warning)
                     else Note(tr("シラバスの科目データが未取得です。取得すると、この授業のシラバスを開けます。"))
                 }
-                NavigationRow(tr("シラバスの科目データを取得")) { navigator.push("account/data") { AccountDataSettingsView() } }
+                if (syllabus.failed && data.syllabus.storedReadWarning == null) {
+                    syllabus.message?.let { ListRow { InlineWarning(it) } }
+                }
+                if (syllabus.busy) LoadingRow(tr("取得中⋯"))
+                ButtonRow(tr("シラバスの科目データを取得"), enabled = !syllabus.busy) {
+                    scope.launch { data.syllabus.refresh(force = true) }
+                }
                 OpenButton(tr("科目一覧を開く")) { open(destination.url) }
             }
             is SyllabusDestination.SubjectList -> OpenButton(tr("科目一覧を開く")) { open(destination.url) }

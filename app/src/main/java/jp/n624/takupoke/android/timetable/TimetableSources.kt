@@ -4,12 +4,14 @@ import java.time.LocalDate
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.common.Preference
 import jp.n624.takupoke.core.common.PreferenceStore
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.pdf.PDFAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAvailability
 import jp.n624.takupoke.core.times.SavedTimetableTimes
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
@@ -39,8 +41,7 @@ data class TimetableSources(
         ready = false, busy = false, failed = false, sources = emptyMap(), records = emptyMap(),
     ),
     val events: EventsSource = EventsSource(),
-    val mapping: SavedMapping? = null,
-    val mappingFailed: Boolean = false,
+    val mapping: SchoolNames? = null,
     val times: SavedTimetableTimes? = null,
     /** The saved data belongs to the current half of the school year. */
     val readyForCurrentPeriod: Boolean = true,
@@ -61,11 +62,13 @@ data class TimetableSources(
             materials.record(MaterialKind.changes)?.copy(lastAcquiredAt = null, lastCheckedAt = null),
         )
 
-    fun schedule(includesChanges: Boolean) =
-        TimetableDaySchedule(timetable, changes, events.analysis, specialAnalyses, includesChanges, times?.data, sourceIndex)
+    fun schedule(includesChanges: Boolean, visibility: LessonVisibility = LessonVisibility()) =
+        TimetableDaySchedule(timetable, changes, events.analysis, specialAnalyses, includesChanges, times?.data, sourceIndex, visibility)
 
-    fun content(classes: List<String>, international: Boolean, includesChanges: Boolean, today: LocalDate) = TimetableContent(
-        schedule = schedule(includesChanges),
+    fun content(
+        classes: List<String>, international: Boolean, includesChanges: Boolean, today: LocalDate, art: ArtElective? = null,
+    ) = TimetableContent(
+        schedule = schedule(includesChanges, LessonVisibility(art, classes, mapping?.rules)),
         rules = mapping?.rules,
         classes = classes,
         international = international,
@@ -78,6 +81,7 @@ data class TimetableSources(
 class TimetableSettings(store: PreferenceStore) {
     val selectedClasses: Preference<String> = store.string("timetableSelectedClasses")
     val changeClasses: Preference<String> = store.string("timetableChangeClasses")
+    val art = store.string(ArtElective.STORAGE_KEY)
     val international: Preference<Boolean> = store.boolean("timetableInternationalStudent")
     val includesChanges: Preference<Boolean> = store.boolean("timetableIncludesChanges", true)
     val changeRange: Preference<String> = store.string("timetableChangeRange", "今日以降")

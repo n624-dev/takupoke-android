@@ -37,10 +37,13 @@ import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.TimetableDisplayText
 import jp.n624.takupoke.core.special.TimetableLessonNames
 import jp.n624.takupoke.core.times.TimetableTimes
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.ChangeRange
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule.GridBlock
+import jp.n624.takupoke.core.timetable.lessonNames
 import java.time.Instant
 import java.time.LocalDate
 
@@ -49,7 +52,7 @@ data class WidgetSnapshotSources(
     /** Materials and special timetables are both read. */
     val scheduleReady: Boolean,
     val countdownsLoaded: Boolean,
-    /** Saved names and lesson times are read, or could not be read: the app then shows the source names. */
+    /** The first name calculation has finished, including fallback to printed names. */
     val namesSettled: Boolean,
     val timesSettled: Boolean,
     val timetable: PDFAnalysis?,
@@ -65,6 +68,7 @@ data class WidgetSnapshotSources(
     val international: Boolean,
     val personal: PersonalEventsModel.WidgetEvents = PersonalEventsModel.WidgetEvents.Off,
     val automaticCandidates: List<CountdownCard> = emptyList(),
+    val art: ArtElective? = null,
 )
 
 /**
@@ -91,6 +95,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         /** Null while the widgets show no personal events (#264). */
         val personal: WidgetPersonalEvents?,
         val automaticCandidates: List<CountdownCard>,
+        val art: ArtElective? = null,
     ) {
         /** Slow; call it on a worker thread. */
         fun build(): WidgetSnapshot = WidgetSnapshotBuilder(this).build()
@@ -106,6 +111,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
 
     private val schedule = TimetableDaySchedule(
         input.timetable, input.changes, input.events, input.specials, includesChanges = true, customTimes = input.times,
+        visibility = LessonVisibility(input.art, input.classes, input.rules),
     )
     private val rules = input.rules
     private val classes = input.classes
@@ -292,7 +298,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         val room: String
         when (content) {
             is GridBlock.Content.Normal -> {
-                val names = content.lesson.names
+                val names = names(content.lesson)
                 subjects = listOf(TimetableDisplayText.cellSubject(TimetableDisplayText.continuous(names.cellSubject)))
                 teacher = TimetableDisplayText.continuous(names.cellTeacher)
                 room = names.cellRoom
@@ -326,11 +332,11 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
         is GridBlock.Content.Change -> names(content.change).after
     }
 
-    private fun names(lesson: PDFLesson): TimetableLessonNames = rules?.applying(lesson.names, lesson.className) ?: lesson.names
+    private fun names(lesson: PDFLesson): TimetableLessonNames = rules.lessonNames(lesson, schedule.visibility)
 
     private fun names(item: TimetableSchedule.SpecialItem, className: String): TimetableLessonNames {
         val source = TimetableLessonNames(item.lesson.subject, item.lesson.teacher, item.lesson.room)
-        return rules?.applying(source, className) ?: source
+        return rules?.applying(source, className, item.kind) ?: source
     }
 
     private fun names(change: ScheduleChange): ChangePresentation = rules?.presenting(change) ?: ChangePresentation.source(change)
@@ -339,7 +345,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
     private fun comparison(change: ScheduleChange): ChangeComparison {
         val day = SchoolDate(iso8601 = change.changeDate)
         val candidates = if (day == null) emptyMap() else change.detailPeriods.orEmpty().associateWith { period ->
-            val slot = schedule.sourceIndex.slot(day, period, change.displayClassName, includesChanges = false)
+            val slot = schedule.visibleSlot(day, period, change.displayClassName, includesChanges = false)
             slot.baseLessons.map { ChangeBaseCandidate(names(it), ChangeBaseCandidate.Source.regular) } + slot.specialLessons.map {
                 val source = if (it.kind == SpecialScheduleKind.exam) {
                     ChangeBaseCandidate.Source.exam
@@ -356,7 +362,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
     private fun changes(first: LocalDate): List<ChangeListRow> {
         val filtered = input.changeClasses
             .flatMap { TimetableSchedule.changes(schedule.changes, it, ChangeRange.today, first, first) }
-            .filter { TimetableSchedule.shouldDisplay(it, international, ::isMappedInternational) }
+            .filter { schedule.visibility.shows(it) && TimetableSchedule.shouldDisplay(it, international, ::isMappedInternational) }
             .sortedWith(compareBy({ it.changeDate }, { it.firstPeriodNumber }, { it.period }, { it.displayClassName }))
         return ChangeListRow.rows(filtered, ::comparison)
     }
@@ -399,7 +405,7 @@ class WidgetSnapshotBuilder private constructor(private val input: Input) {
                     automaticCandidates = from.automaticCandidates,
                     classes = from.classes,
                     changeClasses = from.changeClasses.ifEmpty { from.classes }.filter { it in TimetableSchedule.selectableClasses },
-                    international = from.international,
+                    international = from.international, art = from.art,
                     today = TimetableDaySchedule.schoolDay(at), period = SchoolDataPeriod.current(at),
                     language = WidgetSnapshot.displayLanguage, personal = personal,
                 ),

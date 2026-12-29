@@ -5,24 +5,26 @@ import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.HttpRequest
 import jp.n624.takupoke.core.common.PreferenceStore
+import jp.n624.takupoke.core.common.read
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.API_BASE_URL
-import jp.n624.takupoke.core.mapping.DistributedDataModel
+import jp.n624.takupoke.core.mapping.DistributedDataState
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
 import jp.n624.takupoke.core.mapping.MappingError
-import jp.n624.takupoke.core.mapping.MappingPackage
 import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import jp.n624.takupoke.core.mapping.MappingService
-import kotlinx.coroutines.CancellationException
+import jp.n624.takupoke.core.mapping.PublicDataModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The user's own favourites, hidden links and colours; [ready] is false while they cannot be read. */
@@ -45,16 +47,86 @@ data class LinkPreferencesState(
         saved?.payload?.recommendations(preferences.hiddenIDs).orEmpty()
 }
 
-/** The distributed links list with the user's settings for it. Use it on the thread of [scope]. */
-class LinksModel(
+class LinksFeed internal constructor(
+    val access: LinkAccess,
     documents: DocumentStore,
-    preferences: PreferenceStore,
     scope: CoroutineScope,
+    storage: CoroutineDispatcher,
+    private val network: HttpNetwork,
+    private val baseURL: String,
+    now: () -> Double,
+    changed: () -> Unit,
+) : PublicDataModel<SavedLinks>(
+    documents, scope, storage, "links/$access", SavedLinks.serializer(), LinksPayload.maximumBytes + 100_000, now, changed,
+) {
+    private val path = "v2/links/$access"
+    override val openFailureMessage get() = tr("一覧の保存先を開けませんでした。再試行してください。")
+    override val readWarning get() = tr("保存済みの一覧を読み込めませんでした。更新を試してください。")
+    override val currentMessage get() = tr("一覧は最新です。")
+    override val updatedMessage get() = tr("一覧を更新しました。")
+    override fun installation(value: SavedLinks) = Installation(value.revision, value.checkedAt)
+    override fun storageError() = LinksError(LinksError.Code.storage)
+
+    override fun validate(value: SavedLinks) {
+        if (value.validated().payload.access != access || value.revision?.let { !MappingRevisionResult.isValidRevision(it) } == true) {
+            throw LinksError(LinksError.Code.invalidResponse)
+        }
+    }
+
+    override suspend fun revision(installed: String): MappingRevisionResult =
+        MappingService(network, baseURL).checkRevision(installed, "$path/revision", LinksResponse.refusalMaximum) { status, data ->
+            LinksResponse.failure(access, status, data)
+        }
+
+    public override suspend fun download(expected: String?): SavedLinks {
+        val request = HttpRequest("$baseURL/$path", mapOf("Accept" to "application/json"), refusalMaximum = LinksResponse.refusalMaximum)
+        val response = BoundedHTTPResponse.read(request, network, LinksPayload.maximumBytes)
+        if (response.statusCode != 200) throw LinksResponse.failure(access, response.statusCode, response.body)
+        val received = response.header("X-Links-Revision")
+        if (received == null || !MappingRevisionResult.isValidRevision(received)) throw LinksError(LinksError.Code.invalidResponse)
+        if (expected != null && received != expected) throw MappingError.ChangedDuringDownload()
+        return withContext(Dispatchers.Default) {
+            LinksResponse.decode(200, response.body, response.header("ETag"), null).copy(revision = received).also(::validate)
+        }
+    }
+
+    override fun outsideSchool(error: Throwable) = (error as? LinksError)?.code == LinksError.Code.outsideSchoolNetwork
+
+    override fun description(error: Throwable) =
+        if (error is MappingError.ChangedDuringDownload) tr("取得中に一覧が更新されました。もう一度お試しください。")
+        else (error as? LinksError ?: LinksError(LinksError.Code.unavailable)).localizedDescription
+
+    override fun failureMessage(text: String) =
+        if (current == null) text else tr("%@ 保存済みの一覧を表示しています。", text)
+}
+
+/** All consumers use the same merged snapshot. Only the individual feeds are persisted. */
+class LinksModel(
+    private val documents: DocumentStore,
+    preferences: PreferenceStore,
+    private val scope: CoroutineScope,
     network: HttpNetwork,
-    storage: CoroutineDispatcher = Dispatchers.IO,
-    private val baseURL: String = API_BASE_URL,
+    private val storage: CoroutineDispatcher = Dispatchers.IO,
+    baseURL: String = API_BASE_URL,
     private val searchDispatcher: CoroutineDispatcher = Dispatchers.Default,
-) : DistributedDataModel<SavedLinks>(documents, scope, network, "links", SavedLinks.serializer(), storage) {
+    now: () -> Double = { System.nanoTime() / 1e9 },
+) {
+    val feeds = LinkAccess.entries.associateWith { LinksFeed(it, documents, scope, storage, network, baseURL, now, ::publish) }
+    private val mutableState = MutableStateFlow(DistributedDataState<SavedLinks>())
+    val state = mutableState.asStateFlow()
+    val current get() = state.value.current
+    private var legacy: SavedLinks? = null
+    private var legacyWarning: String? = null
+    private var loaded = false
+    private var loading: Job? = null
+    @Volatile private var generation: Any? = Any()
+    private var displayed = emptyList<SavedLinks>()
+    val needsSchoolNetwork: Boolean
+        get() = feeds.getValue(LinkAccess.campus).let { it.outsideSchoolNetwork && it.current == null && legacy == null }
+
+    val campusUnavailable: Boolean
+        get() = feeds.getValue(LinkAccess.campus).let { it.state.value.failed && it.current == null && legacy == null }
+
     private val preferencesStore = LinkPreferencesStore(preferences)
     private val mutablePreferences = MutableStateFlow(LinkPreferencesState())
     val preferences: StateFlow<LinkPreferencesState> = mutablePreferences.asStateFlow()
@@ -63,64 +135,90 @@ class LinksModel(
         reloadPreferences()
     }
 
-    override val readWarning get() = tr("保存済みの一覧を読み込めませんでした。更新を試してください。")
-    override val currentMessage get() = tr("一覧は最新です。")
-    override val updatedMessage get() = tr("一覧を更新しました。")
-    override val openFailureMessage get() = tr("一覧の保存先を開けませんでした。再試行してください。")
-    override val updateAvailableMessage
-        get() = if (current == null) {
-            tr("認証して一覧を取得してください。学内ネットワークではMicrosoft認証を省略できます。")
-        } else {
-            tr("一覧に更新があります。")
+    private fun publish() {
+        val publicList = feeds.getValue(LinkAccess.public).state.value
+        val campus = feeds.getValue(LinkAccess.campus).state.value
+        val complete = publicList.current != null && campus.current != null
+        val lists = listOfNotNull(publicList.current, campus.current, legacy.takeUnless { complete })
+        val merged = if (displayed == lists) current else {
+            displayed = lists
+            lists.firstOrNull()?.let { first ->
+                first.copy(payload = first.payload.copy(categories = LinksPayload.merged(lists.map { it.payload })))
+            }
         }
-
-    override fun installation(value: SavedLinks) = Installation(value.revision, value.checkedAt)
-    override fun storageError() = LinksError(LinksError.Code.storage)
-
-    override fun validate(value: SavedLinks) {
-        value.validated()
-    }
-
-    override suspend fun fetchRevision(installed: String?, network: HttpNetwork): MappingRevisionResult =
-        MappingService(network, baseURL).checkRevision(installed, "links-revision")
-
-    override suspend fun fetch(token: String, revision: String, network: HttpNetwork): SavedLinks {
-        val request = HttpRequest(
-            "$baseURL/links", mapOf("Authorization" to "Bearer $token", "Accept" to "application/json"),
+        val warning = legacyWarning.takeIf { lists.isEmpty() }
+        mutableState.value = DistributedDataState(
+            current = merged, ready = loaded && publicList.ready && campus.ready,
+            // The account and status summaries reflect the list that can be checked anywhere.
+            busy = publicList.busy || campus.busy, failed = warning != null || publicList.failed,
+            message = warning ?: publicList.message?.takeIf { publicList.failed },
+            revisionConfirmation = publicList.revisionConfirmation,
         )
-        val response = BoundedHTTPResponse.read(request, network, LinksPayload.maximumBytes)
-        if (response.statusCode == 401 || response.statusCode == 403) throw MappingError.Authentication()
-        if (response.statusCode != 200) throw LinksError(LinksError.Code.unavailable)
-        val received = response.header("X-Links-Revision")
-        if (received == null || !MappingPackage.validRevision(received)) throw LinksError(LinksError.Code.invalidResponse)
-        if (received != revision) throw MappingError.ChangedDuringDownload()
-        // Up to 3 MB of JSON: not on the main thread.
-        return withContext(Dispatchers.Default) {
-            LinksResponse.decode(200, response.body, response.header("ETag"), null).copy(revision = revision)
-        }
     }
 
-    override fun description(error: Throwable, checkingRevision: Boolean): String =
-        (error as? MappingError)?.authenticationFailureDescription
-            ?: if (error is MappingError.ChangedDuringDownload) tr("取得中に一覧が更新されました。もう一度お試しください。")
-            else (error as? LinksError ?: LinksError(LinksError.Code.unavailable)).localizedDescription
-
-    override fun failureMessage(text: String): String =
-        if (current == null) text else tr("%@ 保存済みの一覧を表示しています。", text)
-
-    override fun loadIfNeeded() {
+    fun loadIfNeeded() {
+        val owner = generation ?: return
         if (!preferences.value.ready) reloadPreferences()
-        super.loadIfNeeded()
+        feeds.values.forEach { it.loadIfNeeded() }
+        if (loaded || loading?.isActive == true) return
+        loading = scope.launch {
+            val result = runCatching {
+                withContext(storage) {
+                    documents.read("links/saved", SavedLinks.serializer())?.validated()?.also { require(it.payload.access == null) }
+                }
+            }
+            if (generation !== owner) return@launch
+            legacy = result.getOrNull()
+            legacyWarning = if (result.isFailure) tr("保存済みの一覧を読み込めませんでした。更新を試してください。") else null
+            loaded = true
+            publish()
+        }
     }
 
-    /** Checks the public revision, at most every five minutes unless [force]. */
-    suspend fun refresh(force: Boolean = false) {
-        try {
-            revision(force)
-        } catch (error: Exception) {
-            currentCoroutineContext().ensureActive()
-            if (error !is CancellationException) report(error)
+    suspend fun waitForLoad() {
+        loading?.join()
+        feeds.values.forEach { it.waitForLoad() }
+    }
+
+    suspend fun refresh(force: Boolean = false) = withContext(scope.coroutineContext.minusKey(Job)) {
+        val owner = generation ?: return@withContext
+        loadIfNeeded()
+        waitForLoad()
+        if (owner !== generation) return@withContext
+        coroutineScope {
+            feeds.values.forEach { feed -> launch { if (owner === generation) feed.refresh(force) } }
         }
+        if (owner === generation && feeds.values.all { it.current != null } && (legacy != null || legacyWarning != null)) {
+            val removed = withContext(storage) {
+                runCatching {
+                    documents.transaction {
+                        if (owner !== generation) return@transaction
+                        documents.remove("links/saved")
+                        documents.remove("links/revision-check")
+                    }
+                }.isSuccess
+            }
+            if (owner === generation && removed) {
+                legacy = null
+                legacyWarning = null
+                publish()
+            }
+        }
+    }
+
+    fun resetForRetention() {
+        generation = null
+        loading?.cancel()
+        loading = null
+        loaded = false
+        legacy = null
+        legacyWarning = null
+        feeds.values.forEach { it.resetForRetention() }
+    }
+
+    fun resumeAfterRetention() {
+        if (generation == null) generation = Any()
+        feeds.values.forEach { it.resumeAfterRetention() }
     }
 
     /** Null while there is no list, and for an empty query. */

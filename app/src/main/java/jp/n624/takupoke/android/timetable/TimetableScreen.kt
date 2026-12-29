@@ -50,6 +50,7 @@ import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 import jp.n624.takupoke.core.personal.PersonalEventsState
 import jp.n624.takupoke.core.special.TimetableDisplayText
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.ChangeRange
 import jp.n624.takupoke.core.timetable.lessonSelection
 import jp.n624.takupoke.core.timetable.SpecialSelection
@@ -74,6 +75,7 @@ interface TimetableDestinations {
 private class TimetableChoices(
     val savedClasses: List<String>,
     val savedChangeClasses: List<String>,
+    val art: ArtElective?,
     val international: Boolean,
     val includesChanges: Boolean,
     val range: ChangeRange,
@@ -88,13 +90,14 @@ private class TimetableChoices(
 private fun TimetableSettings.collect(): TimetableChoices {
     val classes by this.selectedClasses.flow.collectAsState()
     val changeClasses by this.changeClasses.flow.collectAsState()
+    val art by this.art.flow.collectAsState()
     val international by this.international.flow.collectAsState()
     val includesChanges by this.includesChanges.flow.collectAsState()
     val range by this.changeRange.flow.collectAsState()
     val schoolYear by this.changeSchoolYear.flow.collectAsState()
-    return remember(classes, changeClasses, international, includesChanges, range, schoolYear) {
+    return remember(classes, changeClasses, art, international, includesChanges, range, schoolYear) {
         TimetableChoices(
-            decodeClasses(classes), decodeClasses(changeClasses), international, includesChanges,
+            decodeClasses(classes), decodeClasses(changeClasses), ArtElective.fromRawValue(art), international, includesChanges,
             ChangeRange.fromRawValue(range) ?: ChangeRange.today, schoolYear,
         )
     }
@@ -116,7 +119,7 @@ fun TimetableScreen(
 ) {
     val choices = settings.collect()
     val content = remember(sources.scheduleRevision, choices, state.today) {
-        sources.content(choices.classes, choices.international, choices.includesChanges, state.today)
+        sources.content(choices.classes, choices.international, choices.includesChanges, state.today, choices.art)
     }
     val bounds = remember(content, state.anchor) { content.reachableWeeks(state.anchor) }
 

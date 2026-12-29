@@ -298,4 +298,39 @@ class LinksTests {
         invalid { store.recoverReadableValues() }
         assertEquals(unknown, defaults.element(key))
     }
+
+    @Test fun audienceAndOptionalNoteSurviveCacheAndWireValidation() {
+        val documents = MemoryDocumentStore()
+        for (access in LinkAccess.entries) {
+            val empty = LinksPayload("v2", "sha256-" + "b".repeat(64), emptyList(), access)
+            assertEquals(empty, LinksPayload.decode(encode(empty)))
+            invalid { LinksPayload.decode(encode(empty.copy(version = "v1"))) }
+            invalid { LinksPayload.decode(encode(empty.copy(access = null))) }
+            val unknown = encode(empty).decodeToString().replace(access.name, "fictional")
+            invalid { LinksPayload.decode(unknown.encodeToByteArray()) }
+            fun noted(note: String?) = payload(listOf(item().copy(note = note)), "v2").copy(access = access)
+            for (note in listOf(null, "架空の注意", "架".repeat(60))) {
+                val body = encode(noted(note))
+                if (note == null) assertTrue("\"note\"" !in body.decodeToString())
+                val saved = LinksResponse.decode(200, body, tag, null)
+                documents.write("links/$access/saved", SavedLinks.serializer(), saved)
+                assertEquals(saved, documents.read("links/$access/saved", SavedLinks.serializer())?.validated())
+                assertEquals(note, saved.payload.categories.single().buttons.single().note)
+            }
+            for (bad in listOf("", " 架空", "架空 ", "架空\u0007注意", "架空\n注意", "架".repeat(61))) {
+                invalid { LinksPayload.decode(encode(noted(bad))) }
+            }
+        }
+    }
+
+    @Test fun mergedListUsesStableSortAndFirstOccurrenceAcrossCategories() {
+        val first = payload(listOf(item("shared", sortOrder = 2), item("first")))
+        val second = payload(listOf(item("later"), item("shared", label = "架空の重複")))
+        val other = LinkCategory("other", "架空", 0, listOf(item("last").copy(categoryId = "other")))
+        val empty = LinkCategory("empty", "架空", 2, emptyList())
+        val result = LinksPayload.merged(listOf(first, second.copy(categories = second.categories + other + empty)))
+        assertEquals(listOf("other", "fictional-category"), result.map { it.id })
+        assertEquals(listOf("first", "later", "shared"), result.last().buttons.map { it.id })
+        assertEquals("架空リンクA", result.last().buttons.last().label)
+    }
 }

@@ -2,6 +2,12 @@ package jp.n624.takupoke.android.e2e
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.UUID
+import jp.n624.takupoke.core.common.storageJson
+import jp.n624.takupoke.core.mapping.MappingModel
+import jp.n624.takupoke.core.mapping.SchoolNames
+import jp.n624.takupoke.core.pdf.PDFAnalysis
+import jp.n624.takupoke.core.syllabus.SyllabusData
 import jp.n624.takupoke.android.pdf.PDFKitReader
 import jp.n624.takupoke.android.testing.SampleData
 import jp.n624.takupoke.core.changes.ChangeNormalizer
@@ -47,6 +53,27 @@ class SyntheticMaterialsTest {
         assertEquals("架空室201", monday.first().names.room)
         val parallel = result.lessons.filter { it.className == "2_ES" && it.weekday == 1 }
         assertEquals(listOf("架空選択X", "架空選択Y", "架空選択X", "架空選択Y"), parallel.map { it.names.subject })
+    }
+
+    @Test fun timetablePdfThroughSavedAnalysisToFullNames() {
+        val result = withFile(SampleData.timetablePdf(note = "* 架空室F:架空演習室(架空棟2階)")) {
+            PDFSchoolParser.parse(PDFKitReader.read(it, MaterialKind.timetable) {}, MaterialKind.timetable, "digest", "sample.pdf")
+        }
+        val saved = storageJson.decodeFromString(PDFAnalysis.serializer(), storageJson.encodeToString(PDFAnalysis.serializer(), result))
+        val year = saved.schoolYear
+        val subject = SyllabusData.Subject("S3", "subject_code", "架空総合演習Ⅲ", "架空", "必修",
+            listOf(2), listOf("1Q"), year, listOf("架空教員F　見本"))
+        val department = SyllabusData.Department(if (year >= 2027) "49" else "35", year, listOf(subject))
+        val syllabus = SyllabusData(2, 1, listOf(department)).validated()
+        val key = MappingModel.Key(UUID.randomUUID(), UUID.randomUUID(), "fictional", year)
+        val names = SchoolNames(MappingModel.Source(key, saved, null, emptyList(), syllabus).input())
+        val lesson = saved.lessons.single { it.className == "2_CN" && it.weekday == 3 && it.period == 3 }
+        val shown = names.rules.applying(lesson.names, lesson.className)
+        assertEquals("架空演習3", shown.cellSubject)
+        assertEquals("架空総合演習Ⅲ", shown.detailSubject)
+        assertEquals("架空教員F　見本", shown.detailTeacher)
+        assertEquals("架空演習室（架空棟2階）", shown.detailRoom)
+        assertEquals(result.lessons, saved.lessons)
     }
 
     @Test fun exam() {

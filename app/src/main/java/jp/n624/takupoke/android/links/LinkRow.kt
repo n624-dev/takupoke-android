@@ -136,6 +136,7 @@ private fun LinkRowContent(
             }
             Column(Modifier.weight(1f)) {
                 Text(item.label)
+                item.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (subtitle != null) {
                     Text(
                         subtitle, style = MaterialTheme.typography.bodySmall,

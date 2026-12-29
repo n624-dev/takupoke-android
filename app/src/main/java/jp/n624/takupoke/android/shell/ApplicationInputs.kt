@@ -11,6 +11,7 @@ import jp.n624.takupoke.core.events.countdownAnnouncementCoverage
 import jp.n624.takupoke.core.events.countdownSourceEvidence
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import jp.n624.takupoke.core.widget.WidgetSnapshotBuilder
 import jp.n624.takupoke.core.widget.WidgetSnapshotSources
@@ -31,6 +32,7 @@ internal fun ApplicationData.countdownInputs(at: Instant): CountdownInputs? {
         selection = CountdownClassSelection(
             classes(preferences.timetableSelectedClasses.value).filter { it in TimetableSchedule.selectableClasses },
             preferences.timetableInternationalStudent.value,
+            ArtElective.fromRawValue(preferences.timetableArtElective.value),
         ),
         exams = if (application.ready) examSources() else null,
     )
@@ -60,7 +62,7 @@ internal fun ApplicationData.widgetSources(): WidgetSnapshotSources {
     return WidgetSnapshotSources(
         scheduleReady = regular.operation.widgetReady && special.operation.widgetReady,
         countdownsLoaded = cards.storageState != CountdownState.StorageState.unloaded,
-        namesSettled = names.ready || names.failed,
+        namesSettled = names.ready,
         timesSettled = lessonTimes.ready || lessonTimes.failed,
         timetable = regular.library.pdfAnalyses[MaterialKind.timetable.rawValue],
         changes = regular.library.changeAnalysis,
@@ -73,6 +75,7 @@ internal fun ApplicationData.widgetSources(): WidgetSnapshotSources {
         classes = classes(preferences.timetableSelectedClasses.value),
         changeClasses = classes(preferences.timetableChangeClasses.value),
         international = preferences.timetableInternationalStudent.value,
+        art = ArtElective.fromRawValue(preferences.timetableArtElective.value),
         personal = personalEvents.widgetEvents(WidgetSnapshotBuilder.weeks(homeClock.currentDate)),
     )
 }

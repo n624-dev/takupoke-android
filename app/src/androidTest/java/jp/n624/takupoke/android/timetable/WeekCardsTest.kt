@@ -26,6 +26,8 @@ import jp.n624.takupoke.core.personal.PersonalEventsState
 import jp.n624.takupoke.core.special.*
 import jp.n624.takupoke.core.times.SavedTimetableTimes
 import jp.n624.takupoke.core.times.TimetableTimes
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.ChangeRange
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -148,6 +150,30 @@ class WeekCardsTest {
         reveal(grid)
         compose.onAllNodes(cards).assertCountEquals(lessons)
         for (p in 1..12) compose.onAllNodesWithTag("timetable-period-$p").assertCountEquals(if (p <= count) 1 else 0)
+    }
+
+    @Test fun changingArtUpdatesTheWeekDetailsAndChangeList() {
+        settings.selectedClasses.value = "1_1"
+        val shared = PDFLesson("1_1", 1, 1, TimetableLessonNames("芸術", "架空甲・架空乙・架空丙", "a・b・c"), "", 1)
+        val music = ScheduleChange(monday.toString(), "1_1", "2", "", "芸術（音楽）", "", "", "補講", "", "")
+        val data = sources(listOf(shared), changes = listOf(music, music.copy(className = "1_IT")))
+        show(data)
+        rows(8, 2)
+        card("芸術（音楽・美術・書道）").assertExists()
+        compose.runOnIdle { settings.art.value = "美術" }
+        rows(8, 1)
+        card("芸術（音楽・美術・書道）").assertDoesNotExist()
+        card("芸術（美術）").assert(hasContentDescription("教員、架空乙、教室、b", substring = true)).performClick()
+        compose.await("timetable-detail")
+        val detail = hasAnyAncestor(hasTestTag("timetable-detail"))
+        for (value in listOf("芸術（美術）", "架空乙", "b")) compose.onNode(detail and hasText(value)).assertExists()
+        compose.runOnIdle { settings.art.value = "" }
+        node("timetable-detail").assertDoesNotExist()
+        rows(8, 2)
+
+        val content = data.content(listOf("1_1"), false, true, monday, ArtElective.art)
+        val list = TimetableChangeList(content, listOf("1_1", "1_IT"), ChangeRange.all, monday)
+        assertEquals("1_IT", list.rows.single().group.single().displayClassName)
     }
 
     @Test fun consecutiveCardsAcrossAllSourcesExposeTheirFullDescriptions() {

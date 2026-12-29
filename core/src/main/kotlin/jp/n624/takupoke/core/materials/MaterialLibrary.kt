@@ -399,6 +399,7 @@ class MaterialLibrary(root: File, replace: (File, ByteArray) -> Unit = SelectedF
         }
 
         fun validPDFAnalysis(analysis: PDFAnalysis): Boolean {
+            if (analysis.legend != null && (analysis.kind != MaterialKind.timetable || !analysis.legend.isValid)) return false
             val validSize = analysis.lessons.size + analysis.events.size <= PDFSchoolParser.maximumRecords
             if (analysis.version !in 1..PDFAnalysis.parserVersion || !validSize) return false
             if (!validSlots(analysis)) return false

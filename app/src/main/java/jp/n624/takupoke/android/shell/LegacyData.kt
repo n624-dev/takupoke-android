@@ -67,11 +67,11 @@ class LegacyData(context: Context) {
         return found
     }
 
-    /** Moves links, names and lesson times to [store] and reads which documents were selected. Blocks. */
+    /** Moves links and lesson times to [store] and reads which documents were selected. Blocks. */
     fun importAccountData(store: DocumentStore) {
         open { database ->
             val rows = database.rows("SELECT key, value FROM value_store WHERE key NOT LIKE 'events%'")
-            if (LegacyAccountData.entries.any { it.key in rows }) {
+            if ("mapping" in rows || LegacyAccountData.entries.any { it.key in rows }) {
                 for (data in LegacyAccountData.entries) data.import(rows, store)
                 database.delete("value_store", "key NOT LIKE 'events%' AND key != 'period'", null)
             }

@@ -220,7 +220,7 @@ class WeekGridBuilder(
         val time = if (showsTime) content.cardTime(card, day)?.let { timeLine(it, width) } else null
         return when (val shown = block.content) {
             is GridBlock.Content.Normal -> {
-                val names = shown.lesson.names
+                val names = content.lessonNames(shown.lesson)
                 listOfNotNull(
                     subjectLine(TimetableDisplayText.continuous(names.cellSubject), width),
                     time,

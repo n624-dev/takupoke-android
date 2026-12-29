@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,24 +36,23 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jp.n624.takupoke.android.R
-import jp.n624.takupoke.android.account.AccountDataSettingsView
 import jp.n624.takupoke.android.shell.ButtonRow
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.ListRow
 import jp.n624.takupoke.android.shell.LoadingRow
-import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
-import jp.n624.takupoke.android.shell.NavigationRow
 import jp.n624.takupoke.android.shell.ScreenScaffold
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.android.shell.VerticalFoldReader
 import jp.n624.takupoke.android.shell.horizontalSizeClass
 import jp.n624.takupoke.core.common.AdaptiveLayout
 import jp.n624.takupoke.core.l10n.tr
+import jp.n624.takupoke.core.links.LinkAccess
 import jp.n624.takupoke.core.links.LinkItem
 import jp.n624.takupoke.core.links.LinkSearch
 import jp.n624.takupoke.core.links.LinksModel
 import jp.n624.takupoke.core.links.SavedLinks
+import kotlinx.coroutines.launch
 
 /** The hits belong to exactly this list, query and set of hidden links. */
 private data class SearchRequest(val query: String, val list: SavedLinks?, val hidden: Set<String>)
@@ -62,6 +62,7 @@ private class CompletedSearch(val request: SearchRequest, val hits: List<LinkSea
 fun LinksView(model: LinksModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
+    val campus by model.feeds.getValue(LinkAccess.campus).state.collectAsStateWithLifecycle()
     val navigator = LocalNavigator.current
     var query by rememberSaveable { mutableStateOf("") }
     val request = remember(query, state.current, preferences.preferences.hiddenIDs) {
@@ -71,12 +72,7 @@ fun LinksView(model: LinksModel) {
     LaunchedEffect(request) {
         completed = model.search(request.query, request.hidden)?.let { CompletedSearch(request, it) }
     }
-    val account = LocalApplicationData.current.account
-    LaunchedEffect(model) {
-        model.loadIfNeeded()
-        // A running sign-in download already checks the revision.
-        if (!account.busy.value) model.refresh()
-    }
+    LaunchedEffect(model) { model.refresh() }
 
     ScreenScaffold(
         tr("一覧"),
@@ -92,7 +88,7 @@ fun LinksView(model: LinksModel) {
                 BoxWithConstraints {
                     val columns = AdaptiveLayout.linkColumns(horizontalSizeClass(), maxWidth.value.toDouble(), fold != null)
                     LazyColumn(Modifier.fillMaxSize()) {
-                        item(key = "status") { LinksStatus(model) }
+                        item(key = "status") { LinksStatus(model, campus.message?.takeIf { campus.failed }) }
                         val list = state.current ?: return@LazyColumn
                         if (request.query.isNotEmpty()) {
                             header(tr("検索結果"))
@@ -111,6 +107,11 @@ fun LinksView(model: LinksModel) {
                                 rows(links.map { it to null }, columns, model)
                             }
                             if (categories.isEmpty()) note(tr("表示できるリンクがありません。"))
+                            if (campus.current == null && model.needsSchoolNetwork) {
+                                note(tr("学内ネットワークに接続すると、学内限定のリンクも表示されます。"))
+                            } else if (model.campusUnavailable) {
+                                note(tr("学内限定のリンクを取得できませんでした。"))
+                            }
                         }
                     }
                 }
@@ -137,34 +138,22 @@ private fun SearchField(query: String, change: (String) -> Unit) = OutlinedTextF
 
 /** What is wrong with the list or its settings, and the way to download it. */
 @Composable
-private fun LinksStatus(model: LinksModel) {
+private fun LinksStatus(model: LinksModel, campusError: String?) {
     val state by model.state.collectAsStateWithLifecycle()
-    val accountBusy by LocalApplicationData.current.account.busy.collectAsStateWithLifecycle()
-    val navigator = LocalNavigator.current
-    val openSettings = { navigator.push("account/data") { AccountDataSettingsView() } }
-    val message = state.message
+    val scope = rememberCoroutineScope()
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         LinksPreferencesWarning(model)
-        if (state.current != null) {
-            if (state.failed && message != null) {
-                Section {
-                    ListRow { InlineWarning(message) }
-                    NavigationRow(tr("リンク一覧の更新を確認"), onClick = openSettings)
-                }
-            }
-        } else {
+        val failure = state.message ?: campusError
+        if (state.current == null || failure != null) {
             Section {
-                if (state.busy || accountBusy) {
+                if (state.current == null && (state.busy || !state.ready && !state.failed)) {
                     LoadingRow(tr("一覧を取得中⋯"))
                 } else {
                     ListRow {
-                        if (state.failed) {
-                            InlineWarning(message ?: tr("一覧を取得できませんでした。"))
-                        } else {
-                            Text(tr("一覧はまだ取得されていません。"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        if (failure != null) InlineWarning(failure)
+                        else Text(tr("一覧はまだ取得されていません。"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    NavigationRow(tr("リンク一覧を取得"), onClick = openSettings)
+                    ButtonRow(tr("再試行"), enabled = !state.busy) { scope.launch { model.refresh(force = true) } }
                 }
             }
         }

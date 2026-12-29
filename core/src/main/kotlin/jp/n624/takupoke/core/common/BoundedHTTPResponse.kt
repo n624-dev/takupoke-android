@@ -16,6 +16,7 @@ class HttpRequest(
     val headers: Map<String, String> = emptyMap(),
     val method: String = "GET",
     val body: ByteArray? = null,
+    val refusalMaximum: Int = 0,
 )
 
 class HttpResponse(val statusCode: Int, headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0)) {
@@ -25,7 +26,7 @@ class HttpResponse(val statusCode: Int, headers: Map<String, String> = emptyMap(
 
 /**
  * The network, replaceable in tests. No redirects, cookies or cache. The body is read for status 200 only
- * (a 304 with a body is an error); other statuses return an empty body.
+ * (a 304 with a body is an error); an opted-in request can also read a bounded 403 refusal.
  */
 interface HttpNetwork {
     suspend fun read(request: HttpRequest, maximum: Int): HttpResponse

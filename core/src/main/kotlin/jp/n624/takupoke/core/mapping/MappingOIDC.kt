@@ -39,7 +39,7 @@ class MappingOIDC(private val browser: AuthorizationBrowser) {
         @SerialName("id_token") val idToken: String,
     )
 
-    suspend fun accessToken(network: HttpNetwork, selection: AccountDataSelection = AccountDataSelection.all): String {
+    suspend fun accessToken(network: HttpNetwork, selection: AccountDataSelection = AccountDataSelection.times): String {
         if (!selection.isValid || active) throw MappingError.Authentication()
         currentCoroutineContext().ensureActive()
         val requiredScopes = scopes(selection.scope)
@@ -143,7 +143,6 @@ class MappingOIDC(private val browser: AuthorizationBrowser) {
                 add("nonce" to nonce)
                 add("code_challenge" to challenge)
                 add("code_challenge_method" to "S256")
-                if (selection.permitsSchoolNetwork) add("acr_values" to AccountDataSelection.STANDARD)
             }
             return "$ISSUER/oauth/authorize?" + items.joinToString("&") { (name, value) ->
                 name + "=" + URLEncoder.encode(value, "UTF-8").replace("+", "%20")

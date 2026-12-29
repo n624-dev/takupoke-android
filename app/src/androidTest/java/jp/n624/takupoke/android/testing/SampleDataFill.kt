@@ -30,13 +30,9 @@ fun SampleData.fill(test: TestData, documents: Boolean = true) {
     if (documents) selectDocuments(test)
 
     runBlocking {
-        val sources = listOf(
-            data.mappings to "mapping-revision",
-            data.links to "links-revision",
-            data.times to "timetable-times-revision",
-            data.syllabus to "syllabus-revision",
-        )
-        for ((source, name) in sources) source.download("sample-token", revision(name), test.network)
+        data.links.refresh(force = true)
+        data.syllabus.refresh(force = true)
+        data.times.download("sample-token", revision("timetable-times-revision"), test.network)
     }
 
     val year = today.schoolYear

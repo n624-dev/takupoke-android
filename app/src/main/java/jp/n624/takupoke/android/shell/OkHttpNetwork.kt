@@ -48,6 +48,9 @@ class OkHttpNetwork : HttpNetwork {
                     ) { job.ensureActive() }
                     // A 304 can advertise the length a 200 would have used.
                     response.code == 304 -> BoundedHTTPResponse.collect(source.byteStream(), -1, 0) { job.ensureActive() }
+                    response.code == 403 && request.refusalMaximum > 0 -> BoundedHTTPResponse.collect(
+                        source.byteStream(), source.contentLength(), request.refusalMaximum,
+                    ) { job.ensureActive() }
                     else -> ByteArray(0)
                 }
                 HttpResponse(response.code, headers, body)

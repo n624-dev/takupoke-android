@@ -75,13 +75,11 @@ import jp.n624.takupoke.core.common.JapaneseDateDisplay
 import jp.n624.takupoke.core.common.MemoryPreferences
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.schoolYear
-import jp.n624.takupoke.core.common.write
 import jp.n624.takupoke.core.l10n.AppLanguage
 import jp.n624.takupoke.core.l10n.L10n
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.mapping.MappingRule
 import jp.n624.takupoke.core.mapping.MappingRules
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.materials.MaterialRecord
@@ -709,16 +707,9 @@ class TimetableScreenTest {
             val fixture = MappingRules(List(size) { index ->
                 MappingRule(if (index == size - 1) "架空科目A" else "略号$index", "架空正式科目$index")
             }, emptyList(), emptyList())
-            val saved = SavedMapping(
-                SampleData.revision("rules$size"), "v1", 2, "tag", "a".repeat(64), "2032-04-01T00:00:00Z", Instant.EPOCH, fixture,
-            )
-            val store = app.data.database.school
-            store.write("mapping/saved", SavedMapping.serializer(), saved)
-            val model = MappingModel(store, app.data.scope, app.network)
-            onMain { model.loadIfNeeded() }
-            waitUntil("saved rules loaded") { model.state.value.ready }
-            val loaded = checkNotNull(model.current)
-            assertEquals(saved, loaded)
+            val encoded = Json.encodeToString(MappingRules.serializer(), fixture)
+            val loaded = SchoolNames(Json.decodeFromString(MappingRules.serializer(), encoded))
+            assertEquals(fixture, loaded.rules)
             val rules = loaded.rules
             fun checkMemory() {
                 val heap = Runtime.getRuntime()

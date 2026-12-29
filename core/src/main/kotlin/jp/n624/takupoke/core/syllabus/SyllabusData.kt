@@ -5,14 +5,12 @@ import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinkText
 import jp.n624.takupoke.core.links.SyllabusLinkPolicy
 import jp.n624.takupoke.core.mapping.MappingRules
+import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
 import java.net.URI
 import java.time.Instant
 
-/**
- * Subjects of the public syllabus site per department and opening year. The data is distributed
- * behind the links permission and holds no teachers.
- */
+/** Public syllabus subjects by department and opening year. */
 @Serializable
 data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departments: List<Department>) {
     @Serializable
@@ -25,6 +23,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         val grades: List<Int>,
         val quarters: List<String>,
         val linkYear: Int,
+        @Required val teachers: List<String> = emptyList(),
     )
 
     @Serializable
@@ -33,7 +32,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
     }
 
     fun validated(): SyllabusData {
-        val valid = schemaVersion == 1 && schoolId > 0 && departments.size <= 100 &&
+        val valid = schemaVersion == 2 && schoolId > 0 && departments.size <= 100 &&
             departments.distinctBy { it.key }.size == departments.size &&
             departments.sumOf { it.subjects.size } <= 5000 &&
             departments.all { department -> isValid(department) && department.subjects.all { isValid(it) } }
@@ -49,7 +48,8 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         val quarters = subject.quarters.map { quarterNames.indexOf(it) }
         return LinkText.isID(subject.subjectCode, 32) && subject.linkParameter in linkParameters &&
             validText(subject.name, 200) && validText(subject.category, 40) && validText(subject.requirement, 40) &&
-            subject.linkYear in years &&
+            subject.linkYear in years && subject.teachers.size <= 30 &&
+            subject.teachers.distinct().size == subject.teachers.size && subject.teachers.all { validText(it, 80) } &&
             subject.grades.isNotEmpty() && subject.grades.all { it in 1..5 } && ascending(subject.grades) &&
             -1 !in quarters && ascending(quarters)
     }
@@ -66,6 +66,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         private val years = 1990..2100
 
         fun decode(data: ByteArray): SyllabusData = try {
+            if (data.size > maximumBytes) throw SyllabusError(SyllabusError.Code.invalidData)
             LinkText.json.decodeFromString(serializer(), LinkText.utf8(data)).validated()
         } catch (error: IllegalArgumentException) {
             throw SyllabusError(SyllabusError.Code.invalidData, error)
@@ -74,14 +75,13 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
 }
 
 class SyllabusError(val code: Code, cause: Throwable? = null) : Exception(code.name, cause) {
-    enum class Code { invalidData, unavailable, storage, authentication, changed }
+    enum class Code { invalidData, unavailable, storage, changed }
 
     val localizedDescription: String
         get() = when (code) {
             Code.invalidData -> tr("シラバスの科目データの形式を確認できませんでした。")
             Code.unavailable -> tr("シラバスの科目データを取得できませんでした。")
             Code.storage -> tr("シラバスの科目データを保存できませんでした。")
-            Code.authentication -> tr("認証を完了できませんでした。")
             Code.changed -> tr("取得中にシラバスの科目データが更新されました。もう一度お試しください。")
         }
 

@@ -51,6 +51,7 @@ object PDF239SchoolParser {
                 "適用開始日・終了日はPDFの学期名から推測していません。時間割変更は日付ごとの表示時に反映します。",
             ),
             strictTimetableSlots = provenSlots,
+            legend = RoomLegend.read(pages, check),
         )
     }
 

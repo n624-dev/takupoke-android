@@ -38,9 +38,13 @@ class TimetableDaySchedule(
     val includesChanges: Boolean,
     val customTimes: TimetableTimes? = null,
     sourceIndex: TimetableSchedule.SourceIndex? = null,
+    val visibility: LessonVisibility = LessonVisibility(),
 ) {
     val sourceIndex: TimetableSchedule.SourceIndex =
         sourceIndex ?: TimetableSchedule.SourceIndex(timetable, changes, events, specials)
+
+    fun visibleSlot(day: LocalDate, period: Int, className: String, includesChanges: Boolean): Slot =
+        visibility.visibleSlot(sourceIndex.slot(day, period, className, includesChanges), className)
 
     // region Times
 
@@ -114,7 +118,7 @@ class TimetableDaySchedule(
         val specialItems = visibleSpecialLessons ?: slot.specialLessons
         if (specialItems.isNotEmpty()) return specialSlotTime(specialItems, period)
         val sourceTimes = specials.flatMap { analysis ->
-            analysis.lessons.filter { it.date == day.iso8601 && it.className == className && it.period == period }
+            specialLessonsAt(analysis, day, className, period)
                 .mapNotNull { analysis.displayTime(it, period..period) }
         }.toSet()
         if (sourceTimes.isNotEmpty()) return sourceTimes.singleOrNull()
@@ -142,6 +146,12 @@ class TimetableDaySchedule(
         return (!plan.apiTest || has(SpecialScheduleKind.exam)) && (!plan.apiTestReturn || has(SpecialScheduleKind.examReturn))
     }
 
+    private fun specialLessonsAt(
+        source: SpecialScheduleAnalysis, day: LocalDate, className: String, period: Int,
+    ): List<SpecialScheduleLesson> = source.lessons.filter {
+        it.date == day.iso8601 && it.className == className && it.period == period && visibility.shows(it)
+    }
+
     private fun specialChangeTime(
         day: LocalDate,
         className: String,
@@ -150,9 +160,7 @@ class TimetableDaySchedule(
     ): String? = agreed(
         sources.map { source ->
             joinedTime(periods) { period ->
-                val lessons = source.lessons.filter {
-                    it.date == day.iso8601 && it.className == className && it.period == period
-                }
+                val lessons = specialLessonsAt(source, day, className, period)
                 if (lessons.isEmpty()) {
                     source.periodTime(day.iso8601, period)
                 } else {
@@ -186,7 +194,7 @@ class TimetableDaySchedule(
             if (applicable.isNotEmpty()) return specialChangeTime(day, className, periods, applicable)
         }
         fun time(period: Int): String? =
-            slotTime(sourceIndex.slot(day, period, className, includesChanges), day, className, period)
+            slotTime(visibleSlot(day, period, className, includesChanges), day, className, period)
         val first = time(block.startPeriod) ?: return null
         if (block.startPeriod == block.endPeriod) return first
         return joined(first, time(block.endPeriod) ?: return null)
@@ -244,7 +252,7 @@ class TimetableDaySchedule(
         matchedByRule: InternationalStudentRule? = null,
         periods: IntRange = TimetablePeriods.all,
     ): DayChangePlan = TimetableSchedule.dayChangePlan(
-        day, classes, timetable, changes, includesChanges, events, specials, international, matchedByRule, sourceIndex, periods,
+        day, classes, timetable, changes, includesChanges, events, specials, international, matchedByRule, sourceIndex, periods, visibility,
     )
 
     /** The other changes that affect the periods of [change], including kept previous ones of the paired class. */
@@ -252,15 +260,15 @@ class TimetableDaySchedule(
         val className = change.displayClassName
         val periods = change.detailPeriods.orEmpty()
         val related = TimetableSchedule.changes(day, className, changes)
-            .filter { other -> other != change && other.detailPeriods.orEmpty().any { it in periods } }
+            .filter { other -> other != change && visibility.shows(other) && other.detailPeriods.orEmpty().any { it in periods } }
             .toMutableList()
         if (change.retainedFrom != null || changes?.isPartial != true) return related
         val counterparts = classes.filter { TimetableSchedule.compatibleAdditionalClass(it, className) }
         for (period in periods) {
-            val lessons = sourceIndex.slot(day, period, className, includesChanges = true).applicationLessons
+            val lessons = visibleSlot(day, period, className, includesChanges = true).applicationLessons
                 .filter { it != DayChangePlan.Lesson.Unoccupied }
             for (counterpart in counterparts) {
-                val other = sourceIndex.slot(day, period, counterpart, includesChanges = true)
+                val other = visibleSlot(day, period, counterpart, includesChanges = true)
                 if (other.applicationLessons.none { it in lessons }) continue
                 other.changes.filterTo(related) { it.retainedFrom != null && it !in related }
             }
@@ -352,7 +360,7 @@ class TimetableDaySchedule(
         val lessons = if (item != null) {
             sameLessons(source, item.lesson, day, className, period)
         } else {
-            source.lessons.filter { it.date == day.iso8601 && it.className == className && it.period == period }
+            specialLessonsAt(source, day, className, period)
         }
         if (lessons.isEmpty() && item == null) return listOf(source.periodTime(day.iso8601, period))
         return lessons.map {

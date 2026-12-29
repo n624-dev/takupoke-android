@@ -15,7 +15,7 @@ import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.storageJson
 import jp.n624.takupoke.core.mapping.MappingRule
 import jp.n624.takupoke.core.mapping.MappingRules
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
 import jp.n624.takupoke.core.materials.MaterialRecord
@@ -31,6 +31,8 @@ import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Prepared
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Readiness
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.VisibilityEvidence
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -64,6 +66,39 @@ class ScheduleNotificationTest {
     private fun ScheduleNotificationSnapshot.changeNotice() = pending["changes"]
     private fun ScheduleNotificationSnapshot.targets() = pending["changes"]?.changeTargets
     private fun ScheduleNotificationSnapshot.sent() = withoutPending("changes")
+
+    @Test fun artChoiceFiltersTargetsWithoutChangingTheBaseline() {
+        val own = setOf("1_1")
+        fun row(period: String, subject: String) =
+            ScheduleChange(today.toString(), "1_1", period, subject, subject, "", "架空室", "", "", "")
+        val known = row("3", "架空科目")
+        val rows = listOf(known, row("1", "芸術（音楽）"), row("2", "芸術（美術）"))
+        val chosen = LessonVisibility(ArtElective.art, own)
+        val all = LessonVisibility()
+        for (international in listOf(false, true)) {
+            fun ScheduleNotificationSnapshot.update(records: List<ScheduleChange>, visibility: LessonVisibility): ScheduleNotificationSnapshot {
+                val changes = rowsByChange(records)
+                return reconciling(
+                    changes.keys, emptyMap(), changesOnly, today, own, changesEnabled = true, specialsEnabled = false,
+                    scope = ChangeScope(ChangeVisibility(changes, null, visibility), international),
+                ).restored()
+            }
+            val initial = ScheduleNotificationSnapshot()
+            val both = initial.update(listOf(known), all).update(rows, all)
+            assertEquals(listOf("1", "2"), both.targets()?.map { it.period })
+            val narrowed = initial.update(listOf(known), chosen).update(rows, chosen)
+            assertEquals(listOf("2"), narrowed.targets()?.map { it.period })
+            assertEquals(listOf("2"), both.update(rows, chosen).targets()?.map { it.period })
+            val baseline = initial.update(rows, all).update(rows, chosen)
+            assertNull(baseline.changeNotice())
+            assertNull(baseline.update(rows, all).changeNotice())
+            val withoutMusic = rows.filterNot { it.period == "1" }
+            assertNull(baseline.update(withoutMusic, chosen).changeNotice())
+            val withdrawal = initial.update(rows, all).update(withoutMusic, all)
+            assertEquals(listOf("1"), withdrawal.targets()?.map { it.period })
+            assertNull(withdrawal.update(withoutMusic, chosen).changeNotice())
+        }
+    }
 
     /** Resolves the rows as a partial edition and compares them. */
     private fun ScheduleNotificationSnapshot.resolving(
@@ -394,15 +429,14 @@ class ScheduleNotificationTest {
 
     @Test fun noticesUseVisibleChangedRowsAndRecheckBeforeSending() {
         val rule = MappingRule("留 架空略号B", "架空科目B", classes = listOf("3_XY"), internationalStudent = true)
-        val mapping = SavedMapping(
-            revision = "fictional", version = "v1", schemaVersion = 1, archiveETag = "", archiveSHA256 = "fictional-rules",
-            publishedAt = "", fetchedAt = Instant.EPOCH, rules = MappingRules(listOf(rule), emptyList(), emptyList()),
+        val mapping = SchoolNames(
+            rules = MappingRules(listOf(rule), emptyList(), emptyList()),
         )
-        fun scope(rows: List<ScheduleChange>, international: Boolean, mapping: SavedMapping?) =
+        fun scope(rows: List<ScheduleChange>, international: Boolean, mapping: SchoolNames?) =
             ChangeScope(ChangeVisibility(rowsByChange(rows), mapping), international)
         fun reconcile(
             previous: ScheduleNotificationSnapshot, rows: List<ScheduleChange>,
-            international: Boolean = false, using: SavedMapping? = mapping,
+            international: Boolean = false, using: SchoolNames? = mapping,
         ) = previous.reconciling(
             rowsByChange(rows).keys, emptyMap(), changesOnly, today, classes, changesEnabled = true, specialsEnabled = false,
             scope = scope(rows, international, using),
@@ -427,6 +461,26 @@ class ScheduleNotificationTest {
         assertEquals(listOf("1"), removed.targets()?.map { it.period })
         assertEquals(removed, removed.restored())
         assertEquals(1, reconcile(hidden, listOf(scheduleChange("架空科目E")) + hiddenRows).changeNotice()?.count)
+    }
+
+    @Test fun changingOnlyDisplayNamesKeepsThePrintedBaselineSilent() {
+        val row = scheduleChange("架空科目A")
+        fun reconcile(previous: ScheduleNotificationSnapshot, printed: ScheduleChange, names: SchoolNames?) =
+            rowsByChange(listOf(printed)).let { rows ->
+                previous.reconciling(rows.keys, emptyMap(), changesOnly, today, classes,
+                    changesEnabled = true, specialsEnabled = false, scope = ChangeScope(ChangeVisibility(rows, names), false))
+            }
+        val first = reconcile(ScheduleNotificationSnapshot(), row, null)
+        val old = first.copy(changeVisibility = first.changeVisibility?.copy(mappingRevision = "old-archive"))
+        val names = SchoolNames(MappingRules(listOf(MappingRule("架空科目A", "架空正式科目A")), emptyList(), emptyList()))
+        val migrated = reconcile(old, row, names)
+        assertEquals(old.changes, migrated.changes)
+        assertNull(migrated.changeNotice())
+        val renamed = SchoolNames(names.rules.copy(rooms = listOf(MappingRule("架A", "架空教室A"))))
+        val same = reconcile(migrated, row, renamed)
+        assertEquals(migrated.changeVisibility, same.changeVisibility)
+        assertNull(same.changeNotice())
+        assertNotNull(reconcile(same, scheduleChange("架空科目B"), renamed).changeNotice())
     }
 
     @Test fun hiddenChangesInTheTimetableDoNotNotify() {

@@ -4,10 +4,11 @@ import jp.n624.takupoke.core.common.DocumentStore
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.mapping.API_BASE_URL
+import jp.n624.takupoke.core.mapping.AccountDataSource
 import jp.n624.takupoke.core.mapping.DistributedDataModel
 import jp.n624.takupoke.core.mapping.DistributedRevisionConfirmation.Installation
 import jp.n624.takupoke.core.mapping.MappingError
-import jp.n624.takupoke.core.mapping.MappingPackage
+import jp.n624.takupoke.core.mapping.MappingRevisionResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,7 @@ class TimetableTimesModel(
     storage: CoroutineDispatcher = Dispatchers.IO,
 ) : DistributedDataModel<SavedTimetableTimes>(
     documents, scope, network, "times", SavedTimetableTimes.serializer(), storage,
-) {
+), AccountDataSource {
     override val readWarning get() = tr("保存済みの授業時刻を読み込めませんでした。学校アカウントで取得し直してください。")
     override val currentMessage get() = tr("授業時刻は最新です。")
     override val updatedMessage get() = tr("授業時刻を更新しました。")
@@ -29,7 +30,7 @@ class TimetableTimesModel(
     override fun installation(value: SavedTimetableTimes) = Installation(value.revision, value.fetchedAt)
 
     override fun validate(value: SavedTimetableTimes) {
-        if (!MappingPackage.validRevision(value.revision)) throw TimetableTimesError.Storage()
+        if (!MappingRevisionResult.isValidRevision(value.revision)) throw TimetableTimesError.Storage()
         value.data.validated()
     }
 

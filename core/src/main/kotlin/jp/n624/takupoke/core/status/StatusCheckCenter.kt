@@ -7,7 +7,6 @@ import jp.n624.takupoke.core.events.SchoolEventsModel
 import jp.n624.takupoke.core.events.SchoolEventsSourcePresentation
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.links.LinksModel
-import jp.n624.takupoke.core.mapping.MappingModel
 import jp.n624.takupoke.core.status.StatusPresentation.Tone
 import jp.n624.takupoke.core.syllabus.SyllabusModel
 import jp.n624.takupoke.core.times.TimetableTimesModel
@@ -54,13 +53,12 @@ data class StatusCheckState(
 
 /**
  * 「更新状況を確認」 on the status screen: the files, the distributed data, the saved school events and
- * the services in one operation. It never signs in, opens a file picker or starts a first download.
+ * the services in one operation. It never signs in, opens a file picker or acquires private data.
  * There is one instance, so progress and result survive leaving the screen. Use it on the thread of [scope].
  */
 class StatusCheckCenter(
     private val events: SchoolEventsModel,
     private val links: LinksModel,
-    private val mappings: MappingModel,
     private val times: TimetableTimesModel,
     private val syllabus: SyllabusModel,
     private val services: ServiceStatusModel,
@@ -109,9 +107,8 @@ class StatusCheckCenter(
             events.reevaluate()
             coroutineScope {
                 launch { links.refresh(force = true) }
-                launch { mappings.check() }
                 launch { times.check() }
-                launch { syllabus.check() }
+                launch { syllabus.refresh(force = true) }
             }
             distributedChecked = true
         }
@@ -156,7 +153,7 @@ class StatusCheckCenter(
     }
 
     private fun distributed() =
-        DistributedEvidence(links.state.value, mappings.state.value, times.state.value, syllabus.state.value)
+        DistributedEvidence(links.state.value, times.state.value, syllabus.state.value)
 
     private fun eventsLine(year: Int): StatusFileChecks.Result {
         val format = events.saved[year]?.payload?.format?.name ?: "v2"
@@ -184,14 +181,14 @@ internal data class StatusCheckResult(val headline: String, val details: List<St
                 attention = files.needsAttention
             }
             if (distributed != null) {
-                val updates = distributed.all.filter { it.second.current != null && it.second.updateAvailable }.map { it.first }
+                val updates = distributed.times.current != null && distributed.times.updateAvailable
                 val failures = distributed.all.filter { it.second.failed }.map { it.first }
                 val separator = tr("、")
-                if (updates.isNotEmpty()) {
-                    lines += tr("%@に更新があります。学校アカウントで更新できます。", updates.joinToString(separator))
+                if (updates) {
+                    lines += tr("%@に更新があります。学校アカウントで更新できます。", tr("授業時刻"))
                 }
                 if (failures.isNotEmpty()) lines += tr("%@の更新状況を確認できませんでした。", failures.joinToString(separator))
-                attention = attention || updates.isNotEmpty() || failures.isNotEmpty()
+                attention = attention || updates || failures.isNotEmpty()
             }
             if (events != null) {
                 lines += events.message

@@ -7,6 +7,7 @@ import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
 import jp.n624.takupoke.core.l10n.tr
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.RoomLegend
 import jp.n624.takupoke.core.pdf.PDFClassAssignment
 import jp.n624.takupoke.core.recovery.RecoveryAcceptance
 import jp.n624.takupoke.core.recovery.RecoveryAdopted
@@ -39,10 +40,14 @@ data class SpecialScheduleLesson(
     val lines: List<String>,
     val page: Int,
     val sourceClassName: String? = null,
+    /** The classroom given only in the remarks below the table; null when the cell has a room of its own. */
+    val noteRoom: String? = null,
 ) {
     val subject: String get() = lines.getOrElse(0) { "" }
     val teacher: String get() = lines.getOrElse(1) { "" }
-    val room: String get() = lines.getOrElse(2) { "" }
+    /** As printed in the cell of the lesson. */
+    val cellRoom: String get() = lines.getOrElse(2) { "" }
+    val room: String get() = cellRoom.ifEmpty { noteRoom.orEmpty() }
 
     internal fun sameNames(other: SpecialScheduleLesson): Boolean =
         sameText(subject, other.subject) && sameText(teacher, other.teacher) && sameText(room, other.room)
@@ -87,6 +92,7 @@ data class SpecialScheduleAnalysis(
      */
     val consecutiveTimes: Map<String, String>? = null,
     val recoveredExamClockEvidence: RecoveredExamClockEvidence? = null,
+    val legend: RoomLegend? = null,
 ) {
     private val chartTimes: Map<String, String>?
         get() = consecutiveTimes ?: recoveredExamClockEvidence?.times
@@ -163,7 +169,7 @@ data class SpecialScheduleAnalysis(
                 day = lesson.date, period = lesson.period,
             )
             entries[slot] = entries[slot].orEmpty() + RecoveryManualComparison.Lesson(
-                subject = lesson.subject, teacher = lesson.teacher, room = lesson.room,
+                subject = lesson.subject, teacher = lesson.teacher, room = lesson.cellRoom,
                 spanStart = lesson.spanStart, spanEnd = lesson.spanEnd, time = timeRange(lesson),
             )
         }
@@ -240,7 +246,7 @@ data class SpecialScheduleAnalysis(
     }
 
     companion object {
-        const val parserVersion: Int = 43
+        const val parserVersion: Int = 44
 
         private val clockRangePattern = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]〜(?:[01][0-9]|2[0-3]):[0-5][0-9]")
         private val classPattern = Regex("(?:[1-5]_(?:[1-3]|[A-Z]{2})|AI_[12])")

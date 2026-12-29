@@ -61,7 +61,7 @@ class TimetableChangeList(
             val start = if (range == ChangeRange.week) week else content.today
             TimetableSchedule.changes(content.schedule.changes, it, range, content.today, start)
         }
-        .filter { TimetableSchedule.shouldDisplay(it, content.international, content.matchedByRule) }
+        .filter { content.shows(it) }
         .sortedWith(compareBy({ it.changeDate }, { it.firstPeriodNumber }, { it.period }, { it.displayClassName }))
         .let { ChangeListRow.rows(it, presentation::comparison) }
 

@@ -49,6 +49,7 @@ import jp.n624.takupoke.core.personal.PersonalEventsModel
 import jp.n624.takupoke.core.special.ScheduleLoadState
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.scheduleWarning
+import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /** What Home asks of the documents' models; [sources] of [HomeView] shows the result. */
@@ -83,11 +84,8 @@ fun HomeView(
 private fun UpdateNotice() {
     val app = LocalApplicationData.current
     val navigator = LocalNavigator.current
-    val links by app.links.state.collectAsStateWithLifecycle()
-    val mappings by app.mappings.state.collectAsStateWithLifecycle()
     val times by app.times.state.collectAsStateWithLifecycle()
-    val syllabus by app.syllabus.state.collectAsStateWithLifecycle()
-    val notice = homeUpdateNotice(links, mappings, times, syllabus) ?: return
+    val notice = homeUpdateNotice(times) ?: return
     Section {
         NavigationRow(notice, Modifier.testTag("home-update-notice")) { navigator.push("account-data") { AccountDataSettingsView() } }
     }
@@ -103,6 +101,7 @@ private fun Today(
     val app = LocalApplicationData.current
     val navigator = LocalNavigator.current
     val classesValue by app.preferences.timetableSelectedClasses.flow.collectAsStateWithLifecycle()
+    val art by app.preferences.timetableArtElective.flow.collectAsStateWithLifecycle()
     val international by app.preferences.timetableInternationalStudent.flow.collectAsStateWithLifecycle()
     val changeSchoolYear by app.preferences.changeDefaultSchoolYear.flow.collectAsStateWithLifecycle()
     // Each boundary draws again; the time itself is always read anew.
@@ -112,8 +111,8 @@ private fun Today(
     val classes = remember(classesValue) { decodeClasses(classesValue) }
 
     // Home shows the confirmed changes whatever the timetable tab shows.
-    val content = remember(sources, classes, international, day) {
-        sources.content(classes, international, includesChanges = true, today = day)
+    val content = remember(sources, classes, international, art, day) {
+        sources.content(classes, international, includesChanges = true, today = day, art = ArtElective.fromRawValue(art))
     }
     val home = remember(content) { HomeSchedule(content.presentation, day, classes, international) }
     val revision = remember(home) {
@@ -133,7 +132,6 @@ private fun Today(
         eventsReady = sources.events.load.ready,
         eventsAvailable = SchoolEventsCoverage(sources.events.savedYears).contains(day),
         materialWarnings = listOf(MaterialKind.timetable, MaterialKind.changes).mapNotNull { sources.materials.scheduleWarning(it, year) },
-        namesUnavailable = sources.mappingFailed && sources.mapping == null,
         personalEvents = personalEvents?.let { personalItems(it, day) }.orEmpty(),
     )
     val actions = HomeTodayActions(
@@ -142,7 +140,6 @@ private fun Today(
             documents.loadMaterials()
             documents.loadSpecials()
             app.schoolEvents.loadIfNeeded()
-            app.mappings.loadIfNeeded()
         },
         retrySpecials = documents.loadSpecials,
         openSpecial = documents.openSpecial,

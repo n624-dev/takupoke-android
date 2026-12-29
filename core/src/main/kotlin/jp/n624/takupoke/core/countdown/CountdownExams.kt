@@ -19,14 +19,18 @@ import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleAvailability
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.times.TimetableTimes
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import jp.n624.takupoke.core.timetable.TimetableDaySchedule
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 
 /** The classes chosen for the timetable. */
-data class CountdownClassSelection(val classes: List<String>, val international: Boolean) {
+data class CountdownClassSelection(val classes: List<String>, val international: Boolean, val art: ArtElective? = null) {
+    internal val revision = listOfNotNull(international.toString(), LessonVisibility(art, classes).artRevision).joinToString("|")
+
     /** Identifies the selection without naming it. Null when no class is chosen. */
     val scope: String?
-        get() = if (classes.isEmpty()) null else hash(listOf(international.toString()) + classes.sorted())
+        get() = if (classes.isEmpty()) null else hash(listOf(revision) + classes.sorted())
 }
 
 /** The accepted documents from which the exam days of the selected classes are read. */
@@ -110,6 +114,7 @@ internal fun selectedClassCards(
     val schedule = TimetableDaySchedule(
         materials.pdfAnalyses[MaterialKind.timetable.rawValue], materials.changeAnalysis, sources.events,
         sources.specialAnalyses, includesChanges = true, customTimes = sources.times, sourceIndex = sources.sourceIndex,
+        visibility = LessonVisibility(selection.art, selection.classes, sources.mapping),
     )
     val days = record.analysis.coveredDates.mapNotNull { SchoolDate(iso8601 = it) }.distinct().sorted()
     val cards = days.filter { day -> includesDay(day) && day.dateInJapan()?.let { it < expiry } == true }.mapNotNull { day ->
@@ -119,7 +124,7 @@ internal fun selectedClassCards(
         if (subjects.isEmpty()) return@mapNotNull null
         val evidence = listOf(
             day.iso8601, record.digest, materials.changeAnalysis?.sourceDigest.orEmpty(), sources.mappingRevision.orEmpty(),
-            selection.international.toString(),
+            selection.revision,
         ) + selection.classes + subjects
         CountdownCard(
             automatic.id, automatic.mode.label, CountdownDates(automatic.mode.label, listOf(CountdownRange(day, day))),

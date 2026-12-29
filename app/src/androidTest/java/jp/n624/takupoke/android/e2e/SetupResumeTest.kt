@@ -15,7 +15,7 @@ import org.junit.Test
 
 class SetupResumeTest : ScreenFlow() {
     private fun step(index: Int) {
-        val position = hasText("${index + 1} / 4")
+        val position = hasText("${index + 1} / 6")
         compose.await(position)
         compose.onNode(position).assertIsDisplayed()
         assertTrue(data.preferences.setupOpen)
@@ -43,16 +43,41 @@ class SetupResumeTest : ScreenFlow() {
         assertFalse(data.preferences.setupOpen)
     }
 
+    @Test fun setUpLaterEndsSetupOnEveryPage() {
+        launch()
+        for (last in 0..5) {
+            if (last > 0) {
+                compose.tap("tab-settings")
+                tap("初期設定")
+            }
+            step(0)
+            repeat(last) { tap("次へ") }
+            step(last)
+            tap("あとで設定")
+            compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
+            assertFalse(data.preferences.setupStep.isSet)
+            assertTrue(data.preferences.setupPresented.value)
+            if (last > 0) compose.tap("tab-home")
+            staysClosed()
+        }
+    }
+
     @Test fun savingDataDuringFirstSetupDoesNotEndIt() {
         launch()
         step(0)
-        runBlocking { data.links.download("sample-token", SampleData.revision("links-revision"), replies) }
+        runBlocking { data.links.refresh(force = true) }
         tap("次へ")
         step(1)
         reopen()
         launch()
         step(1)
         waitUntil("saved links") { data.links.state.value.current != null }
+        compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
+        tap("次へ")
+        step(2)
+        reopen()
+        launch()
+        step(2)
         compose.await("material-row-timetable")
         tap("あとで設定")
         staysClosed()
@@ -67,6 +92,7 @@ class SetupResumeTest : ScreenFlow() {
             tap("次へ")
             app.scenario.recreate()
             step(1)
+            compose.onNodeWithText(tr("OneDriveの準備")).assertIsDisplayed()
             compose.onNodeWithTag("tab-settings").assertIsSelected()
             tap("戻る")
             step(0)
@@ -91,6 +117,15 @@ class SetupResumeTest : ScreenFlow() {
         reopen()
         launch()
         step(3)
+        compose.await("class-primary")
+        tap("次へ")
+        step(4)
+        tap("次へ")
+        step(5)
+        reopen()
+        launch()
+        step(5)
+        compose.await("events-year")
         tap("はじめる")
         staysClosed()
     }
@@ -164,7 +199,7 @@ class SetupResumeTest : ScreenFlow() {
         }
         reopen()
         launch()
-        compose.await(hasText("1 / 4"))
+        compose.await(hasText("1 / 6"))
         compose.onNodeWithText(tr("データを取得")).assertIsDisplayed()
         tap("次へ")
         step(1)
@@ -184,12 +219,14 @@ class SetupResumeTest : ScreenFlow() {
 
     private fun expiredSetup() {
         SampleData.fill(test, documents = false)
+        onMain { data.links.setColor("teal", "sample-2") }
         val expired = SchoolDataPeriod(SampleData.today.minusMonths(6))
         onMain { data.preferences.openSetup(2, expired) }
         File(root, "school-data-period.json").writeText(
             Json.encodeToString(SchoolDataPeriod.serializer(), expired),
         )
         reopen()
+        replies.offline = true
         launch()
         compose.await(shows(tr("保存データを削除しました")))
         compose.onNodeWithText(tr("あとで設定")).assertDoesNotExist()
@@ -208,6 +245,12 @@ class SetupResumeTest : ScreenFlow() {
         step(0)
         assertTrue(data.state.value.readyForCurrentPeriod)
         assertNull(data.links.state.value.current)
+        assertNull(data.syllabus.current)
+        assertTrue(data.database.school.keys("links/").isEmpty())
+        assertTrue(data.database.school.keys("syllabus/").isEmpty())
+        assertEquals("teal", data.links.preferences.value.preferences.colorOverrides["sample-2"])
+        assertEquals(SampleData.favoriteLinks.toSet(), data.links.preferences.value.preferences.favoriteIDs)
+        assertEquals(setOf("sample-hidden"), data.links.preferences.value.preferences.hiddenIDs)
         reopen()
         launch()
         step(0)

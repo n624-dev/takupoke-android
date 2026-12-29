@@ -22,10 +22,13 @@ import jp.n624.takupoke.android.recovery.usePDFRecovery
 import jp.n624.takupoke.android.shell.LocalApplicationData
 import jp.n624.takupoke.android.shell.LocalNavigator
 import jp.n624.takupoke.android.shell.rememberSchoolYearInput
+import jp.n624.takupoke.android.timetable.decodeClasses
 import jp.n624.takupoke.core.changes.ChangeNormalizer
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.schoolYear
+import jp.n624.takupoke.core.mapping.ChangePresentation
 import jp.n624.takupoke.core.mapping.MappingModel
+import jp.n624.takupoke.core.mapping.presenting
 import jp.n624.takupoke.core.materials.AcquisitionAttempt
 import jp.n624.takupoke.core.materials.FileOperationState
 import jp.n624.takupoke.core.materials.FileRefreshDiagnostics.Source
@@ -38,6 +41,9 @@ import jp.n624.takupoke.core.materials.source
 import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.RecoverySession
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.timetable.ArtElective
+import jp.n624.takupoke.core.timetable.LessonVisibility
+import jp.n624.takupoke.core.timetable.lessonNames
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +76,8 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
     val preferences = application.preferences
     val state by model.state.collectAsState()
     val observation by application.files.pipeline.observations.collectAsState()
+    val names by mappings.state.collectAsState()
+    val rules = names.current?.rules
     val yearEditor = remember(model) { UUID.randomUUID() }
     val input = rememberSchoolYearInput(
         preferences.changeDefaultSchoolYear,
@@ -102,7 +110,7 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
             selectClass = { preferences.changeAnalysisSelectedClass.value = it },
         ),
         checkParts(Source.changes, model, null, state.library.attempts[MaterialKind.changes.rawValue], input.commit),
-        mappings::names,
+        { change -> rules?.presenting(change) ?: ChangePresentation.source(change) },
         navigator::pop,
     )
     val preview = state.changePreview
@@ -124,7 +132,7 @@ fun ChangeAnalysisView(model: MaterialsModel, mappings: MappingModel) {
             cancelOperation = { model.cancelCurrentOperation() },
             dismiss = model::dismissPreview,
         ),
-        mappings::names,
+        { change -> rules?.presenting(change) ?: ChangePresentation.source(change) },
     )
 }
 
@@ -161,7 +169,15 @@ fun PDFAnalysisView(model: MaterialsModel, mappings: MappingModel, kind: Materia
             cancel = { model.cancelCurrentOperation() },
             showSelectedPDF = { showPDF(state.pdfURLs[kind]) },
             showAnalysisPDF = { showPDF(state.analysisPDFURLs[kind]) },
-            openLesson = { lesson -> navigator.push("pdf-lesson") { PDFLessonDetail(lesson, mappings.names(lesson)) } },
+            openLesson = { lesson ->
+                navigator.push("pdf-lesson") {
+                    val classes by preferences.timetableSelectedClasses.flow.collectAsState()
+                    val art by preferences.timetableArtElective.flow.collectAsState()
+                    val names by mappings.state.collectAsState()
+                    val visibility = LessonVisibility(ArtElective.fromRawValue(art), decodeClasses(classes))
+                    PDFLessonDetail(lesson, names.current?.rules.lessonNames(lesson, visibility))
+                }
+            },
             selectClass = { preferences.pdfAnalysisSelectedClass.value = it },
             selectWeekday = { preferences.pdfAnalysisSelectedWeekday.value = it },
             recover = {

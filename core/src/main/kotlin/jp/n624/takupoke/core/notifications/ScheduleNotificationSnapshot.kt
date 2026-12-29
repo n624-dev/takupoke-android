@@ -10,7 +10,7 @@ import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.changes.matches
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.storageJson
-import jp.n624.takupoke.core.mapping.SavedMapping
+import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
@@ -18,6 +18,7 @@ import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
 import jp.n624.takupoke.core.special.SpecialScheduleSource
+import jp.n624.takupoke.core.timetable.LessonVisibility
 import jp.n624.takupoke.core.timetable.TimetableSchedule
 import kotlinx.serialization.Required
 import kotlinx.serialization.Serializable
@@ -166,6 +167,7 @@ data class ScheduleNotificationSnapshot(
         val removedOrdinaryUnderRules: String? = null,
         val removedTimetableGroups: List<String>? = null,
         val removedOrdinaryGroups: List<String>? = null,
+        val removedArtRevision: String? = null,
     )
 
     @Serializable
@@ -178,18 +180,24 @@ data class ScheduleNotificationSnapshot(
 
     /** Which rows the timetable shows, with and without the lessons for international students. */
     @Serializable
-    data class ChangeVisibility(val timetable: Set<Change>, val ordinary: Set<Change>, val mappingRevision: String) {
-        constructor(rows: Map<Change, ScheduleChange>, mapping: SavedMapping?) : this(
-            timetable = rows.filterValues { it.detailPeriods != null }.keys.toSet(),
-            ordinary = rows.filterValues { it.detailPeriods != null && isOrdinary(it, mapping) }.keys.toSet(),
-            mappingRevision = revision(mapping),
+    data class ChangeVisibility(
+        val timetable: Set<Change>,
+        val ordinary: Set<Change>,
+        val mappingRevision: String,
+        val artRevision: String? = null,
+    ) {
+        constructor(rows: Map<Change, ScheduleChange>, mapping: SchoolNames?, visibility: LessonVisibility = LessonVisibility()) : this(
+            timetable = rows.filterValues { it.detailPeriods != null && visibility.shows(it) }.keys.toSet(),
+            ordinary = rows.filterValues { it.detailPeriods != null && visibility.shows(it) && isOrdinary(it, mapping) }.keys.toSet(),
+            mappingRevision = revision(mapping, visibility),
+            artRevision = visibility.artRevision,
         )
 
         internal fun retaining(rows: Set<Change>, previous: ChangeVisibility?): ChangeVisibility {
             if (rows.isEmpty() || previous == null) return this
             val sameRules = mappingRevision == previous.mappingRevision
             return copy(
-                timetable = timetable + previous.timetable.intersect(rows),
+                timetable = if (artRevision == previous.artRevision) timetable + previous.timetable.intersect(rows) else timetable,
                 ordinary = if (sameRules) ordinary + previous.ordinary.intersect(rows) else ordinary,
             )
         }
@@ -203,9 +211,10 @@ data class ScheduleNotificationSnapshot(
         }
 
         companion object {
-            fun revision(mapping: SavedMapping?): String = mapping?.archiveSHA256 ?: "no-mapping"
+            fun revision(mapping: SchoolNames?, visibility: LessonVisibility = LessonVisibility()): String =
+                listOfNotNull(mapping?.visibilityRevision ?: "no-mapping", visibility.artRevision).joinToString("|")
 
-            private fun isOrdinary(row: ScheduleChange, mapping: SavedMapping?): Boolean =
+            private fun isOrdinary(row: ScheduleChange, mapping: SchoolNames?): Boolean =
                 TimetableSchedule.shouldDisplay(row, isInternationalStudent = false, matchedByRule = { subject, name, year ->
                     mapping?.rules?.isInternationalStudentChangeField(subject, className = name, schoolYear = year) == true
                 })
@@ -419,6 +428,7 @@ data class ScheduleNotificationSnapshot(
                 val target = candidate.copy(visibilityEvidence = VisibilityEvidence(
                     updatedRows = added[candidate.slot].orEmpty(),
                     removedVisibleRow = timetableRows.isNotEmpty(),
+                    removedArtRevision = previous?.artRevision.takeIf { timetableRows.isNotEmpty() },
                     removedOrdinaryUnderRules = if (ordinaryRows.isEmpty()) null else previous?.mappingRevision,
                     removedTimetableGroups = groupIDs(timetableRows, candidate),
                     removedOrdinaryGroups = groupIDs(ordinaryRows, candidate),

@@ -8,7 +8,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class MappingServiceTest {
-    private val paths = listOf("mapping-revision", "links-revision", "timetable-times-revision", "syllabus-revision")
+    private val paths = listOf("v2/links/public/revision", "v2/links/campus/revision", "timetable-times-revision", "v2/syllabus/revision")
     private val network = StubNetwork { request ->
         val matches = request.headers["If-None-Match"] == "\"$fictionalRevision\"" && "Authorization" !in request.headers
         val isRevision = request.path.removePrefix("/") in paths
@@ -19,14 +19,6 @@ class MappingServiceTest {
             "missing-tag.example.test" -> notModified(null).takeIf { matches && isRevision }
             "changed.example.test" -> HttpResponse(200, mapOf("ETag" to "\"$fictionalRevision\"")).takeIf { isRevision }
             "failure.example.test" -> HttpResponse(503)
-            "mismatch.example.test" -> HttpResponse(
-                200,
-                mapOf(
-                    "Content-Type" to "application/zip", "X-Mapping-Version" to "v1",
-                    "X-Mapping-Revision" to "B".repeat(43), "ETag" to "\"zip\"",
-                ),
-                byteArrayOf(0x50, 0x4B, 0x03, 0x04),
-            ).takeIf { request.headers["Authorization"] == "Bearer fake-access-token" }
             else -> null
         } ?: HttpResponse(400)
     }
@@ -35,21 +27,15 @@ class MappingServiceTest {
     private fun service(host: String) = MappingService(network, "https://$host")
 
     @Test fun revisionCheckUsesConditionalRequestAndNoCredentials() = runTest {
-        assertEquals(MappingRevisionResult.Unchanged, service("unchanged.example.test").checkRevision(fictionalRevision))
+        assertEquals(MappingRevisionResult.Unchanged, service("unchanged.example.test").checkRevision(fictionalRevision, "v2/links/public/revision"))
         assertNull(network.requests.single().headers["Authorization"])
-        assertEquals("/mapping-revision", network.requests.single().path)
+        assertEquals("/v2/links/public/revision", network.requests.single().path)
     }
 
-    @Test fun changedRevisionDoesNotDownloadZip() = runTest {
-        val result = service("changed.example.test").checkRevision(installed = null)
+    @Test fun changedRevisionDoesNotDownloadBody() = runTest {
+        val result = service("changed.example.test").checkRevision(installed = null, path = "v2/links/public/revision")
         assertEquals(MappingRevisionResult.Available(fictionalRevision), result)
         assertEquals(1, network.requests.size)
-    }
-
-    @Test fun differentPrivateRevisionCannotBeAdopted() = runTest {
-        assertFailsWith<MappingError.ChangedDuringDownload> {
-            service("mismatch.example.test").download("fake-access-token", fictionalRevision)
-        }
     }
 
     @Test fun allRevisionEndpointsDistinguishMissingSameAndChangedData() = runTest {

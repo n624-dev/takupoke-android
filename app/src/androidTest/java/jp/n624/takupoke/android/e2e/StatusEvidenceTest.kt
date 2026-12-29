@@ -60,7 +60,7 @@ class StatusEvidenceTest {
     @Test fun monitorCheckAndDeviceDetailsKeepPerFeatureExpiry() {
         replies.answer("${SampleData.API}/status") {
             val now = Instant.now()
-            val features = listOf("events", "links", "mappings", "timetable-times").joinToString(",") { id ->
+            val features = listOf("events", "links", "timetable-times").joinToString(",") { id ->
                 val end = if (id == "events") now.minusSeconds(1) else now.plusSeconds(300)
                 """{"id":"$id","state":"ok","checkedAt":"${now.minusSeconds(30)}","validUntil":"$end"}"""
             }
@@ -75,18 +75,19 @@ class StatusEvidenceTest {
         row("check-result").assert(hasText("${JapaneseDateDisplay.dateTime(result.finishedAt!!)}に完了"))
         label("links", "更新確認済み")
         row("links").performClick()
-        compose.onNodeWithText("最終取得").assertExists()
-        compose.onNodeWithText("件数").assertExists()
+        compose.onAllNodesWithText("最終取得").assertCountEquals(2)
+        compose.onAllNodesWithText("件数").assertCountEquals(2)
         back()
         row("files").performClick()
         for (id in listOf("timetable", "changes", "exam", "examReturn")) compose.onNodeWithTag("material-row-$id").assertExists()
         back()
         for (service in MonitoredService.entries) row("service-${service.id}").assertIsEnabled()
         row("service-${MonitoredService.api.id}").performClick()
-        for ((id, state) in mapOf("events" to "未確認", "links" to "利用可能", "mappings" to "利用可能", "timetable-times" to "利用可能")) {
+        for ((id, state) in mapOf("events" to "未確認", "links" to "利用可能", "timetable-times" to "利用可能")) {
             label("functional-$id", state)
             compose.onNode(hasText("最終確認：", substring = true) and hasAnyAncestor(hasTestTag("status-functional-$id")), true).assertExists()
         }
+        compose.onNodeWithTag("status-functional-mappings").assertDoesNotExist()
         compose.onNodeWithText("99.870%").performScrollTo().assertIsDisplayed()
         val day = SampleData.today.minusDays(6)
         row("monitor-day-$day").performClick()

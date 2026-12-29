@@ -13,7 +13,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /** Signs made-up ID tokens with a key made in the test. */
 internal class FictionalIssuer {
@@ -64,7 +63,7 @@ class MappingIDTokenVerificationTest {
     )
 
     private fun check(jwt: String) = MappingIDTokenVerification(
-        jwt, issuer, "fictional-client", "fictional-nonce", AccountDataSelection.all, now.toDouble(),
+        jwt, issuer, "fictional-client", "fictional-nonce", AccountDataSelection.times, now.toDouble(),
     )
 
     @Test fun claimsClockAndRealSignatureAreCheckedSeparately() {
@@ -106,16 +105,16 @@ class MappingIDTokenVerificationTest {
         assertNull(cache.usableToken(setOf("links.read"), now.plusSeconds(32)))
     }
 
-    @Test fun allPrivateResourceCombinationsUseOneAppropriateAuthentication() {
-        // links = 1, mappings = 2, times = 4, syllabus = 8 (served with the links permission).
+    @Test fun onlyLessonTimesAcceptStrictMicrosoftAuthentication() {
+        // Only the previous lesson times bit is still valid.
         for (mask in 0..<16) {
             val selection = AccountDataSelection(mask)
-            val linksOnly = mask in listOf(1, 8, 9)
-            assertEquals(linksOnly, selection.permitsSchoolNetwork)
-            assertEquals(mask and 9 != 0, "links.read" in selection.scope)
-            assertEquals(mask and 6 != 0, "mapping.read" in selection.scope)
-            assertTrue(selection.acceptsAssurance("urn:takunin:assurance:strict", listOf("microsoft")))
-            assertEquals(linksOnly, selection.acceptsAssurance("urn:takunin:assurance:standard", listOf("school_network")))
+            val timesOnly = mask == 4
+            assertEquals(timesOnly, selection.isValid)
+            assertEquals(false, "links.read" in selection.scope)
+            assertEquals(timesOnly, "mapping.read" in selection.scope)
+            assertEquals(timesOnly, selection.acceptsAssurance("urn:takunin:assurance:strict", listOf("microsoft")))
+            assertEquals(false, selection.acceptsAssurance("urn:takunin:assurance:standard", listOf("school_network")))
             assertFalse(selection.acceptsAssurance("urn:takunin:assurance:standard", listOf("microsoft")))
         }
     }

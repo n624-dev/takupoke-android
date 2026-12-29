@@ -5,6 +5,7 @@ import java.time.LocalDate
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.pdf.PDF239Grid
 import jp.n624.takupoke.core.pdf.PDF239SchoolParser
+import jp.n624.takupoke.core.pdf.RoomLegend
 import jp.n624.takupoke.core.pdf.PDFBox
 import jp.n624.takupoke.core.pdf.PDFGlyph
 import jp.n624.takupoke.core.pdf.PDFPageLayout
@@ -54,17 +55,23 @@ object PDF239SpecialScheduleParser {
         var fullScopeProven = true
         val lessons = mutableListOf<SpecialScheduleLesson>()
         val scopes = mutableListOf<SpecialScheduleScope>()
+        val marks = mutableListOf<List<PDFGlyph>>()
+        val notes = mutableListOf<List<PDFGlyph>>()
         for ((index, page) in pages.withIndex()) {
             check()
             val number = index + 1
-            requireLimits(page, number)
+            marks += requireLimits(page, number)
             val pageYear = schoolYear(page, kind, number)
             if (year != null && year != pageYear) {
                 throw PDFParseError(Code.ambiguous, page = number, stage = Stage.yearHeading, branch = Branch.b393)
             }
             year = pageYear
             if (exam) validateDeclaredExamPages(page, count = pages.size, pageNumber = number)
-            val pageTimes = readPeriodTimes(page, count = kind.periodCount, pageNumber = number)
+            val rows = PDF239Grid.rows(page.glyphs)
+            // The room notes of an exam have no star.
+            if (exam) notes += rows.filter(RoomLegend::isUnstarredNote)
+            val remarks = if (exam) ExamRoomNotes.read(page, rows) else null
+            val pageTimes = readPeriodTimes(page, count = kind.periodCount, pageNumber = number, rows = rows)
             if (periodTimes != null && periodTimes != pageTimes) {
                 throw PDFParseError(Code.ambiguous, page = number, stage = Stage.periodHeading, branch = Branch.b392)
             }
@@ -78,7 +85,9 @@ object PDF239SpecialScheduleParser {
             if (!exam) dedicatedTimeDate = parsed.dates.first()
             scopes += SpecialScheduleScope(page = number, classes = parsed.classes, dates = parsed.dates.sorted())
             fullScopeProven = fullScopeProven && parsed.fullScopeProven
-            lessons += parsed.lessons
+            lessons += parsed.lessons.map {
+                if (remarks == null || it.cellRoom.isNotEmpty()) it else it.copy(noteRoom = remarks.room(it.date, it.subject))
+            }
             if (lessons.size > PDF239SchoolParser.maximumRecords) throw PDFParseError(Code.limit, branch = Branch.b389)
         }
         val coveredClasses = scopes.flatMap { it.classes }.distinct().sorted()
@@ -94,6 +103,7 @@ object PDF239SpecialScheduleParser {
             dedicatedTimeDate = dedicatedTimeDate, scopes = scopes,
             strictComparisonCoverage = true.takeIf { fullScopeProven && slotCount <= PDF239SchoolParser.maximumRecords },
             consecutiveTimes = periodTimes.consecutive,
+            legend = RoomLegend.read(pages, check, marks, notes),
         )
         if (!analysis.validScopes) {
             throw PDFParseError(Code.ambiguous, stage = Stage.duplicateClass, branch = Branch.b427)
@@ -101,14 +111,18 @@ object PDF239SpecialScheduleParser {
         return analysis
     }
 
-    private fun requireLimits(page: PDFPageLayout, pageNumber: Int) {
+    /** The stars that begin a note are collected on the same pass. */
+    private fun requireLimits(page: PDFPageLayout, pageNumber: Int): List<PDFGlyph> {
+        val marks = mutableListOf<PDFGlyph>()
         val valid = page.width > 0 && page.height > 0 && page.width <= 5000 && page.height <= 5000 &&
             page.glyphs.size <= 100_000 && page.lines.size <= 100_000 &&
             page.glyphs.all {
+                if (RoomLegend.isMark(it)) marks += it
                 it.x.isFinite() && it.y.isFinite() && it.width.isFinite() && it.height.isFinite() &&
                     it.text.toByteArray().size <= 64
             }
         if (!valid) throw PDFParseError(Code.limit, page = pageNumber, branch = Branch.b395)
+        return marks
     }
 
     private fun schoolYear(page: PDFPageLayout, kind: SpecialScheduleKind, pageNumber: Int): Int {
