@@ -24,10 +24,12 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 
-/** The six home screen widgets as remote views in an empty activity, two or three to a picture. */
+/** The six home screen widgets as remote views in an empty activity, up to three to a picture. */
 class WidgetScenes {
     @get:Rule val compose = createEmptyComposeRule()
     private val screenshots by lazy { Screenshots(compose) }
+
+    private class Place(val kind: WidgetKind, val width: Int, val height: Int)
 
     @OptIn(ExperimentalGlanceRemoteViewsApi::class)
     @Test fun widgets() {
@@ -41,18 +43,23 @@ class WidgetScenes {
                 }
                 WidgetSnapshotStore.shown.value
             }
+            fun medium(vararg kinds: WidgetKind) = kinds.map { Place(it, 320, 160) }
+            val screen = targetContext.resources.configuration
+            // The extra-large size needs a tablet; a small phone has no height for two large widgets.
+            val large = listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable, WidgetKind.timetableChanges, WidgetKind.schoolEvents)
+                .map { Place(it, if (screen.screenWidthDp >= 800) 715 else 320, 340) }
+                .chunked(if (screen.screenHeightDp >= 740) 2 else 1)
             val pages = listOf(
-                listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable),
-                listOf(WidgetKind.weekTimetable),
-                listOf(WidgetKind.timetableChanges, WidgetKind.schoolEvents, WidgetKind.countdown),
-            )
+                "widgets-1" to medium(WidgetKind.nextLesson, WidgetKind.todayTimetable),
+                "widgets-2" to listOf(Place(WidgetKind.weekTimetable, 320, 320)),
+                "widgets-3" to medium(WidgetKind.timetableChanges, WidgetKind.schoolEvents, WidgetKind.countdown),
+            ) + large.mapIndexed { index, places -> "widgets-large-${index + 1}" to places }
             ActivityScenario.launch<ComponentActivity>(Intent(targetContext, ComponentActivity::class.java)).use { scenario ->
-                pages.forEachIndexed { page, kinds ->
+                for ((name, places) in pages) {
                     val views = runBlocking {
-                        kinds.map { kind ->
-                            val height = if (kind == WidgetKind.weekTimetable) 320.dp else 160.dp
-                            kind to GlanceRemoteViews().compose(targetContext, DpSize(320.dp, height)) {
-                                WidgetContent(kind, shown.snapshot, shown.at)
+                        places.map { place ->
+                            place to GlanceRemoteViews().compose(targetContext, DpSize(place.width.dp, place.height.dp)) {
+                                WidgetContent(place.kind, shown.snapshot, shown.at)
                             }.remoteViews
                         }
                     }
@@ -63,17 +70,16 @@ class WidgetScenes {
                             orientation = LinearLayout.VERTICAL
                             setPadding(pixels(8), pixels(48), pixels(8), 0)
                         }
-                        for ((kind, remote) in views) {
+                        for ((place, remote) in views) {
                             val frame = FrameLayout(activity)
                             frame.addView(remote.apply(activity, frame), MATCH_PARENT, MATCH_PARENT)
-                            val height = if (kind == WidgetKind.weekTimetable) 320 else 160
-                            val params = LinearLayout.LayoutParams(pixels(320), pixels(height))
+                            val params = LinearLayout.LayoutParams(pixels(place.width), pixels(place.height))
                             params.bottomMargin = pixels(8)
                             column.addView(frame, params)
                         }
                         activity.setContentView(column)
                     }
-                    screenshots.take("widgets-${page + 1}")
+                    screenshots.take(name)
                 }
             }
         }
