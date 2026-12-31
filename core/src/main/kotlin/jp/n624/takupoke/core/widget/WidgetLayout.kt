@@ -19,6 +19,8 @@ data class WidgetText(
     val color: WidgetTextColor = WidgetTextColor.primary,
     val maxLines: Int = 1,
     val centered: Boolean = false,
+    /** At the end of its fixed width. */
+    val atEnd: Boolean = false,
     /** Drawn paler: the lesson or event is over. */
     val ended: Boolean = false,
     /** A fixed width, so that columns line up. */
@@ -36,6 +38,16 @@ data class WidgetChangedSymbol(val size: Double, val ended: Boolean = false) : W
 data class WidgetDot(val color: PersonalEventColor?, val size: Double, val width: Double, val ended: Boolean = false) : WidgetNode
 
 data class WidgetSpace(val height: Double) : WidgetNode
+
+/** A thin line between rows or panes. */
+data class WidgetLine(val width: Double, val height: Double) : WidgetNode {
+    companion object {
+        const val thickness = 1.0
+    }
+}
+
+/** A place of a fixed size with its child in the middle of the height or at its top. */
+data class WidgetPlace(val child: WidgetNode, val width: Double, val height: Double, val atTop: Boolean = false) : WidgetNode
 
 data class WidgetRow(
     val children: List<WidgetNode>,
@@ -97,6 +109,12 @@ fun WidgetTextMeasure.measure(node: WidgetNode, width: Double): WidgetMeasured =
     is WidgetChangedSymbol -> (node.size * fontScale * WidgetChangedSymbolScale).let { WidgetMeasured(it, it, cut = it > width) }
     is WidgetDot -> WidgetMeasured(node.width, node.size, cut = node.width > width)
     is WidgetSpace -> WidgetMeasured(0.0, node.height, cut = false)
+    is WidgetLine -> WidgetMeasured(node.width, node.height, cut = false)
+    is WidgetPlace -> {
+        val child = measure(node.child, node.width)
+        // A child that is too high counts with its own height, so that the whole is refused.
+        WidgetMeasured(node.width, maxOf(node.height, child.height), child.cut || node.width > width + 0.5)
+    }
     is WidgetRow -> measureRow(node, width)
     is WidgetColumn -> {
         val parts = node.children.map { measure(it, width) }

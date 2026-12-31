@@ -16,14 +16,14 @@ data class CountdownNotice(
     val title: String,
     val fireAt: Instant,
     val classScope: String?,
-    val publicSourceFreshUntil: Instant? = null,
+    val caveat: CountdownCaveat? = null,
     /** A reminder that the device could not deliver in time is dropped from this moment on. */
     val expiresAt: Instant? = null,
 ) {
     val targetID: UUID get() = target.id
     val targetKey: String get() = target.key
 
-    fun canReserve(at: Instant): Boolean = fireAt > at && (publicSourceFreshUntil == null || at < publicSourceFreshUntil)
+    fun canReserve(at: Instant): Boolean = fireAt > at
 
     companion object {
         const val prefix = "takupoke.countdown."
@@ -35,7 +35,8 @@ data class CountdownNotice(
             return "$scope$identity.${reminder.key}"
         }
 
-        fun holdsWhileLoading(
+        /** Whether a reservation for an exam of the selected class stays although its date cannot be read now. */
+        fun keepsClassExam(
             identifier: String,
             storedScope: String?,
             currentScope: String,
@@ -47,7 +48,11 @@ data class CountdownNotice(
             return storedScope?.let { it == currentScope } ?: acceptsLegacy
         }
 
-        /** Targets are unique within a plan. Even a freshness-only change requires a new card. */
+        fun keepsSchoolExam(identifier: String, activeReminderKeys: Set<String>): Boolean =
+            identifier.startsWith("${prefix}personal.${CountdownAutomatic.identity}.") &&
+                identifier.substringAfterLast('.') in activeReminderKeys
+
+        /** Targets are unique within a plan. A change of only the availability also requires a new card. */
         fun matchesIndex(index: Map<CountdownNoticeTarget, CountdownCard>, cards: List<CountdownCard>): Boolean =
             index.size == cards.size && cards.all { index[it.noticeTarget] == it }
 
@@ -58,8 +63,7 @@ data class CountdownNotice(
             }.sortedWith(compareBy<CountdownNotice> { it.fireAt }.thenBy { it.identifier })
 
         private fun canPlan(card: CountdownCard, now: Instant): Boolean =
-            card.preferences.notifications && card.availability.allowsNotification && card.dates != null &&
-                (card.publicSourceFreshUntil == null || now < card.publicSourceFreshUntil) &&
+            card.preferences.notifications && card.availability.usesSavedDates && card.dates != null &&
                 (card.expiry == null || now < card.expiry) &&
                 card.dates.phase(now.schoolDate) != CountdownPhase.Finished
 
@@ -70,7 +74,7 @@ data class CountdownNotice(
             val expiresAt = listOfNotNull(dates.end.addingDays(1).dateInJapan(), card.expiry).minOrNull()
             return CountdownNotice(
                 identifier(card.noticeTarget, card.isPrivate, reminder), card.noticeTarget, card.title, fireAt,
-                card.classScope, card.publicSourceFreshUntil, expiresAt,
+                card.classScope, card.caveat, expiresAt,
             )
         }
     }

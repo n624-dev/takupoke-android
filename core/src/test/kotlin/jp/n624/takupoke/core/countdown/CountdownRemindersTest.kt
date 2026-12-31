@@ -20,13 +20,17 @@ import kotlinx.serialization.encodeToString
 
 internal class FakeCountdownDelivery : NotificationDelivery {
     var allowed = true
+    var listFails = false
     val shown = mutableMapOf<String, NotificationContent>()
     val sent = mutableListOf<NotificationContent>()
 
     override fun allowed() = allowed
     override fun allowed(category: NotificationCategory) = allowed && category == NotificationCategory.countdown
     override suspend fun requestAuthorization() = allowed
-    override fun shownRevisions(identifier: String) = setOfNotNull(shown[identifier]?.revision)
+    override fun shownRevisions(identifier: String): Set<String> {
+        check(!listFails) { "fictional" }
+        return setOfNotNull(shown[identifier]?.revision)
+    }
     override fun send(content: NotificationContent) {
         sent += content
         shown[content.identifier] = content
@@ -191,9 +195,9 @@ class CountdownRemindersTest {
         reminders.deliverDue()
         assertEquals(1, delivery.sent.size)
         assertTrue(receipt.exists())
-        assertFalse(reminders.expirePrivate(removeDelivered = true))
+        assertFalse(reminders.expirePrivate())
         documents.beforeWrite = {}
-        assertTrue(open().expirePrivate(removeDelivered = true))
+        assertTrue(open().expirePrivate())
         assertFalse(receipt.exists())
         assertTrue(delivery.shown.isEmpty())
         assertNull(alarm)
@@ -250,7 +254,7 @@ class CountdownRemindersTest {
             id = CountdownAutomatic.identity, expiry = at("2032-10-01", 0), classScope = scope, evidence = "fictional",
         )
         val keys = preferences.reminders.map { it.key }.toSet()
-        fun loading(scope: String) = CountdownNoticePlan(emptyList(), emptyMap(), scope, keys)
+        fun loading(scope: String) = CountdownNoticePlan(emptyList(), emptyMap(), keptClassScope = scope, activeReminderKeys = keys)
         reminders.reconcile(plan(exam))
         reminders.reconcile(loading(scope))
         assertEquals(at("2032-06-09", 20), alarm)
@@ -260,15 +264,62 @@ class CountdownRemindersTest {
         reminders.reconcile(loading(scope))
         assertEquals(1, delivery.shown.size)
 
-        assertTrue(reminders.expirePrivate(removeDelivered = false))
-        assertNull(alarm)
-        assertEquals(1, delivery.shown.size)
-        assertTrue(reminders.expirePrivate(removeDelivered = true))
+        assertTrue(reminders.expirePrivate())
         assertTrue(delivery.shown.isEmpty())
+        assertNull(alarm)
 
         now = at("2032-06-01", 12)
         reminders.reconcile(plan(exam))
         reminders.reconcile(loading("b".repeat(64)))
         assertNull(alarm)
+    }
+
+    @Test fun `school exam reminders stay while the exams cannot be read`() {
+        val exam = card.copy(id = CountdownAutomatic.identity, reference = CountdownEventReference(2032, "fictional"))
+        val keys = preferences.reminders.map { it.key }.toSet()
+        fun unread(keys: Set<String>) = CountdownNoticePlan(emptyList(), emptyMap(), keepsSchoolExams = true, activeReminderKeys = keys)
+        reminders.reconcile(plan(exam, card))
+        reminders.reconcile(unread(keys))
+        assertEquals(at("2032-06-09", 20), alarm)
+        now = at("2032-06-09", 20)
+        reminders.reconcile(unread(keys))
+        assertEquals(1, delivery.sent.size)
+        assertEquals(1, delivery.shown.size)
+        reminders.reconcile(unread(setOf("7-20-0")))
+        assertNull(alarm)
+        assertTrue(delivery.shown.isEmpty())
+    }
+
+    @Test fun `a reminder says when its date is uncertain and is not repeated when the note changes`() {
+        val certain = "カウントダウンを確認してください。"
+        val changed = "日程が変わった可能性があります。アプリで確認してください。"
+        val difference = card.copy(availability = CountdownAvailability.sourceDifference)
+        assertEquals("2件予約済み", reminders.reconcile(plan(difference))[card.noticeTarget])
+        now = at("2032-06-09", 20)
+        reminders.deliverDue()
+        assertEquals(changed, delivery.sent.single().body)
+        reminders.reconcile(plan(card))
+        assertEquals(1, delivery.sent.size)
+        assertEquals(1, delivery.shown.size)
+        // The alarm is late: the note is the one of the current plan.
+        now = at("2032-06-10", 8)
+        reminders.reconcile(plan(difference))
+        assertEquals(listOf(changed, changed), delivery.sent.map { it.body })
+        delivery.sent.clear()
+        delivery.shown.clear()
+        now = at("2032-06-01", 12)
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        reminders.deliverDue()
+        assertEquals(certain, delivery.sent.single().body)
+    }
+
+    @Test fun `an unreadable list of shown notifications does not stop the reservations`() {
+        reminders.reconcile(plan(card))
+        now = at("2032-06-09", 20)
+        delivery.listFails = true
+        assertEquals("1件予約済み", reminders.reconcile(plan(card))[card.noticeTarget])
+        assertEquals(1, delivery.sent.size)
+        assertEquals(at("2032-06-10", 8), alarm)
     }
 }

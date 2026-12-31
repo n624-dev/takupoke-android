@@ -2,6 +2,8 @@ package jp.n624.takupoke.core.notifications
 
 import java.time.Instant
 import jp.n624.takupoke.core.changes.ChangeAnalysis
+import jp.n624.takupoke.core.changes.ChangeParseAttempt
+import jp.n624.takupoke.core.changes.ChangeParseError
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.MemoryPreferences
@@ -31,6 +33,7 @@ import kotlinx.coroutines.yield
 private class FakeDelivery : NotificationDelivery {
     var permitted = true
     var requestFails = false
+    var listFails = false
     val blocked = mutableSetOf<NotificationCategory>()
     val failing = mutableSetOf<String>()
     val shown = mutableMapOf<String, NotificationContent>()
@@ -42,7 +45,10 @@ private class FakeDelivery : NotificationDelivery {
         check(!requestFails) { "no request" }
         return permitted
     }
-    override fun shownRevisions(identifier: String) = setOfNotNull(shown[identifier]?.revision)
+    override fun shownRevisions(identifier: String): Set<String> {
+        check(!listFails) { "no list" }
+        return setOfNotNull(shown[identifier]?.revision)
+    }
     override fun send(content: NotificationContent) {
         check(content.identifier !in failing) { "refused" }
         shown[content.identifier] = content
@@ -119,6 +125,38 @@ class ScheduleNotificationsTest {
         assertEquals(1, delivery.sent.size)
         model.check(state("b", "架空科目A", "架空科目B", "架空科目C"), "pdf-b")
         assertEquals(listOf(changes, exam, examReturn), delivery.sent.map { it.identifier })
+    }
+
+    @Test fun anUpdateIsSentEvenIfTheShownNotificationsCannotBeListed() = runTest {
+        enable()
+        val model = model()
+        model.check(state("a", "架空科目A"), "pdf-a")
+        delivery.listFails = true
+        model.check(state("b", "架空科目B"), "pdf-b")
+        assertEquals(listOf(changes, exam, examReturn), delivery.sent.map { it.identifier })
+        assertNull(model.state.value.status)
+    }
+
+    @Test fun anUpdatedChangesFileThatCannotBeReadIsAnnouncedOnceAndLeavesWithTheSetting() = runTest {
+        enable()
+        val model = model()
+        model.check(state("a", "架空科目A"))
+        val read = state("b", "架空科目B")
+        val failed = state("a", "架空科目A").copy(
+            records = read.records,
+            changeParseAttempt = ChangeParseAttempt(
+                now, "b", 2032, ChangeParseError(ChangeParseError.Code.headers), ChangeAnalysis.parserVersion,
+            ),
+        )
+        model.check(failed)
+        val content = delivery.sent.single()
+        assertEquals(ScheduleUpdateNotice.Kind.changes.unreadableIdentifier, content.identifier)
+        assertEquals("時間割変更が更新されました", content.title)
+        assertEquals("読み取れない部分があります。元のファイルを確認してください。", content.body)
+        model().check(failed)
+        assertEquals(1, delivery.sent.size)
+        model.setEnabled(changes = true, value = false)
+        assertTrue(delivery.shown.isEmpty())
     }
 
     @Test fun oneFailingTypeIsRetriedWithoutRepeatingTheOthers() = runTest {

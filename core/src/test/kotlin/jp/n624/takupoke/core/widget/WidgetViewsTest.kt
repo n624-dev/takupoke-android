@@ -59,8 +59,9 @@ class WidgetViewsTest {
         is WidgetRow -> node.children.flatMap(::texts)
         is WidgetColumn -> node.children.flatMap(::texts)
         is WidgetCard -> texts(node.child)
+        is WidgetPlace -> texts(node.child)
         is WidgetGrid -> node.boxes.flatMap { texts(it.content) }
-        is WidgetChangedSymbol, is WidgetDot, is WidgetSpace, null -> emptyList()
+        is WidgetChangedSymbol, is WidgetDot, is WidgetSpace, is WidgetLine, null -> emptyList()
     }
 
     private fun labels(node: WidgetNode?): List<String> = when (node) {
@@ -68,8 +69,9 @@ class WidgetViewsTest {
         is WidgetRow -> listOfNotNull(node.label) + node.children.flatMap(::labels)
         is WidgetColumn -> listOfNotNull(node.label) + node.children.flatMap(::labels)
         is WidgetCard -> labels(node.child)
+        is WidgetPlace -> labels(node.child)
         is WidgetGrid -> node.boxes.flatMap { listOfNotNull(it.label) + labels(it.content) }
-        is WidgetChangedSymbol, is WidgetDot, is WidgetSpace, null -> emptyList()
+        is WidgetChangedSymbol, is WidgetDot, is WidgetSpace, is WidgetLine, null -> emptyList()
     }
 
     private fun grid(node: WidgetNode): WidgetGrid =
@@ -132,6 +134,100 @@ class WidgetViewsTest {
         assertTrue(NextLessonWidgetText.inProgress in texts(medium))
         assertTrue("架空の科目A" in texts(medium))
         assertFalse(texts(medium).any { "架空教員" in it })
+    }
+
+    private fun nodes(node: WidgetNode): List<WidgetNode> = listOf(node) + when (node) {
+        is WidgetRow -> node.children.flatMap(::nodes)
+        is WidgetColumn -> node.children.flatMap(::nodes)
+        is WidgetPlace -> nodes(node.child)
+        else -> emptyList()
+    }
+
+    @Test
+    fun largeListsFillTheHeightWithLinesBetweenTheirRows() {
+        val now = date(21, 9, 0)
+        for (kind in listOf(WidgetKind.nextLesson, WidgetKind.todayTimetable, WidgetKind.timetableChanges, WidgetKind.schoolEvents)) {
+            for (place in places.filter { it.name == "large" || it.name == "extra-large" }) {
+                val node = view(kind, fixture(), now, place)
+                val (width, height) = content(place)
+                val used = FixedMeasure().measure(node, width).height
+                assertTrue(used >= height * 0.9, "$kind ${place.name}: $used of $height")
+                assertTrue(nodes(node).any { it is WidgetLine }, "$kind ${place.name}")
+            }
+        }
+    }
+
+    @Test
+    fun fewRowsStayTogetherAtTheTop() {
+        val place = places.first { it.name == "large-tall" }
+        val snapshot = fixture()
+        val few = snapshot.copy(events = snapshot.events.take(2))
+        val rows = nodes(view(WidgetKind.schoolEvents, few, date(21, 9, 0), place)).filterIsInstance<WidgetPlace>()
+        assertEquals(2, rows.size)
+        assertEquals(rows[0].height, rows[1].height)
+        assertTrue(rows.all { it.height <= 84 * 25.0 / 15 + 0.01 }, "$rows")
+    }
+
+    @Test
+    fun todayHasNoHeadingWhereItsPlaceIsNeededForRows() {
+        val now = date(21, 9, 0)
+        for (place in places) {
+            val shown = texts(view(WidgetKind.todayTimetable, fixture(), now, place))
+            if (WidgetFamily.of(place.width, place.height) >= WidgetFamily.medium) {
+                assertFalse(NextLessonWidgetText.todayName in shown, place.name)
+            }
+        }
+        val small = view(WidgetKind.todayTimetable, fixture(), now, places.first { it.name == "small-tall" })
+        assertTrue(NextLessonWidgetText.todayName in texts(small))
+    }
+
+    @Test
+    fun theExtraLargeNextLessonStandsBesideTheLaterOnes() {
+        val place = places.first { it.name == "extra-large" }
+        val node = view(WidgetKind.nextLesson, fixture(), date(21, 9, 0), place)
+        fun split(node: WidgetNode) = nodes(node).filterIsInstance<WidgetLine>().any { it.height > 100 }
+        assertTrue(split(node))
+        for (text in listOf(NextLessonWidgetText.inProgress, NextLessonWidgetText.later, "架空の科目A", "架空の長い科目名D", "架空教員")) {
+            assertTrue(text in texts(node), "$text: ${texts(node)}")
+        }
+        val last = view(WidgetKind.nextLesson, fixture(), date(21, 15, 0), place)
+        assertFalse(split(last))
+        assertFalse(NextLessonWidgetText.later in texts(last))
+        assertTrue("架空の長い科目名D" in texts(last))
+    }
+
+    /** Two columns once left out a last row that had a place beside another one. */
+    @Test
+    fun twoColumnsShowAnOddCountCompletely() {
+        val place = places.first { it.name == "extra-large" }
+        val snapshot = fixture()
+        for (count in listOf(1, 5, 13, 17)) {
+            val events = (1..count).map { WidgetSnapshot.Event("2026-12-25", "2026-12-25", "12月25日", "架空行事$it") }
+            val node = view(WidgetKind.schoolEvents, snapshot.copy(events = events), date(21, 9, 0), place)
+            val names = texts(node).filter { it.startsWith("架空行事") }
+            assertEquals(events.take(14).map { it.title }, names)
+            assertEquals(if (count > 14) listOf(NextLessonWidgetText.moreLessons(count - 14)) else emptyList(), texts(node).filter { it.startsWith("ほか") })
+        }
+    }
+
+    @Test
+    fun theFirstLessonKeepsItsTimeAndClassBesideManyTeachers() {
+        val lesson = withoutRooms(withPersonalEvents(fixture())).days.first().lessons[1]
+        for (width in listOf(222.0, 312.0, 324.0, 687.0)) for (fontScale in listOf(1.0, 1.3, 1.667, 2.0)) {
+            val measure = FixedMeasure(fontScale)
+            for (showsClass in listOf(true, false)) {
+                val node = LargeRows(measure, LessonRows(measure, width, small = false)).first(lesson, showsClass)
+                val parts = nodes(node).filterIsInstance<WidgetText>()
+                val time = parts.single { lesson.time!! in it.text }
+                assertFalse(measure.measure(time, width).cut, "$width $fontScale: $time")
+                assertEquals(showsClass, parts.any { it.text == lesson.className })
+                val teachers = parts.filter { (it.label ?: it.text) == lesson.cell!!.teacher }
+                for (teacher in teachers) assertTrue(measure.width(teacher.text, teacher.size, teacher.weight) >= 32, "$teacher")
+                val (rows, single) = nodes(node).filter { it is WidgetRow || it is WidgetText }.partition { it is WidgetRow }
+                assertTrue(rows.none { measure.measure(it, width).cut }, "$width $fontScale: $rows")
+                assertTrue(single.isNotEmpty())
+            }
+        }
     }
 
     @Test

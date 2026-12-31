@@ -614,7 +614,8 @@ class SchoolEventsModel(
         if (status.sourceLink == SchoolEventsSourceStatus.SourceLink.Ended || confirmed && afterFailure) {
             record(state.withoutFollowUp().copy(source = SchoolEventsRetry(), targetMismatch = false))
             update { it.copy(sourceErrors = it.sourceErrors - year) }
-        } else if (status.checking && !status.stale && state.followUpsRemaining != 0) {
+        } else if (status.checking && state.followUpsRemaining != 0) {
+            // The first request after a day reports the old result as stale while it starts the check.
             record(
                 state.copy(
                     followUpsRemaining = state.followUpsRemaining ?: 3,

@@ -410,6 +410,7 @@ class ApplicationData(
         files.diagnostics.clear()
     }
 
+    /** Without [resetNotifications] the saved data only cannot be opened now, so the reserved notices stay. */
     private suspend fun stopPrivateWork(resetNotifications: Boolean): Boolean {
         generation = UUID.randomUUID()
         // Cancelling a read retires model work, but doesn't invalidate the user's open screens.
@@ -427,8 +428,15 @@ class ApplicationData(
         times.resetForRetention()
         syllabus.resetForRetention()
         links.resetForRetention()
-        val countdownCleared = countdown.expirePrivateNotices(removeDelivered = resetNotifications)
-        if (resetNotifications) notifications.resetForRetention() else notifications.suspendForUnavailableData()
+        val countdownCleared: Boolean
+        if (resetNotifications) {
+            countdownCleared = countdown.expirePrivateNotices()
+            notifications.resetForRetention()
+        } else {
+            countdown.hidePrivateCards()
+            countdownCleared = true
+            notifications.suspendForUnavailableData()
+        }
         account.stopForRetention()
         picked.suspendDelivery()
         materials.closeForRetention()

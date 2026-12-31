@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.util.UUID
 import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
+import jp.n624.takupoke.core.changes.ChangeParseError
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.changes.matches
@@ -14,6 +15,7 @@ import jp.n624.takupoke.core.mapping.SchoolNames
 import jp.n624.takupoke.core.mapping.isInternationalStudentChangeField
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.materials.MaterialLibraryState
+import jp.n624.takupoke.core.pdf.PDFParseError
 import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.special.SpecialScheduleRecord
@@ -39,6 +41,12 @@ data class ScheduleNotificationSnapshot(
     val heldChangeTargets: List<ChangeTarget>? = null,
     @Required val specialDigests: Map<String, String> = emptyMap(),
     @Required val pending: Map<String, Pending> = emptyMap(),
+    /** The digest of the last file seen for each kind, whether it could be read or not. */
+    val seenFiles: Map<String, String>? = null,
+    /** The rows without decided classes that were in the last changes file read. */
+    val seenUnresolvedRows: List<String>? = null,
+    /** The rows of the notice that waits in [pending]; without that notice they were announced. */
+    val unsentUnresolvedRows: List<String>? = null,
     val formatVersion: Int? = CURRENT_FORMAT,
 ) {
     internal data class Slot(val date: String, val className: String, val period: String) {
@@ -261,7 +269,76 @@ data class ScheduleNotificationSnapshot(
     fun withoutPending(kind: String): ScheduleNotificationSnapshot = copy(pending = pending - kind)
 
     fun removingSpecialSchedule(kind: SpecialScheduleKind): ScheduleNotificationSnapshot =
-        copy(pending = pending - kind.name, specialDigests = specialDigests - kind.name)
+        copy(
+            pending = pending - kind.name - ScheduleUpdateNotice.Kind.of(kind).unreadableKey,
+            specialDigests = specialDigests - kind.name, seenFiles = seenFiles?.minus(kind.name),
+        )
+
+    /** The files selected now and what could not be read in them. Files that are still being read are left out. */
+    data class ReadState(
+        val files: Map<ScheduleUpdateNotice.Kind, File> = emptyMap(),
+        /** Null while the changes file is not read. */
+        val unresolvedRows: List<UnresolvedRow>? = null,
+        val absent: Set<ScheduleUpdateNotice.Kind> = emptySet(),
+    ) {
+        data class File(val digest: String, val readable: Boolean)
+        data class UnresolvedRow(val fingerprint: String, val concernsUser: Boolean)
+    }
+
+    /**
+     * Queues one notice for each updated file that could not be read completely. The first file of a kind and a file
+     * that only a newer version of the app cannot read were not updated. [previous] is the snapshot before this
+     * comparison.
+     */
+    fun notingUnreadableUpdates(
+        current: ReadState, previous: ScheduleNotificationSnapshot, changesEnabled: Boolean, specialsEnabled: Boolean,
+    ): ScheduleNotificationSnapshot = ScheduleUpdateNotice.Kind.entries.fold(this) { snapshot, kind ->
+        val enabled = if (kind == ScheduleUpdateNotice.Kind.changes) changesEnabled else specialsEnabled
+        snapshot.notingUnreadable(kind, current, previous, enabled)
+    }
+
+    private fun notingUnreadable(
+        kind: ScheduleUpdateNotice.Kind, current: ReadState, previous: ScheduleNotificationSnapshot, enabled: Boolean,
+    ): ScheduleNotificationSnapshot {
+        val key = kind.unreadableKey
+        val changes = kind == ScheduleUpdateNotice.Kind.changes
+        var next = if (enabled) this else withoutPending(key)
+        if (kind in current.absent) {
+            next = next.withoutPending(key).copy(seenFiles = next.seenFiles?.minus(kind.rawValue))
+            if (changes) next = next.copy(seenUnresolvedRows = null, unsentUnresolvedRows = null)
+        }
+        val file = current.files[kind] ?: return next
+        // Records of earlier versions have only the last file that could be read.
+        val known = previous.seenFiles?.get(kind.rawValue)
+            ?: if (changes) previous.changeDocument?.substringAfterLast('/') else previous.specialDigests[kind.rawValue]
+        val updated = known != null && known != file.digest
+        val notice = Pending(file.digest, 1)
+        if (file.readable) {
+            val rows = current.unresolvedRows
+            if (changes && rows != null) {
+                // A row that stays undecided in later files is announced once; a notice that was not sent yet stays.
+                val unsent = if (key in next.pending) next.unsentUnresolvedRows.orEmpty() else emptyList()
+                val seen = next.seenUnresolvedRows.orEmpty()
+                val waiting = rows.filter { row ->
+                    row.concernsUser && (row.fingerprint in unsent || updated && row.fingerprint !in seen)
+                }.map { it.fingerprint }
+                val announces = enabled && waiting.isNotEmpty()
+                next = next.copy(
+                    pending = if (announces) next.pending + (key to notice) else next.pending - key,
+                    unsentUnresolvedRows = waiting.takeIf { announces },
+                    seenUnresolvedRows = rows.map { it.fingerprint },
+                )
+            } else {
+                next = next.withoutPending(key)
+                if (changes) next = next.copy(unsentUnresolvedRows = null)
+            }
+        } else if (updated) {
+            next = if (enabled) next.copy(pending = next.pending + (key to notice)) else next.withoutPending(key)
+        } else if (next.pending[key]?.fingerprint != file.digest) {
+            next = next.withoutPending(key)
+        }
+        return next.copy(seenFiles = next.seenFiles.orEmpty() + (kind.rawValue to file.digest))
+    }
 
     /** Compares the accepted data with this baseline; the result holds the new baseline and the notices to send. */
     fun reconciling(
@@ -527,6 +604,47 @@ data class ScheduleNotificationSnapshot(
             record.analysis.version == SpecialScheduleAnalysis.parserVersion &&
                 record.digest == record.analysis.sourceDigest && record.digest == sources[kind]?.digest
         }.entries.associate { (kind, record) -> kind.name to record.digest }
+
+        fun readState(
+            materialsReady: Boolean, specialsReady: Boolean, state: MaterialLibraryState, schoolYear: Int?,
+            sources: Map<SpecialScheduleKind, SpecialScheduleSource>, acceptedChanges: ChangeAnalysis?,
+            acceptedSpecials: Map<String, String>, classes: Set<String>, today: LocalDate,
+        ): ReadState {
+            val files = mutableMapOf<ScheduleUpdateNotice.Kind, ReadState.File>()
+            val absent = mutableSetOf<ScheduleUpdateNotice.Kind>()
+            var unresolved: List<ReadState.UnresolvedRow>? = null
+            if (materialsReady) {
+                val kind = ScheduleUpdateNotice.Kind.changes
+                val source = state.record(MaterialKind.changes)
+                val failure = state.changeParseAttempt?.takeIf { source != null && it.matches(source.digest, schoolYear) }?.failure
+                when {
+                    source == null -> absent += kind
+                    acceptedChanges != null -> {
+                        files[kind] = ReadState.File(source.digest, readable = true)
+                        unresolved = acceptedChanges.pendingTargets.map { row ->
+                            ReadState.UnresolvedRow(
+                                ScheduleUpdateNotice.digest(listOf(row.date, row.period, row.original).joinToString("\u0000")),
+                                SchoolDate(iso8601 = row.date)?.let { it >= today } == true && classes.any(row.scope::includes),
+                            )
+                        }
+                    }
+                    failure != null && failure.code != ChangeParseError.Code.cancelled &&
+                        failure.code != ChangeParseError.Code.storage -> files[kind] = ReadState.File(source.digest, readable = false)
+                }
+            }
+            if (specialsReady) for (special in SpecialScheduleKind.entries) {
+                val kind = ScheduleUpdateNotice.Kind.of(special)
+                val source = sources[special]
+                val failure = source?.failure?.takeIf { source.attemptParserVersion == SpecialScheduleAnalysis.parserVersion }
+                when {
+                    source == null -> absent += kind
+                    special.name in acceptedSpecials -> files[kind] = ReadState.File(source.digest, readable = true)
+                    failure != null && failure.code != PDFParseError.Code.cancelled &&
+                        failure.code != PDFParseError.Code.storage -> files[kind] = ReadState.File(source.digest, readable = false)
+                }
+            }
+            return ReadState(files, unresolved, absent)
+        }
 
         fun availability(
             materialsReady: Boolean, specialsReady: Boolean, state: MaterialLibraryState,

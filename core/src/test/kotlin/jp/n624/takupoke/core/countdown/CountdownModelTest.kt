@@ -7,7 +7,6 @@ import jp.n624.takupoke.core.common.MemoryDocumentStore
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.dateInJapan
 import jp.n624.takupoke.core.common.storageJson
-import jp.n624.takupoke.core.events.CountdownSourceEvidence
 import jp.n624.takupoke.core.events.SchoolEventsPayload
 import jp.n624.takupoke.core.events.SchoolEventsState
 import jp.n624.takupoke.core.materials.MaterialLibraryState
@@ -66,7 +65,7 @@ class CountdownModelTest {
 
     private fun events(vararg events: SchoolEventsPayload.IdentifiedEvent) = CountdownInputs(
         events = mapOf(2032 to SchoolEventsPayload(2032, "fictional", null, events.toList())),
-        sourceEvidence = mapOf(2032 to CountdownSourceEvidence(CountdownAvailability.available, null)),
+        sourceStates = mapOf(2032 to CountdownAvailability.available),
         loadedPeriod = SchoolDataPeriod(2032, 1),
     )
 
@@ -110,7 +109,7 @@ class CountdownModelTest {
         val exams = listOf(event("a", "架空試験A", "テスト", "2026-12-15"), event("b", "架空試験B", "テスト", "2026-12-18"))
         inputs = CountdownInputs(
             events = mapOf(2026 to SchoolEventsPayload(2026, "fictional", null, exams)),
-            sourceEvidence = mapOf(2026 to CountdownSourceEvidence(CountdownAvailability.available, null)),
+            sourceStates = mapOf(2026 to CountdownAvailability.available),
         )
         model.update()
         assertTrue(model.save(CountdownAutomatic(enabled = true, preferences = notifying), model.state.value.library))
@@ -226,7 +225,7 @@ class CountdownModelTest {
         Unit
     }
 
-    @Test fun `a school registration follows the published dates and holds unconfirmed ones`() = runBlocking {
+    @Test fun `a school registration follows the published dates and keeps reminders of unconfirmed ones`() = runBlocking {
         val reference = CountdownEventReference(2032, "fair")
         val registration = CountdownRegistration(
             UUID.randomUUID(), CountdownRegistration.Target.School(reference, dates("架空行事", "2032-06-20")), notifying,
@@ -238,13 +237,16 @@ class CountdownModelTest {
         model.update()
         assertEquals(day("2032-06-25"), model.state.value.cards.single().dates?.start)
         assertEquals(day("2032-06-24").dateInJapan(20), alarm)
-        inputs = inputs!!.copy(sourceEvidence = emptyMap())
+        inputs = inputs!!.copy(sourceStates = emptyMap())
         model.update()
         assertEquals(CountdownAvailability.sourcePending, model.state.value.cards.single().availability)
-        assertNull(alarm)
+        assertEquals(day("2032-06-24").dateInJapan(20), alarm)
+        assertEquals("1件予約済み", model.state.value.notificationStatuses.values.single())
         inputs = events()
         model.update()
         assertEquals(CountdownAvailability.missingEvent, model.state.value.cards.single().availability)
+        assertNull(alarm)
+        assertEquals("通知する日程がありません。", model.state.value.notificationStatuses.values.single())
         assertEquals(day("2032-06-25"), model.state.value.cards.single().dates?.start)
     }
 
@@ -299,7 +301,23 @@ class CountdownModelTest {
         assertEquals(CountdownAvailability.loading, model.state.value.cards.single().availability)
         inputs = inputs!!.copy(loadedPeriod = null)
         model.update()
-        assertEquals(CountdownAvailability.expired, model.state.value.cards.single().availability)
+        assertEquals(CountdownAvailability.loading, model.state.value.cards.single().availability)
+    }
+
+    @Test fun `exam reminders stay while the exams cannot be read and leave with the exams`() = runBlocking {
+        model.update()
+        assertTrue(model.save(CountdownAutomatic(enabled = true, preferences = notifying), model.state.value.library))
+        val reserved = day("2032-06-09").dateInJapan(20)
+        assertEquals(reserved, alarm)
+        val published = inputs!!
+        inputs = published.copy(events = emptyMap(), sourceStates = emptyMap())
+        model.update()
+        assertEquals(CountdownAvailability.missingYear, model.state.value.cards.single().availability)
+        assertEquals(reserved, alarm)
+        assertEquals("前に予約した通知を残しています。", model.state.value.notificationStatuses.values.single())
+        inputs = events(event("fair", "架空行事", "行事メモ", "2032-06-20"))
+        model.update()
+        assertNull(alarm)
     }
 
     @Test fun `damaged storage keeps the original until the user resets it`() = runBlocking {

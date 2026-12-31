@@ -120,10 +120,10 @@ enum class CountdownAvailability {
             loading -> tr("資料を確認中")
             missingYear -> tr("行事ID付きの学校行事を取得してください。")
             missingEvent -> tr("元の行事を確認できません。対象を選び直してください。")
-            sourcePending -> tr("保存済みの版は元PDFとの一致が未確認です。通知は保留しています。")
-            sourceChecking -> tr("元PDFとの一致を確認中です。通知は保留しています。")
-            sourceCheckFailed -> tr("元PDFとの一致を確認できませんでした。通知は保留しています。")
-            sourceDifference -> tr("保存済みの版と元PDFに差異があります。通知は保留しています。")
+            sourcePending -> tr("保存済みの版は元PDFとの一致が未確認です。保存済みの日程を使っています。")
+            sourceChecking -> tr("元PDFとの一致を確認中です。保存済みの日程を使っています。")
+            sourceCheckFailed -> tr("元PDFとの一致を確認できませんでした。保存済みの日程を使っています。")
+            sourceDifference -> tr("保存済みの版と元PDFに差異があります。日程が変わった可能性があります。")
             noClass -> tr("時間割でクラスを選択してください。")
             noExam -> tr("保存済みの資料に該当する試験がありません。")
             noDocument -> tr("試験時間割は未取得です。")
@@ -131,20 +131,38 @@ enum class CountdownAvailability {
             analysisFailed -> tr("試験時間割を解析できませんでした。")
             expired -> tr("試験時間割の保存期間が終了しました。")
             previousResult -> tr("試験時間割は前回の正常な解析結果です。")
-            changesUnavailable -> tr("時間割変更を読み込めません。試験の通知は保留しています。")
-            changesUnconfirmed -> tr("時間割変更の結果を確認中です。試験の通知は保留しています。")
+            changesUnavailable -> tr("時間割変更を読み込めません。試験時間割の日程を使っています。")
+            changesUnconfirmed -> tr("時間割変更の最新の内容は未確認です。保存済みの日程を使っています。")
         }
 
-    val allowsNotification: Boolean get() = this == available || this == previousResult
-
-    val presentsDatesOnHome: Boolean
+    /** Saved dates stay in use while they cannot be confirmed. Only a target that is known to be gone has none. */
+    val usesSavedDates: Boolean
         get() = when (this) {
-            available, sourcePending, sourceChecking, sourceCheckFailed, sourceDifference, previousResult,
-            changesUnconfirmed -> true
+            available, previousResult, missingYear, sourcePending, sourceChecking, sourceCheckFailed, sourceDifference,
+            changesUnavailable, changesUnconfirmed -> true
+            loading, missingEvent, noClass, noExam, noDocument, notAnalysed, analysisFailed, expired -> false
+        }
+
+    /** The dates cannot be read now, which does not mean that the exams are gone. Reservations made before stay. */
+    val keepsReservations: Boolean
+        get() = when (this) {
+            loading, missingYear, notAnalysed, analysisFailed, changesUnavailable, changesUnconfirmed -> true
             else -> false
         }
 
     companion object
+}
+
+/** What a notification says when its date is known not to be certain. */
+@Suppress("EnumEntryName")
+enum class CountdownCaveat {
+    dateMayHaveChanged, changesUnconfirmed;
+
+    val notificationText: String
+        get() = when (this) {
+            dateMayHaveChanged -> tr("日程が変わった可能性があります。アプリで確認してください。")
+            changesUnconfirmed -> tr("時間割変更は未確認です。アプリで確認してください。")
+        }
 }
 
 data class CountdownCard(
@@ -159,8 +177,16 @@ data class CountdownCard(
     val evidence: String = "",
     val classScope: String? = null,
     val examProgress: CountdownExamProgress? = null,
-    val publicSourceFreshUntil: Instant? = null,
+    /** The exam timetable was replaced by a file whose dates are not known yet. */
+    val sourceReplaced: Boolean = false,
 ) {
+    val caveat: CountdownCaveat?
+        get() = when {
+            sourceReplaced || availability == CountdownAvailability.sourceDifference -> CountdownCaveat.dateMayHaveChanged
+            availability == CountdownAvailability.changesUnavailable ||
+                availability == CountdownAvailability.changesUnconfirmed -> CountdownCaveat.changesUnconfirmed
+            else -> null
+        }
     val targetKey: String get() = reference?.key ?: if (expiry == null) id.toString() else evidence
     val noticeTarget: CountdownNoticeTarget get() = CountdownNoticeTarget(id, targetKey)
     val isPrivate: Boolean get() = expiry != null
@@ -171,7 +197,7 @@ data class CountdownCard(
         return dates.progress(from = origin, on = on)
     }
 
-    fun isFinished(on: LocalDate): Boolean = availability.presentsDatesOnHome && dates?.phase(on) == CountdownPhase.Finished
+    fun isFinished(on: LocalDate): Boolean = availability.usesSavedDates && dates?.phase(on) == CountdownPhase.Finished
 
     companion object {
         /** Cards with dates first: the running ones, then by start and end. */
@@ -184,7 +210,7 @@ data class CountdownCard(
 
         fun home(cards: List<CountdownCard>, today: LocalDate): List<CountdownCard> = sorted(
             cards.filter { card ->
-                card.preferences.showsOnHome && card.availability.presentsDatesOnHome && card.dates != null &&
+                card.preferences.showsOnHome && card.availability.usesSavedDates && card.dates != null &&
                     card.preferences.lookahead.includes(card.dates.phase(today))
             },
             today,

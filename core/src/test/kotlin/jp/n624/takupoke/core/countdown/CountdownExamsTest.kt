@@ -71,7 +71,8 @@ class CountdownExamsTest {
         assertEquals(CountdownAvailability.loading, availability(stopped, stopped))
         assertEquals(CountdownAvailability.analysisFailed, availability(stopped, failure))
         assertEquals(CountdownAvailability.noDocument, availability(stopped, FileOperationState(ready = true)))
-        assertEquals(CountdownAvailability.changesUnavailable, availability(failure, stopped))
+        // The exam dates are used without the changes, so only the exams themselves are waited for.
+        assertEquals(CountdownAvailability.loading, availability(failure, stopped))
     }
 
     @Test fun `class exam holds after a failed first acquisition of the changes`() {
@@ -163,10 +164,12 @@ class CountdownExamsTest {
         )
         fun cards(
             today: String, specials: SpecialScheduleAvailability = available, changes: ChangeAnalysis? = null,
-            period: SchoolDataPeriod = SchoolDataPeriod(2032, 1),
+            period: SchoolDataPeriod? = SchoolDataPeriod(2032, 1), changesFailed: Boolean = false,
         ) = selectedClassCards(
             CountdownAutomatic(enabled = true, mode = CountdownExamMode.selectedClass), CountdownClassSelection(listOf("1_1"), false),
-            CountdownExamSources(MaterialLibraryState(changeAnalysis = changes), true, false, 2032, specials, listOf(exams)),
+            CountdownExamSources(
+                MaterialLibraryState(changeAnalysis = changes), !changesFailed, changesFailed, 2032, specials, listOf(exams),
+            ),
             period, day(today), day(today).dateInJapan(12)!!,
         )
         val cards = cards("2032-06-07")
@@ -184,7 +187,15 @@ class CountdownExamsTest {
         assertEquals(CountdownAvailability.loading, availability(cards("2032-06-07", available.copy(ready = false))))
         assertEquals(CountdownAvailability.notAnalysed, availability(cards("2032-06-07", available.copy(records = emptyMap()))))
         val replaced = available.copy(sources = mapOf(SpecialScheduleKind.exam to source.copy(digest = "fictional-new")))
-        assertEquals(CountdownAvailability.previousResult, cards("2032-06-07", replaced).first().availability)
+        cards("2032-06-07", replaced).first().let {
+            assertEquals(CountdownAvailability.previousResult, it.availability)
+            assertEquals(CountdownCaveat.dateMayHaveChanged, it.caveat)
+        }
+        assertTrue(cards.all { it.caveat == null })
+        val withoutChanges = cards("2032-06-07", changesFailed = true)
+        assertEquals(dates.take(2).map(::day), withoutChanges.map { it.dates?.start })
+        assertTrue(withoutChanges.all { it.availability == CountdownAvailability.changesUnavailable })
+        assertEquals(CountdownAvailability.loading, availability(cards("2032-06-07", period = null)))
     }
 
     @Test fun `shared exams use the confirmed subjects and clock while separate exams keep both changes`() {
