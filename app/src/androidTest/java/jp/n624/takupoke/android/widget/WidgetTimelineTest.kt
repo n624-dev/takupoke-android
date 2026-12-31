@@ -48,6 +48,7 @@ class WidgetTimelineTest {
     private fun expected(node: WidgetNode?): List<String> = when (node) {
         is WidgetText -> listOf(node.text)
         is WidgetCard -> expected(node.child)
+        is WidgetPlace -> expected(node.child)
         is WidgetRow -> node.children.flatMap(::expected)
         is WidgetColumn -> node.children.flatMap(::expected)
         is WidgetGrid -> node.boxes.flatMap { expected(it.content) }

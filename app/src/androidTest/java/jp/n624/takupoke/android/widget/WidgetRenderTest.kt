@@ -24,6 +24,7 @@ import jp.n624.takupoke.core.widget.WidgetFamily
 import jp.n624.takupoke.core.widget.WidgetGrid
 import jp.n624.takupoke.core.widget.WidgetKind
 import jp.n624.takupoke.core.widget.WidgetNode
+import jp.n624.takupoke.core.widget.WidgetPlace
 import jp.n624.takupoke.core.widget.WidgetRow
 import jp.n624.takupoke.core.widget.WidgetText
 import jp.n624.takupoke.core.widget.WidgetViews
@@ -41,6 +42,7 @@ class WidgetRenderTest {
         is WidgetRow -> node.children.flatMap(::labels)
         is WidgetColumn -> node.children.flatMap(::labels)
         is WidgetCard -> labels(node.child)
+        is WidgetPlace -> labels(node.child)
         is WidgetGrid -> node.boxes.flatMap { labels(it.content) }
         else -> emptyList()
     }

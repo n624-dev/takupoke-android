@@ -5,14 +5,12 @@ import jp.n624.takupoke.core.widget.WidgetSnapshot.TodayRow.Content
 /** The rows of the lists, each laid out once by measuring its text. */
 internal class LessonRows(
     private val measure: WidgetTextMeasure,
-    private val width: Double,
+    val width: Double,
     /** The medium size, with one line per lesson, sets the periods and times as small as a room. */
     private val small: Boolean,
     val scale: Double = 1.0,
     /** Larger text is tried: full names only, and nothing may be cut. */
-    private val isEnlarged: Boolean = false,
-    /** Lines for teachers alone are tried. */
-    private val addsTeacherLines: Boolean = false,
+    val isEnlarged: Boolean = false,
 ) {
     private val leadingSize = (if (small) 11 else 12) * scale
     private val subjectSize = 15 * scale
@@ -23,17 +21,17 @@ internal class LessonRows(
     private val leastName = cutWidth * measure.fontScale
 
     private fun detail(text: String) = measure.width(text, detailSize, WidgetTextWeight.regular)
-    private fun subjectWidth(text: String, size: Double = subjectSize) = measure.width(text, size, WidgetTextWeight.medium)
+    fun subjectWidth(text: String, size: Double = subjectSize) = measure.width(text, size, WidgetTextWeight.medium)
 
-    private fun leadingWidth(text: String, widest: String) = maxOf(
+    fun leadingWidth(text: String, widest: String) = maxOf(
         measure.width(text, leadingSize, WidgetTextWeight.regular), measure.width(widest, leadingSize, WidgetTextWeight.regular))
 
     /** The small gray text before a subject, as wide as its widest usual text, so the subjects line up. */
     private fun leading(text: String, widest: String, ended: Boolean) =
         WidgetText(text, leadingSize, color = WidgetTextColor.secondary, ended = ended, width = leadingWidth(text, widest))
 
-    private fun period(lesson: WidgetSnapshot.Lesson, ended: Boolean = false) = leading(lesson.periodText, widestPeriod, ended)
-    private fun time(text: String, ended: Boolean = false) = leading(text, widestTime, ended)
+    fun period(lesson: WidgetSnapshot.Lesson, ended: Boolean = false) = leading(lesson.periodText, widestPeriod, ended)
+    fun time(text: String, ended: Boolean = false) = leading(text, widestTime, ended)
 
     private fun symbolWidth(lesson: WidgetSnapshot.Lesson) =
         if (lesson.changed) spacing + detailSize * measure.fontScale * WidgetChangedSymbolScale else 0.0
@@ -45,8 +43,22 @@ internal class LessonRows(
         if (lesson.changed) joined(lesson.subject, NextLessonWidgetText.changed) else lesson.subject
 
     /** Takes a fixed width only where the text would be cut. */
-    private fun limited(text: WidgetText, available: Double): WidgetText =
+    fun limited(text: WidgetText, available: Double): WidgetText =
         if (measure.width(text.text, text.size, text.weight) <= available) text else text.copy(width = maxOf(1.0, available))
+
+    fun name(text: String, label: String?, ended: Boolean) = WidgetText(text, subjectSize, WidgetTextWeight.medium, ended = ended, label = label)
+
+    fun badge(ended: Boolean) =
+        WidgetText(NextLessonWidgetText.changed, detailSize, WidgetTextWeight.semibold, WidgetTextColor.changed, ended = ended)
+
+    val badgeSpace: Double get() = badge(false).let { spacing + measure.width(it.text, it.size, it.weight) }
+
+    /** The text, or its beginning with 「…」 where it is wider than its place. */
+    fun shortened(text: String, size: Double, available: Double): String {
+        fun fits(text: String) = measure.width(text, size, WidgetTextWeight.regular) <= available
+        if (fits(text)) return text
+        return text.take((text.length downTo 1).firstOrNull { fits(text.take(it) + "…") } ?: 1) + "…"
+    }
 
     /** One lesson as a row of the today's and next-lesson lists. */
     fun lesson(lesson: WidgetSnapshot.Lesson, showsClass: Boolean, ended: Boolean = false, showsTeacher: Boolean = false): WidgetNode {
@@ -55,8 +67,7 @@ internal class LessonRows(
         val narrow = width - beforeName < leastName
         val below = if (narrow) width else width - beforeName
         val beside = below - leadingWidth(lesson.timeText, widestTime) - spacing
-        val badge = WidgetText(NextLessonWidgetText.changed, detailSize, WidgetTextWeight.semibold, WidgetTextColor.changed, ended = ended)
-        val badgeSpace = spacing + measure.width(badge.text, badge.size, badge.weight)
+        val badge = badge(ended)
         val badgeBeside = lesson.changed && below - badgeSpace >= leastName
         val badgeWidth = if (badgeBeside) badgeSpace else 0.0
         fun subject(available: Double) = lesson.subjects.firstOrNull { subjectWidth(it) + badgeWidth <= available }
@@ -82,18 +93,8 @@ internal class LessonRows(
             if (teacherBeside) details(room, teacher) else plain, detailSize, color = WidgetTextColor.secondary,
             maxLines = if (isAccessibilitySize && !small) 2 else 1, ended = ended, indent = indent,
             label = details(lesson.room, if (teacherBeside) teacher else ""))
-        val third = if (!addsTeacherLines || teacherBeside || teacher.isEmpty()) null
-        else teacherLine(teacher, free, indent, ended)
         val badgeBelow = if (lesson.changed && !badgeBeside) badge.copy(indent = indent) else null
-        return WidgetColumn(listOfNotNull(first, badgeBelow, second, third))
-    }
-
-    /** Several teachers are cut at the end of the line instead of keeping the whole list from fitting. */
-    private fun teacherLine(teacher: String, free: Double, indent: Double, ended: Boolean): WidgetText {
-        val text = WidgetText(teacher, detailSize, color = WidgetTextColor.secondary, ended = ended, indent = indent)
-        if (detail(teacher) <= free) return text
-        val length = (teacher.length downTo 1).firstOrNull { detail(teacher.take(it) + "…") <= free } ?: 1
-        return text.copy(text = teacher.take(length) + "…", label = teacher)
+        return WidgetColumn(listOfNotNull(first, badgeBelow, second))
     }
 
     /** One lesson in one line, for the medium size: the periods, time and subject, with the room at the end. */
@@ -178,7 +179,22 @@ internal class LessonRows(
         val title = WidgetText(first.title, 12 * scale, WidgetTextWeight.semibold)
         val othersWidth = others?.let { measure.width(it.text, it.size, it.weight) + badgeSpacing } ?: 0.0
         val children = listOfNotNull(WidgetDot(first.color, 8.0, 8.0), limited(title, width - 8 - badgeSpacing - othersWidth), others)
-        return WidgetRow(children, badgeSpacing, label = (listOf(first.timeText) + events.map { it.title }).joinToString(" "))
+        return WidgetRow(children, badgeSpacing, label = allDayLabel(events))
+    }
+
+    private fun allDayLabel(events: List<WidgetSnapshot.Personal>) =
+        (listOf(events.first().timeText) + events.map { it.title }).joinToString(" ")
+
+    /** The same line for the large sizes, with as many names side by side as fit. */
+    fun allDayNames(events: List<WidgetSnapshot.Personal>): WidgetNode? {
+        fun more(count: Int) = if (count > 0) moreText(count).copy(size = 12 * scale, weight = WidgetTextWeight.semibold) else null
+        fun names(count: Int): WidgetNode {
+            val shown = events.take(count).map { event ->
+                WidgetRow(listOf(WidgetDot(event.color, 8.0, 8.0), WidgetText(event.title, 12 * scale, WidgetTextWeight.semibold)), badgeSpacing)
+            }
+            return WidgetRow(shown + listOfNotNull(more(events.size - count)), 12.0, label = allDayLabel(events))
+        }
+        return (events.size downTo 1).asSequence().map(::names).firstOrNull { !measure.measure(it, width).cut } ?: allDay(events)
     }
 
     /** The only row when large text leaves no height for a whole one, with the number of the other rows at its end. */
@@ -219,7 +235,7 @@ internal class LessonRows(
         return WidgetColumn(listOf(WidgetRow(names, spacing), WidgetRow(listOf(time) + end, spacing, fill = 0)), label = spoken)
     }
 
-    private companion object {
+    companion object {
         const val spacing = 6.0
         const val badgeSpacing = 4.0
         const val slack = 4.0

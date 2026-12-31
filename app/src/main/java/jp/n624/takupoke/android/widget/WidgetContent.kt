@@ -47,7 +47,9 @@ import jp.n624.takupoke.core.widget.WidgetDot
 import jp.n624.takupoke.core.widget.WidgetFamily
 import jp.n624.takupoke.core.widget.WidgetGrid
 import jp.n624.takupoke.core.widget.WidgetKind
+import jp.n624.takupoke.core.widget.WidgetLine
 import jp.n624.takupoke.core.widget.WidgetNode
+import jp.n624.takupoke.core.widget.WidgetPlace
 import jp.n624.takupoke.core.widget.WidgetRow
 import jp.n624.takupoke.core.widget.WidgetShape
 import jp.n624.takupoke.core.widget.WidgetSnapshot
@@ -76,6 +78,7 @@ private val primaryTone = Tone(Color.Black, Color.White)
 private val secondaryTone = Tone(Color(0xFF636366), Color(0xFFAEAEB2))
 private val changedTone = Tone(Color(0xFFB25000), Color(0xFFFF9F0A))
 private val cardTone = Tone(Color(0xFFF2F2F4), Color(0xFF2C2C30))
+private val lineTone = Tone(Color(0xFFDCDCE0), Color(0xFF3A3A3E))
 private val eventTone = Tone(Color(0xFF30B0C7), Color(0xFF40C8E0))
 
 private fun tone(color: PersonalEventColor?): Tone =
@@ -118,6 +121,11 @@ private fun Node(node: WidgetNode, modifier: GlanceModifier = GlanceModifier) {
             Tinted(R.drawable.widget_dot, tone(node.color).ended(node.ended), GlanceModifier.size(node.size.dp))
         }
         is WidgetSpace -> Spacer(modifier.height(node.height.dp))
+        is WidgetLine -> Box(modifier.width(node.width.dp).height(node.height.dp).background(lineTone.provider)) {}
+        is WidgetPlace -> Box(
+            modifier.width(node.width.dp).height(node.height.dp),
+            contentAlignment = if (node.atTop) Alignment.TopStart else Alignment.CenterStart,
+        ) { Node(node.child) }
         is WidgetRow -> RowNode(node, modifier)
         is WidgetColumn -> ColumnNode(node, modifier)
         is WidgetCard -> Box(modifier.width(node.width.dp).height(node.height.dp), contentAlignment = Alignment.CenterStart) {
@@ -157,7 +165,7 @@ private fun TextNode(node: WidgetText, modifier: GlanceModifier) {
         placed.padding(start = node.indent.dp).labeled(node.label),
         TextStyle(
             color = color.ended(node.ended).provider, fontSize = node.size.sp, fontWeight = weight,
-            textAlign = if (node.centered) TextAlign.Center else TextAlign.Start,
+            textAlign = if (node.centered) TextAlign.Center else if (node.atEnd) TextAlign.End else TextAlign.Start,
         ),
         maxLines = node.maxLines,
     )
