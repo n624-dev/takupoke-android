@@ -1,6 +1,5 @@
 package jp.n624.takupoke.core.reference
 
-import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 import jp.n624.takupoke.core.common.iso8601
@@ -103,7 +102,7 @@ class CountdownReferenceTest {
             comparison.case("list $index", case.without("cards", "today", "now")) {
                 val now = requireNotNull(case.instant("now"))
                 val today = day(case.text("today"))
-                val cards = case.getValue("cards").objects().map { card(it, now) }
+                val cards = case.getValue("cards").objects().map(::card)
                 mapOf(
                     "sorted" to CountdownCard.sorted(cards, today).map { id(it.id) },
                     "home" to CountdownCard.home(cards, today).map { id(it.id) },
@@ -135,7 +134,7 @@ class CountdownReferenceTest {
 
     private fun id(value: UUID) = value.toString().uppercase()
 
-    private fun card(value: JsonObject, now: Instant) = CountdownCard(
+    private fun card(value: JsonObject) = CountdownCard(
         id = UUID.fromString(value.text("id")),
         title = "架空予定",
         dates = value["dates"].orNull()?.let(::dates),
@@ -150,6 +149,5 @@ class CountdownReferenceTest {
         ),
         availability = CountdownAvailability.entries.first { it.name.equals(value.text("state"), ignoreCase = true) },
         reference = value.textOrNull("event")?.let { CountdownEventReference(2032, it) },
-        publicSourceFreshUntil = value.intOrNull("freshSeconds")?.let { now.plusSeconds(it.toLong()) },
     )
 }

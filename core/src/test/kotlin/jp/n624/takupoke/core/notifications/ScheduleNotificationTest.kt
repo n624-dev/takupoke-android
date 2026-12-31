@@ -6,6 +6,9 @@ import jp.n624.takupoke.core.changes.ChangeAnalysis
 import jp.n624.takupoke.core.changes.ChangeEditTable
 import jp.n624.takupoke.core.changes.ChangeManualNoticeEvidence
 import jp.n624.takupoke.core.changes.ChangeNormalizer
+import jp.n624.takupoke.core.changes.ChangeParseAttempt
+import jp.n624.takupoke.core.changes.ChangeParseError
+import jp.n624.takupoke.core.changes.ChangeUnresolvedTargets
 import jp.n624.takupoke.core.changes.PendingChangeCoverage
 import jp.n624.takupoke.core.changes.ScheduleChange
 import jp.n624.takupoke.core.changes.SchoolClassCatalog
@@ -28,9 +31,13 @@ import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.ChangeVi
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Companion.notice
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Pending
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.PreparedChanges
+import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.ReadState
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.Readiness
 import jp.n624.takupoke.core.notifications.ScheduleNotificationSnapshot.VisibilityEvidence
+import jp.n624.takupoke.core.pdf.PDFParseError
+import jp.n624.takupoke.core.special.SpecialScheduleAnalysis
 import jp.n624.takupoke.core.special.SpecialScheduleKind
+import jp.n624.takupoke.core.special.SpecialScheduleSource
 import jp.n624.takupoke.core.timetable.ArtElective
 import jp.n624.takupoke.core.timetable.LessonVisibility
 import kotlin.test.Test
@@ -836,5 +843,114 @@ class ScheduleNotificationTest {
         assertEquals(listOf(2, 3), ScheduleChange.distinctSourceRows(records).map { it.sourceRow })
         assertEquals(listOf(targets, targets), ScheduleChange.sourceRowGroups(records).map { group -> group.map { it.displayClassName } })
         assertTrue(records.all { it.sourceClasses == targets && it.detailPeriods == listOf(1) && it.afterSubject == "架空科目A" })
+    }
+
+    @Test fun anUpdatedFileThatCannotBeReadIsAnnouncedOnce() {
+        for (kind in ScheduleUpdateNotice.Kind.entries) {
+            fun file(digest: String, readable: Boolean) = ReadState(
+                mapOf(kind to ReadState.File(digest, readable)),
+                unresolvedRows = if (readable && kind == ScheduleUpdateNotice.Kind.changes) emptyList() else null,
+            )
+            fun ScheduleNotificationSnapshot.note(current: ReadState, changes: Boolean = true, specials: Boolean = true) =
+                notingUnreadableUpdates(current, this, changes, specials)
+            fun ScheduleNotificationSnapshot.noted() = pending[kind.unreadableKey]?.fingerprint
+            val empty = ScheduleNotificationSnapshot()
+            assertTrue(empty.note(file("a", false)).pending.isEmpty(), "The first file is not an update")
+            val read = empty.note(file("a", true))
+            assertTrue(read.note(file("a", false)).pending.isEmpty(), "Only the app changed")
+            assertEquals(read, read.note(ReadState()), "A file that is still being read decides nothing")
+            val failed = read.note(file("b", false))
+            assertEquals(mapOf(kind.unreadableKey to Pending("b", 1)), failed.pending)
+            assertEquals(failed.pending, failed.note(file("b", false)).pending, "An unsent notice stays")
+            val sent = failed.withoutPending(kind.unreadableKey).restored()
+            assertTrue(sent.note(file("b", false)).pending.isEmpty())
+            assertEquals("c", sent.note(file("c", false)).noted())
+            assertTrue(failed.note(file("b", true)).pending.isEmpty())
+            val changes = kind == ScheduleUpdateNotice.Kind.changes
+            val off = read.note(file("b", false), changes = !changes, specials = changes)
+            assertTrue(off.pending.isEmpty())
+            assertTrue(off.note(file("b", false)).pending.isEmpty())
+            val removed = sent.note(ReadState(absent = setOf(kind)))
+            assertTrue(removed.note(file("d", false)).pending.isEmpty())
+            // A record of an earlier version knows only the last file that was read.
+            val earlier = if (changes) empty.copy(changeDocument = "fictional/a") else empty.copy(specialDigests = mapOf(kind.rawValue to "a"))
+            assertTrue(earlier.note(file("a", false)).pending.isEmpty())
+            assertEquals("b", earlier.note(file("b", false)).noted())
+            assertEquals(kind, ScheduleUpdateNotice(kind.unreadableIdentifier, null)?.kind)
+        }
+    }
+
+    @Test fun aRowWithoutDecidedClassesIsAnnouncedOnceWhileItStaysInLaterFiles() {
+        val kind = ScheduleUpdateNotice.Kind.changes
+        fun ScheduleNotificationSnapshot.note(digest: String, vararg rows: Pair<String, Boolean>, sent: Boolean = true): ScheduleNotificationSnapshot {
+            val previous = if (sent) copy(pending = emptyMap()) else this
+            val current = ReadState(
+                mapOf(kind to ReadState.File(digest, readable = true)), rows.map { ReadState.UnresolvedRow(it.first, it.second) },
+            )
+            return previous.notingUnreadableUpdates(current, previous, changesEnabled = true, specialsEnabled = false)
+        }
+        fun ScheduleNotificationSnapshot.noted() = pending[kind.unreadableKey]?.fingerprint
+        val first = ScheduleNotificationSnapshot().note("a", "row 1" to true)
+        assertNull(first.noted())
+        assertNull(first.note("b", "row 1" to true).noted())
+        assertNull(first.note("b", "row 1" to true, "row 2" to false).noted())
+        val second = first.note("b", "row 1" to true, "row 2" to true)
+        assertEquals("b", second.noted())
+        assertNull(second.note("c", "row 2" to true).noted())
+        // A notice that could not be sent stays until its rows are decided.
+        assertEquals("b", second.note("b", "row 1" to true, "row 2" to true, sent = false).noted())
+        assertEquals("c", second.note("c", "row 2" to true, sent = false).noted())
+        assertNull(second.note("c", "row 3" to false, sent = false).noted())
+        assertNull(second.note("c", "row 1" to true, sent = false).noted(), "Row 1 was in the first file")
+    }
+
+    @Test fun readStateLeavesOutFilesThatAreStillBeingRead() {
+        val kinds = ScheduleUpdateNotice.Kind.entries.toSet()
+        var state = MaterialLibraryState()
+        fun read(exam: SpecialScheduleSource? = null, accepted: ChangeAnalysis? = null, ready: Boolean = true) =
+            ScheduleNotificationSnapshot.readState(
+                ready, ready, state, 2032, listOfNotNull(exam).associateBy { it.kind }, accepted, emptyMap(), setOf("1_1"),
+                LocalDate.parse("2032-05-24"),
+            )
+        assertEquals(ReadState(absent = kinds), read())
+        assertEquals(ReadState(), read(ready = false))
+        state = MaterialLibraryState(
+            records = listOf(
+                MaterialRecord(
+                    MaterialKind.changes, MaterialSource(), "fictional.xlsx", "fictional.xlsx", 10, "fictional", acquiredAt = Instant.EPOCH,
+                ),
+            ),
+        )
+        val exam = SpecialScheduleSource(
+            SpecialScheduleKind.exam, "fictional.pdf", "fictional.pdf", 10, "fictional-exam", Instant.EPOCH,
+            attemptParserVersion = SpecialScheduleAnalysis.parserVersion,
+        )
+        assertEquals(ReadState(absent = setOf(ScheduleUpdateNotice.Kind.examReturn)), read(exam))
+        for ((code, settled) in listOf(
+            ChangeParseError.Code.headers to true, ChangeParseError.Code.cancelled to false, ChangeParseError.Code.storage to false,
+        )) {
+            state = state.copy(
+                changeParseAttempt = ChangeParseAttempt(
+                    Instant.EPOCH, "fictional", 2032, ChangeParseError(code), ChangeAnalysis.parserVersion,
+                ),
+            )
+            val expected = if (settled) ReadState.File("fictional", readable = false) else null
+            assertEquals(expected, read(exam).files[ScheduleUpdateNotice.Kind.changes])
+        }
+        val failed = exam.copy(failure = PDFParseError(PDFParseError.Code.unsupported))
+        assertEquals(ReadState.File("fictional-exam", readable = false), read(failed).files[ScheduleUpdateNotice.Kind.exam])
+        val older = failed.copy(attemptParserVersion = SpecialScheduleAnalysis.parserVersion - 1)
+        assertNull(read(older).files[ScheduleUpdateNotice.Kind.exam])
+
+        fun row(number: Int, date: String, grade: String) = ChangeUnresolvedTargets(
+            number, date, "1", ChangeUnresolvedTargets.Scope(2032, listOf(grade), ChangeUnresolvedTargets.Scope.Reason.undefinedGrade),
+            emptyList(), original = "架空行$number", readableOriginal = "架空行$number",
+        )
+        val analysis = ChangeAnalysis(
+            sourceDigest = "fictional", sourceName = "fictional.xlsx", defaultYear = 2032, parsedAt = Instant.EPOCH, records = emptyList())
+        assertEquals(ReadState.File("fictional", readable = true), read(accepted = analysis).files[ScheduleUpdateNotice.Kind.changes])
+        assertEquals(emptyList(), read(accepted = analysis).unresolvedRows)
+        val partial = analysis.copy(unresolvedTargets = listOf(row(2, "2032-05-24", "1"), row(3, "2032-05-23", "1"), row(4, "2032-05-24", "2")))
+        assertEquals(listOf(true, false, false), read(accepted = partial).unresolvedRows?.map { it.concernsUser })
     }
 }

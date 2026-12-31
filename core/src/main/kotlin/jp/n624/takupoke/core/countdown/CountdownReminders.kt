@@ -26,12 +26,16 @@ data class CountdownReservation(
     @Serializable(with = InstantSerializer::class) val fireAt: Instant,
     val classScope: String? = null,
     @Serializable(with = InstantSerializer::class) val expiresAt: Instant? = null,
+    val caveat: CountdownCaveat? = null,
 ) {
     constructor(notice: CountdownNotice) : this(
-        notice.identifier, notice.target, notice.title, notice.fireAt, notice.classScope, notice.expiresAt,
+        notice.identifier, notice.target, notice.title, notice.fireAt, notice.classScope, notice.expiresAt, notice.caveat,
     )
 
-    /** Tells a shown notification of the same identifier apart from one for an earlier date, title or target. */
+    /**
+     * Tells a shown notification of the same identifier apart from one for an earlier date, title or target.
+     * The note about an uncertain date does not count: it must not repeat a notification.
+     */
     val revision: String get() = listOf(target.key, fireAt.epochSecond, classScope ?: title).joinToString("\n")
 
     val isPrivate: Boolean get() = identifier.startsWith(CountdownNotice.privatePrefix)
@@ -41,7 +45,9 @@ data class CountdownReservation(
 data class CountdownNoticePlan(
     val desired: List<CountdownNotice>,
     val cards: Map<CountdownNoticeTarget, CountdownCard>,
-    val loadingClassScope: String? = null,
+    /** The class whose exam reservations stay because the exam dates cannot be read now. */
+    val keptClassScope: String? = null,
+    val keepsSchoolExams: Boolean = false,
     val activeReminderKeys: Set<String> = emptySet(),
 )
 
@@ -155,9 +161,10 @@ class CountdownReminders(
         val saved = saved()
         val (due, waiting) = saved?.remaining().orEmpty().partition { it.fireAt <= time }
         // The alarm may be late; a reminder that is still wanted is shown now.
-        if (allowed) deliver(due.filter { keeps(it, plan) }, time)
-        removeOutdated(plan, allowed)
-        val held = if (allowed) waiting.filter { holdsWhileLoading(it, plan) } else emptyList()
+        if (allowed) deliver(due.mapNotNull { current(it, plan) }, time)
+        // The next update removes what could not be listed now; the reservations do not depend on it.
+        runCatching { removeOutdated(plan, allowed) }
+        val held = if (allowed) waiting.filter { keepsUnread(it.identifier, it.classScope, plan) } else emptyList()
         val desired = if (allowed) plan.desired.filter { it.canReserve(time) }.map(::CountdownReservation) else emptyList()
         val reservations = ordered((held + desired).distinctBy { it.identifier })
         val confirmed = try {
@@ -170,33 +177,33 @@ class CountdownReminders(
         }
         plan.cards.filterValues { it.preferences.notifications }.mapValues { (target, card) ->
             if (!confirmed) tr("通知の予約状況を確認できません。")
-            else status(card, reservations.count { it.target == target }, allowed, time, plan.loadingClassScope != null)
+            else status(card, reservations.count { it.target == target }, allowed, plan.keptClassScope != null, held.isNotEmpty())
         }
     }
 
-    private fun status(card: CountdownCard, count: Int, allowed: Boolean, time: Instant, loadingClass: Boolean): String = when {
-        card.availability == CountdownAvailability.loading && loadingClass -> tr("資料の読み込み後に予約を確認します。")
-        !card.availability.allowsNotification || card.publicSourceFreshUntil?.let { time >= it } == true -> tr("通知は保留中です。")
+    private fun status(card: CountdownCard, count: Int, allowed: Boolean, keepsClass: Boolean, held: Boolean): String = when {
         !allowed -> tr("端末で通知が許可されていません。")
+        card.availability == CountdownAvailability.loading && keepsClass -> tr("資料の読み込み後に予約を確認します。")
+        card.dates == null && held -> tr("前に予約した通知を残しています。")
+        card.dates == null || !card.availability.usesSavedDates -> tr("通知する日程がありません。")
         count == 0 -> tr("これからの通知日時はありません。")
         else -> tr("%lld件予約済み", count)
     }
 
-    private fun holdsWhileLoading(reservation: CountdownReservation, plan: CountdownNoticePlan): Boolean {
-        val scope = plan.loadingClassScope ?: return false
-        return CountdownNotice.holdsWhileLoading(
-            reservation.identifier, reservation.classScope, scope, plan.activeReminderKeys, acceptsLegacy = false,
-        )
+    /** Whether a reminder of the automatic exam stays although the exam dates cannot be read now. */
+    private fun keepsUnread(identifier: String, classScope: String?, plan: CountdownNoticePlan): Boolean {
+        if (plan.keepsSchoolExams) return CountdownNotice.keepsSchoolExam(identifier, plan.activeReminderKeys)
+        val scope = plan.keptClassScope ?: return false
+        return CountdownNotice.keepsClassExam(identifier, classScope, scope, plan.activeReminderKeys, acceptsLegacy = false)
     }
 
-    /** Whether a reminder whose time has passed still belongs to a card of the plan. */
-    private fun keeps(reservation: CountdownReservation, plan: CountdownNoticePlan): Boolean =
-        holdsWhileLoading(reservation, plan) || deliverable(plan).any {
-            it.identifier == reservation.identifier && it.revision == reservation.revision
-        }
+    /** A reminder whose time has passed, as the plan has it now; null when it no longer belongs to the plan. */
+    private fun current(reservation: CountdownReservation, plan: CountdownNoticePlan): CountdownReservation? =
+        if (keepsUnread(reservation.identifier, reservation.classScope, plan)) reservation
+        else deliverable(plan).firstOrNull { it.identifier == reservation.identifier && it.revision == reservation.revision }
 
     private fun deliverable(plan: CountdownNoticePlan): List<CountdownReservation> = plan.cards.values
-        .filter { it.preferences.notifications && it.availability.allowsNotification }
+        .filter { it.preferences.notifications && it.availability.usesSavedDates }
         .flatMap { card -> card.preferences.reminders.mapNotNull { CountdownNotice.notice(card, it) } }
         .map(::CountdownReservation)
 
@@ -205,10 +212,7 @@ class CountdownReminders(
         val current = deliverable(plan).associateBy { it.identifier }
         val outdated = shown().filter { it.startsWith(CountdownNotice.prefix) }.filter { identifier ->
             val revisions = delivery.shownRevisions(identifier)
-            val holds = plan.loadingClassScope != null && CountdownNotice.holdsWhileLoading(
-                identifier, revisions.firstOrNull()?.substringAfterLast('\n'), plan.loadingClassScope,
-                plan.activeReminderKeys, acceptsLegacy = false,
-            )
+            val holds = keepsUnread(identifier, revisions.firstOrNull()?.substringAfterLast('\n'), plan)
             !allowed || !holds && current[identifier]?.revision !in revisions
         }
         delivery.remove(outdated)
@@ -238,7 +242,8 @@ class CountdownReminders(
             runCatching {
                 delivery.send(
                     NotificationContent(
-                        reservation.identifier, NotificationCategory.countdown, title, tr("カウントダウンを確認してください。"),
+                        reservation.identifier, NotificationCategory.countdown, title,
+                        reservation.caveat?.notificationText ?: tr("カウントダウンを確認してください。"),
                         reservation.revision,
                         mapOf("countdownID" to reservation.target.id.toString(), "targetKey" to reservation.target.key),
                     ),
@@ -250,9 +255,9 @@ class CountdownReminders(
     fun remove(matching: (CountdownNoticeTarget) -> Boolean): Boolean = change(removeShown = true) { matching(it.target) }
 
     /** Withdraws the reminders that come from school documents. */
-    fun expirePrivate(removeDelivered: Boolean): Boolean {
+    fun expirePrivate(): Boolean {
         val removed = change(removeShown = false) { it.isPrivate }
-        if (removeDelivered) delivery.remove(shown().filter { it.startsWith(CountdownNotice.privatePrefix) })
+        delivery.remove(shown().filter { it.startsWith(CountdownNotice.privatePrefix) })
         return removed
     }
 

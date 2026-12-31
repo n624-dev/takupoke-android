@@ -3,6 +3,7 @@ package jp.n624.takupoke.core.notifications
 import java.security.MessageDigest
 import java.time.LocalDate
 import jp.n624.takupoke.core.common.SchoolDate
+import jp.n624.takupoke.core.special.SpecialScheduleKind
 
 /** Lowercase hexadecimal. String.format would take most of the time when every changed row is hashed. */
 val ByteArray.hexadecimal: String
@@ -31,6 +32,18 @@ class ScheduleUpdateNotice private constructor(
         val rawValue: String get() = name
 
         val identifier: String get() = "takupoke.$rawValue"
+
+        /** The key and the identifier of the notice about an updated file that could not be read completely. */
+        val unreadableKey: String get() = "unreadable.$rawValue"
+        val unreadableIdentifier: String get() = "takupoke.$unreadableKey"
+        val identifiers: List<String> get() = listOf(identifier, unreadableIdentifier)
+
+        companion object {
+            fun of(kind: SpecialScheduleKind): Kind = when (kind) {
+                SpecialScheduleKind.exam -> exam
+                SpecialScheduleKind.examReturn -> examReturn
+            }
+        }
     }
 
     enum class Edition { same, replaced, unavailable }
@@ -64,7 +77,7 @@ class ScheduleUpdateNotice private constructor(
             identifier: String, revision: String?, documentRevision: String? = null,
             classRevision: String? = null, days: List<String> = emptyList(),
         ): ScheduleUpdateNotice? {
-            val kind = Kind.entries.firstOrNull { it.identifier == identifier } ?: return null
+            val kind = Kind.entries.firstOrNull { identifier in it.identifiers } ?: return null
             return ScheduleUpdateNotice(
                 kind, verifiedRevision(revision), verifiedRevision(documentRevision), verifiedRevision(classRevision),
                 days.take(366).mapNotNull { SchoolDate(iso8601 = it) }.distinct().sorted(),

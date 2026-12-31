@@ -130,6 +130,7 @@ class ScheduleNotifications(
         val mapping: () -> SchoolNames?,
         val specials: Map<String, String>,
         val availability: ScheduleNotificationSnapshot.Availability,
+        val readState: ScheduleNotificationSnapshot.ReadState,
         val period: SchoolDataPeriod,
     )
 
@@ -164,13 +165,15 @@ class ScheduleNotifications(
         if (value) return@outlivingCaller checkPermission()
         val kinds = if (changes) listOf(ScheduleUpdateNotice.Kind.changes)
         else listOf(ScheduleUpdateNotice.Kind.exam, ScheduleUpdateNotice.Kind.examReturn)
-        delivery.remove(kinds.map { it.identifier })
+        delivery.remove(kinds.flatMap { it.identifiers })
         work.withLock {
             // The type may have been turned on again while an earlier check finished.
             if (enabled(kinds.first())) return@withLock
-            delivery.remove(kinds.map { it.identifier })
+            delivery.remove(kinds.flatMap { it.identifiers })
             val current = baseline ?: return@withLock
-            var next = kinds.fold(current) { snapshot, kind -> snapshot.withoutPending(kind.rawValue) }
+            var next = kinds.fold(current) { snapshot, kind ->
+                snapshot.withoutPending(kind.rawValue).withoutPending(kind.unreadableKey)
+            }
             if (changes) next = next.copy(heldChangeTargets = null)
             saveReporting(next)
         }
@@ -247,8 +250,8 @@ class ScheduleNotifications(
         removals += 1
         pending = null
         specialComparisonsToReset += kind
-        val notice = ScheduleUpdateNotice.Kind.entries.first { it.rawValue == kind.name }
-        delivery.remove(listOf(notice.identifier))
+        val notice = ScheduleUpdateNotice.Kind.of(kind)
+        delivery.remove(notice.identifiers)
         if (openedUpdate.value?.kind == notice) openedUpdate.value = null
         val operation = generation
         scope.launch(main) {
@@ -283,7 +286,7 @@ class ScheduleNotifications(
         withContext(main) {
             specialComparisonsToReset.clear()
             openedUpdate.value = null
-            delivery.remove(ScheduleUpdateNotice.Kind.entries.map { it.identifier })
+            delivery.remove(ScheduleUpdateNotice.Kind.entries.flatMap { it.identifiers })
         }
     }
 
@@ -303,12 +306,16 @@ class ScheduleNotifications(
         if (accepted == null && availability.changes == ScheduleNotificationSnapshot.Readiness.available) {
             availability = availability.copy(changes = ScheduleNotificationSnapshot.Readiness.unavailable)
         }
+        val specials = ScheduleNotificationSnapshot.acceptedSpecialDigests(records, sources)
         latestRevision += 1
         pending = Request(
             changeDocument = source?.let { (it.source.selectionID ?: it.storedName) + "/" + it.digest },
             revision = latestRevision, accepted = accepted, latestAnalysis = state.changeAnalysis, mapping = mapping,
-            specials = ScheduleNotificationSnapshot.acceptedSpecialDigests(records, sources),
-            availability = availability, period = period,
+            specials = specials, availability = availability,
+            readState = ScheduleNotificationSnapshot.readState(
+                materialsReady, specialsReady, state, year, sources, accepted, specials, selectedClasses(), today(),
+            ),
+            period = period,
         )
         // Whoever holds the lock takes the newest request; the others find none.
         work.withLock {
@@ -352,11 +359,11 @@ class ScheduleNotifications(
             if (!mayContinue()) return
             checkPermission()
             val reset = specialComparisonsToReset.toSet()
-            val next = reset.fold(current) { value, kind -> value.removingSpecialSchedule(kind) }.reconciling(
-                prepared, scope, selectedClasses(),
-                changesEnabled = enabled(ScheduleUpdateNotice.Kind.changes) && delivery.allowed(NotificationCategory.changes),
-                specialsEnabled = specialsPreference.value && delivery.allowed(NotificationCategory.specials),
-            )
+            val previous = reset.fold(current) { value, kind -> value.removingSpecialSchedule(kind) }
+            val changesEnabled = enabled(ScheduleUpdateNotice.Kind.changes) && delivery.allowed(NotificationCategory.changes)
+            val specialsEnabled = specialsPreference.value && delivery.allowed(NotificationCategory.specials)
+            val next = previous.reconciling(prepared, scope, selectedClasses(), changesEnabled, specialsEnabled)
+                .notingUnreadableUpdates(request.readState, previous, changesEnabled, specialsEnabled)
             // Save the baseline and the outgoing notices together before sending, so
             // an interrupted send is retried without losing the data difference.
             if (next != baseline) save(next)
@@ -366,7 +373,11 @@ class ScheduleNotifications(
                 val available = request.availability.state(kind.rawValue) == ScheduleNotificationSnapshot.Readiness.available
                 enabled(kind) && available && !deliver(kind, prepared)
             }
-            if (mayContinue()) report(if (failed.any(::enabled)) Status.deliveryFailed else null)
+            val unreadable = ScheduleUpdateNotice.Kind.entries.filter { kind ->
+                if (!mayContinue()) return
+                enabled(kind) && !deliverUnreadable(kind)
+            }
+            if (mayContinue()) report(if ((failed + unreadable).any(::enabled)) Status.deliveryFailed else null)
         }
 
         /** Hashes the rows once per accepted result, off the main thread. */
@@ -455,20 +466,28 @@ class ScheduleNotifications(
             kind: ScheduleUpdateNotice.Kind, prepared: ScheduleNotificationSnapshot.PreparedChanges?,
         ): Boolean {
             val notice = baseline?.pending?.get(kind.rawValue) ?: return true
-            val shown = delivery.shownRevisions(kind.identifier)
+            val shown = shownRevisions(kind.identifier)
             val content = if (kind == ScheduleUpdateNotice.Kind.changes) {
                 changeContent(notice, prepared ?: return true, shown) ?: return true
             } else content(kind, notice)
-            if (content.revision !in shown) {
-                try {
-                    delivery.send(content)
-                } catch (_: Exception) {
-                    return false
-                }
-            }
+            if (content.revision !in shown && !send(content)) return false
             baseline?.let { save(it.withoutPending(kind.rawValue)) }
             return true
         }
+
+        private suspend fun deliverUnreadable(kind: ScheduleUpdateNotice.Kind): Boolean {
+            val notice = baseline?.pending?.get(kind.unreadableKey) ?: return true
+            val content = unreadableContent(kind, notice)
+            if (content.revision !in shownRevisions(content.identifier) && !send(content)) return false
+            baseline?.let { save(it.withoutPending(kind.unreadableKey)) }
+            return true
+        }
+
+        /** The list only prevents a second notice. An update is sent even if the system does not return it. */
+        private fun shownRevisions(identifier: String): Set<String> =
+            runCatching { delivery.shownRevisions(identifier) }.getOrDefault(emptySet())
+
+        private fun send(content: NotificationContent): Boolean = runCatching { delivery.send(content) }.isSuccess
 
         private suspend fun changeContent(
             queued: ScheduleNotificationSnapshot.Pending, prepared: ScheduleNotificationSnapshot.PreparedChanges,
@@ -520,6 +539,16 @@ class ScheduleNotifications(
         val body = if (kind == ScheduleUpdateNotice.Kind.changes) tr("%lld件の時間割変更を確認してください。", notice.count)
         else tr("時間割で更新内容を確認してください。")
         return NotificationContent(kind.identifier, NotificationCategory.of(kind), title, body, notice.fingerprint)
+    }
+
+    private fun unreadableContent(kind: ScheduleUpdateNotice.Kind, notice: ScheduleNotificationSnapshot.Pending): NotificationContent {
+        val title = when (kind) {
+            ScheduleUpdateNotice.Kind.changes -> tr("時間割変更が更新されました")
+            ScheduleUpdateNotice.Kind.exam -> tr("試験時間割が更新されました")
+            ScheduleUpdateNotice.Kind.examReturn -> tr("試験返却時間割が更新されました")
+        }
+        val body = tr("読み取れない部分があります。元のファイルを確認してください。")
+        return NotificationContent(kind.unreadableIdentifier, NotificationCategory.of(kind), title, body, notice.fingerprint)
     }
 
     // endregion

@@ -3,13 +3,13 @@ package jp.n624.takupoke.core.countdown
 import java.time.Instant
 import java.time.LocalDate
 import jp.n624.takupoke.core.common.SchoolDataPeriod
-import jp.n624.takupoke.core.events.CountdownSourceEvidence
 import jp.n624.takupoke.core.events.SchoolEventsPayload
 
 /** Everything outside the countdown that an update reads, taken at one moment on the main thread. */
 data class CountdownInputs(
     val events: Map<Int, SchoolEventsPayload> = emptyMap(),
-    val sourceEvidence: Map<Int, CountdownSourceEvidence> = emptyMap(),
+    /** Whether each saved year is confirmed against the school's PDF. */
+    val sourceStates: Map<Int, CountdownAvailability> = emptyMap(),
     val announcementCoverage: Map<Int, CountdownAnnouncementCoverage> = emptyMap(),
     /** The half year of the opened school data; null while it is not usable. */
     val loadedPeriod: SchoolDataPeriod? = null,
@@ -27,8 +27,8 @@ internal class CountdownEvaluation(
     private val today: LocalDate,
     private val now: Instant,
 ) {
-    private fun evidence(year: Int): CountdownSourceEvidence =
-        inputs.sourceEvidence[year] ?: CountdownSourceEvidence(CountdownAvailability.sourcePending, null)
+    private fun sourceState(year: Int): CountdownAvailability =
+        inputs.sourceStates[year] ?: CountdownAvailability.sourcePending
 
     fun fixed(registration: CountdownRegistration): CountdownCard = when (val target = registration.target) {
         is CountdownRegistration.Target.Personal -> CountdownCard(
@@ -36,16 +36,15 @@ internal class CountdownEvaluation(
         )
         is CountdownRegistration.Target.School -> {
             val published = index.byReference[target.reference]
-            val evidence = when {
-                published == null && target.reference.year !in index.completeYears ->
-                    CountdownSourceEvidence(CountdownAvailability.missingYear, null)
-                published == null -> CountdownSourceEvidence(CountdownAvailability.missingEvent, null)
-                published.dates != target.lastSaved -> CountdownSourceEvidence(CountdownAvailability.sourcePending, null)
-                else -> evidence(target.reference.year)
+            val availability = when {
+                published == null && target.reference.year !in index.completeYears -> CountdownAvailability.missingYear
+                published == null -> CountdownAvailability.missingEvent
+                published.dates != target.lastSaved -> CountdownAvailability.sourcePending
+                else -> sourceState(target.reference.year)
             }
             CountdownCard(
                 registration.id, target.alias ?: target.lastSaved.title, target.lastSaved, registration.preferences,
-                evidence.availability, reference = target.reference, publicSourceFreshUntil = evidence.freshUntil,
+                availability, reference = target.reference,
             )
         }
     }
@@ -88,18 +87,16 @@ internal class CountdownEvaluation(
         }.filter { it.dates != null }
     }
 
-    private fun schoolCard(automatic: CountdownAutomatic, event: CountdownPublicEvent): CountdownCard {
-        val evidence = evidence(event.reference.year)
-        return CountdownCard(
-            automatic.id, event.dates.title, event.dates, automatic.preferences, evidence.availability,
+    private fun schoolCard(automatic: CountdownAutomatic, event: CountdownPublicEvent): CountdownCard =
+        CountdownCard(
+            automatic.id, event.dates.title, event.dates, automatic.preferences,
+            sourceState(event.reference.year),
             reference = event.reference,
             examProgress = progress(
                 CountdownExamProgressKey.School(event.reference), event.dates.start, event.dates.start,
                 automatic.customOrigins.orEmpty(),
             ),
-            publicSourceFreshUntil = evidence.freshUntil,
         )
-    }
 
     private fun withClassProgress(card: CountdownCard, classProgress: CountdownClassProgress?): CountdownCard {
         val scope = card.classScope ?: return card

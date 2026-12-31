@@ -321,12 +321,15 @@ class CountdownModel(
         val targets = fixed + evaluated.cards.notificationTargets
         val previousIndex = current.notificationCards
         val cards = previousIndex?.takeIf { CountdownNotice.matchesIndex(it, targets) } ?: targets.associateBy { it.noticeTarget }
-        val loadsClass = automatic.mode == CountdownExamMode.selectedClass && automatic.preferences.notifications &&
-            displayed?.availability == CountdownAvailability.loading
+        val keepsExams = automatic.preferences.notifications && displayed != null && displayed.dates == null &&
+            displayed.availability.keepsReservations
+        val byClass = automatic.mode == CountdownExamMode.selectedClass
         val statuses = reminders.reconcile(
             CountdownNoticePlan(
-                CountdownNotice.planned(targets, at), cards, if (loadsClass) inputs.selection.scope else null,
-                automatic.preferences.reminders.map { it.key }.toSet(),
+                CountdownNotice.planned(targets, at), cards,
+                keptClassScope = if (keepsExams && byClass) inputs.selection.scope else null,
+                keepsSchoolExams = keepsExams && !byClass,
+                activeReminderKeys = automatic.preferences.reminders.map { it.key }.toSet(),
             ),
         )
         change {
@@ -375,7 +378,7 @@ class CountdownModel(
     private fun migrate(library: CountdownLibrary, displayed: CountdownCard?, classProgress: CountdownClassProgress?): Boolean {
         val key = displayed?.examProgress?.key
         if (!decidedLegacyProgressTarget) {
-            if (displayed?.availability?.allowsNotification == true) legacyProgressTarget = key
+            if (displayed?.availability?.usesSavedDates == true) legacyProgressTarget = key
             decidedLegacyProgressTarget = true
         }
         return try {
@@ -402,14 +405,22 @@ class CountdownModel(
         val classProgress = classProgress(draft, inputs, today)
         val card = CountdownEvaluation(inputs, publishedEvents.index(inputs.events), today, at)
             .automatic(draft, references, classProgress).cards.displayed
-        val progress = card?.examProgress?.takeIf { card.availability.allowsNotification }
+        val progress = card?.examProgress?.takeIf { card.availability.usesSavedDates }
         return AutomaticDraftPreview(progress, card?.availability, progress?.key?.isPrivate == true && classProgress == null)
     }
 
     // endregion
 
-    /** Before the school data of the half year is deleted or closed. False when a reminder could not be withdrawn. */
-    suspend fun expirePrivateNotices(removeDelivered: Boolean): Boolean = exclusive {
+    /** The saved school data cannot be opened now. The reservations stay: none is due after its period ends. */
+    suspend fun hidePrivateCards() = exclusive { hidePrivate() }
+
+    /** Before the school data of the half year is deleted. False when a reminder could not be withdrawn. */
+    suspend fun expirePrivateNotices(): Boolean = exclusive {
+        hidePrivate()
+        reminders.expirePrivate()
+    }
+
+    private fun hidePrivate() {
         if (legacyProgressTarget?.isPrivate == true) legacyProgressTarget = null
         change { state ->
             state.copy(
@@ -419,6 +430,5 @@ class CountdownModel(
                 notificationCards = state.notificationCards?.filterValues { !it.isPrivate },
             )
         }
-        reminders.expirePrivate(removeDelivered)
     }
 }

@@ -47,9 +47,7 @@ class SchoolEventsCountdownTest {
         f.network.successAt = "2032-05-01T03:04:05Z"
         assertEquals(true, f.check(2032, force = true))
         val limit = Instant.parse("2032-05-02T03:04:05Z")
-        val before = f.model.countdownSourceEvidence(2032, limit.minusSeconds(1))
-        assertEquals(CountdownAvailability.available, before.availability)
-        assertEquals(limit, before.freshUntil)
+        assertEquals(CountdownAvailability.available, f.model.countdownSourceState(2032, limit.minusSeconds(1)))
         assertEquals(CountdownAvailability.sourcePending, f.model.countdownSourceState(2032, limit))
     }
 

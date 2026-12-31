@@ -8,7 +8,7 @@ import jp.n624.takupoke.core.countdown.CountdownInputs
 import jp.n624.takupoke.core.countdown.CountdownState
 import jp.n624.takupoke.core.countdown.countdownAvailability
 import jp.n624.takupoke.core.events.countdownAnnouncementCoverage
-import jp.n624.takupoke.core.events.countdownSourceEvidence
+import jp.n624.takupoke.core.events.countdownSourceState
 import jp.n624.takupoke.core.materials.MaterialKind
 import jp.n624.takupoke.core.special.SpecialScheduleKind
 import jp.n624.takupoke.core.timetable.ArtElective
@@ -26,7 +26,7 @@ internal fun ApplicationData.countdownInputs(at: Instant): CountdownInputs? {
     val year = SchoolDataPeriod.current(at).schoolYear
     return CountdownInputs(
         events = saved.mapValues { it.value.payload },
-        sourceEvidence = saved.keys.associateWith { schoolEvents.countdownSourceEvidence(it, at) },
+        sourceStates = saved.keys.associateWith { schoolEvents.countdownSourceState(it, at) },
         announcementCoverage = (saved.keys + (year - 1..year + 1)).associateWith { schoolEvents.countdownAnnouncementCoverage(it) },
         loadedPeriod = application.loadedPeriod,
         selection = CountdownClassSelection(

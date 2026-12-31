@@ -266,6 +266,24 @@ class SchoolEventsModelTest {
         assertEquals(0, f.network.unexpected)
     }
 
+    /** The first request a day after the last check returns the old result and starts the check. */
+    @Test fun checkingWithAnOldResultIsAskedAgainAfterAMinuteWithoutAWarning() = runTest {
+        val f = fixture()
+        val clock = ManualClock()
+        f.model = f.loaded(retry = clock)
+        f.network.checking = true
+        f.network.stale = true
+        f.check(2032)
+        f.assertRetryPending(clock)
+        assertFalse(f.presentation().warning)
+        f.network.checking = false
+        f.network.stale = false
+        f.finishRetry(clock)
+        assertEquals(2, f.network.statuses(2032))
+        assertFalse(f.presentation().warning)
+        assertEquals(0, f.network.unexpected)
+    }
+
     @Test fun manualCheckingFollowsUpWithinSixtySecondsDuringEachPriorFailureBackoff() = runTest {
         for (failures in 1..3) {
             val f = fixture()

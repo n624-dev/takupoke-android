@@ -79,7 +79,9 @@ internal fun selectedClassCards(
 ): List<CountdownCard> {
     fun placeholder(availability: CountdownAvailability) = listOf(placeholder(automatic, availability))
     val scope = selection.scope ?: return placeholder(CountdownAvailability.noClass)
-    val expiry = period?.takeIf { it == SchoolDataPeriod(today) }?.endsAt
+    // The saved files are not open: that says nothing about the exams, and no reservation is later than its period.
+    if (period == null) return placeholder(CountdownAvailability.loading)
+    val expiry = period.takeIf { it == SchoolDataPeriod(today) }?.endsAt
     if (expiry == null || now >= expiry) return placeholder(CountdownAvailability.expired)
     if (sources == null) return placeholder(CountdownAvailability.loading)
 
@@ -88,7 +90,7 @@ internal fun selectedClassCards(
         materials, sources.materialsReady, sources.materialsFailed, sources.changeSchoolYear, sources.rejectedExamRecovery,
     )
     // Waiting for changes must not hide a failed or removed exam.
-    if (inputIssue != null && inputIssue != CountdownAvailability.loading && !inputIssue.presentsDatesOnHome) return placeholder(inputIssue)
+    if (inputIssue != null && inputIssue != CountdownAvailability.loading && !inputIssue.usesSavedDates) return placeholder(inputIssue)
     val specials = sources.specials
     if (!specials.ready) {
         return placeholder(if (specials.failed) CountdownAvailability.analysisFailed else CountdownAvailability.loading)
@@ -130,6 +132,7 @@ internal fun selectedClassCards(
             automatic.id, automatic.mode.label, CountdownDates(automatic.mode.label, listOf(CountdownRange(day, day))),
             automatic.preferences, availability, expiry = expiry, classSubjects = subjects,
             evidence = hash(evidence), classScope = scope,
+            sourceReplaced = source != null && source.digest != record.digest,
         )
     }
     return cards.ifEmpty { placeholder(inputIssue ?: CountdownAvailability.noExam) }

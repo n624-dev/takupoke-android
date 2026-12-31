@@ -17,6 +17,7 @@ import jp.n624.takupoke.core.events.SchoolEventsPayload
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -45,15 +46,46 @@ class CountdownTest {
         assertTrue(empty.events.isEmpty() && empty.completeYears.isEmpty() && empty.byReference.isEmpty())
     }
 
-    @Test fun `public proof expires before a reservation, not at the reminder time`() {
-        val now = Instant.ofEpochSecond(2_000_000_000)
-        val notice = CountdownNotice(
-            "near", CountdownNoticeTarget(UUID.randomUUID(), "fictional"), "架空の予定", now.plusSeconds(600), null,
-            publicSourceFreshUntil = now.plusSeconds(1),
+    @Test fun `uncertain dates are announced with their note and unreadable dates keep reservations`() {
+        val preferences = CountdownPreferences(notifications = true, reminders = listOf(CountdownReminder(1, 20, 0)))
+        val now = day("2032-06-01").dateInJapan()!!
+        fun notice(availability: CountdownAvailability, replaced: Boolean = false) = CountdownNotice.planned(
+            listOf(
+                CountdownCard(
+                    CountdownAutomatic.identity, "架空試験", dates("架空試験", "2032-06-07"), preferences, availability,
+                    evidence = "fictional", sourceReplaced = replaced,
+                ),
+            ), now,
+        ).firstOrNull()
+        val certain = listOf(
+            CountdownAvailability.available, CountdownAvailability.previousResult, CountdownAvailability.missingYear,
+            CountdownAvailability.sourcePending, CountdownAvailability.sourceChecking, CountdownAvailability.sourceCheckFailed,
         )
-        assertTrue(notice.canReserve(now))
-        assertFalse(notice.canReserve(now.plusSeconds(1)))
-        assertTrue(notice.fireAt > notice.publicSourceFreshUntil!!)
+        for (availability in certain) assertNull(assertNotNull(notice(availability), "$availability").caveat, "$availability")
+        assertEquals(CountdownCaveat.dateMayHaveChanged, notice(CountdownAvailability.sourceDifference)?.caveat)
+        assertEquals(CountdownCaveat.dateMayHaveChanged, notice(CountdownAvailability.previousResult, replaced = true)?.caveat)
+        assertEquals(CountdownCaveat.changesUnconfirmed, notice(CountdownAvailability.changesUnavailable)?.caveat)
+        assertEquals(CountdownCaveat.changesUnconfirmed, notice(CountdownAvailability.changesUnconfirmed)?.caveat)
+        assertEquals(CountdownCaveat.dateMayHaveChanged, notice(CountdownAvailability.changesUnconfirmed, replaced = true)?.caveat)
+        assertNull(notice(CountdownAvailability.missingEvent))
+        for (availability in listOf(
+            CountdownAvailability.loading, CountdownAvailability.notAnalysed, CountdownAvailability.analysisFailed,
+            CountdownAvailability.changesUnavailable, CountdownAvailability.missingYear,
+        )) assertTrue(availability.keepsReservations, "$availability")
+        for (availability in listOf(
+            CountdownAvailability.missingEvent, CountdownAvailability.noClass, CountdownAvailability.noExam,
+            CountdownAvailability.noDocument, CountdownAvailability.expired,
+        )) assertFalse(availability.keepsReservations, "$availability")
+
+        val school = CountdownNoticeTarget(CountdownAutomatic.identity, "2032:fictional")
+        val reminder = preferences.reminders.single()
+        val keys = setOf(reminder.key)
+        fun keeps(target: CountdownNoticeTarget, isPrivate: Boolean, keys: Set<String>) =
+            CountdownNotice.keepsSchoolExam(CountdownNotice.identifier(target, isPrivate, reminder), keys)
+        assertTrue(keeps(school, false, keys))
+        assertFalse(keeps(school, false, setOf("7-20-0")))
+        assertFalse(keeps(school, true, keys))
+        assertFalse(keeps(school.copy(id = UUID.randomUUID()), false, keys))
     }
 
     @Test fun `phases cover a leap day, the year boundary and split ranges`() {
@@ -108,12 +140,12 @@ class CountdownTest {
         )
         val index = mapOf(card.noticeTarget to card)
         assertTrue(CountdownNotice.matchesIndex(index, listOf(card)))
-        val renewed = card.copy(publicSourceFreshUntil = day("2032-09-30").dateInJapan())
+        val renewed = card.copy(availability = CountdownAvailability.sourcePending)
         assertFalse(CountdownNotice.matchesIndex(index, listOf(renewed)))
         assertFalse(CountdownNotice.matchesIndex(index, emptyList()))
     }
 
-    @Test fun `deadline and source pause apply only to their own targets`() {
+    @Test fun `deadline and source difference apply only to their own targets`() {
         val target = dates("架空予定", "2032-10-01")
         val options = CountdownPreferences(
             notifications = true, reminders = listOf(CountdownReminder(0, 20, 0), CountdownReminder(1, 20, 0)),
@@ -130,7 +162,11 @@ class CountdownTest {
         val privateNotices = plan.filter { it.targetID == restricted.id }
         assertEquals(listOf(day("2032-09-30").dateInJapan(20)), privateNotices.map { it.fireAt })
         assertTrue(privateNotices.all { it.identifier.startsWith(CountdownNotice.privatePrefix) && it.expiresAt == expiry })
-        assertFalse(plan.any { it.targetID == difference.id })
+        assertEquals(
+            listOf(CountdownCaveat.dateMayHaveChanged, CountdownCaveat.dateMayHaveChanged),
+            plan.filter { it.targetID == difference.id }.map { it.caveat },
+        )
+        assertTrue(plan.none { it.targetID != difference.id && it.caveat != null })
         assertEquals(plan, CountdownNotice.planned(listOf(personal, difference, restricted), now))
         assertTrue(CountdownNotice.planned(listOf(personal), target.start.dateInJapan(20)!!).isEmpty())
     }
@@ -167,7 +203,7 @@ class CountdownTest {
         assertTrue(updated.none { it.identifier in others })
     }
 
-    @Test fun `school automatic plans later periods and honors fixed and unconfirmed events`() {
+    @Test fun `school automatic plans later periods and honors fixed events while a source is unconfirmed`() {
         val date = day("2032-06-03")
         fun event(key: String, start: String, end: String, availability: CountdownAvailability = CountdownAvailability.available) =
             CountdownCard(
@@ -182,7 +218,7 @@ class CountdownTest {
         val assessment = CountdownAutomaticCards(listOf(active, next, fixedEvent, pending), setOf(fixed.reference!!))
         assertEquals(active, assessment.displayed)
         val notices = CountdownNotice.planned(assessment.notificationTargets + fixed, date.dateInJapan(19)!!)
-        assertEquals(listOf(next.noticeTarget, next.noticeTarget), notices.map { it.target })
+        assertEquals(listOf(next, next, pending, pending).map { it.noticeTarget }, notices.map { it.target })
         assertEquals(date.dateInJapan(20), notices.first().fireAt)
         assertTrue(notices.none { it.identifier.startsWith(CountdownNotice.privatePrefix) })
         val fixedFirst = CountdownAutomaticCards(listOf(active, next), setOf(active.reference!!))
@@ -205,7 +241,7 @@ class CountdownTest {
         assertEquals(scope, planned.classScope)
         val active = CountdownReminder.defaults.map { it.key }.toSet()
         fun holds(identifier: String, stored: String?, current: String, legacy: Boolean, keys: Set<String> = active) =
-            CountdownNotice.holdsWhileLoading(identifier, stored, current, keys, legacy)
+            CountdownNotice.keepsClassExam(identifier, stored, current, keys, legacy)
         assertTrue(holds(planned.identifier, planned.classScope, scope, false))
         assertFalse(holds(planned.identifier, planned.classScope, scope, false, setOf("1-20-0")))
         assertFalse(holds(planned.identifier, planned.classScope, "fictional-other-class", true))
