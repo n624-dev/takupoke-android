@@ -840,19 +840,20 @@ class SelectedFilesTest {
         assertEquals(listOf("架空科目A"), card.classSubjects)
         assertEquals(expected, alarm)
 
-        fun reject(record: SpecialScheduleRecord, reason: CountdownAvailability) {
+        // Dates that cannot be read now do not mean that the exams are gone. Only an expired record stops the alarm.
+        fun reject(record: SpecialScheduleRecord, reason: CountdownAvailability, kept: Instant? = null) {
             state = reopened.specials.state.value
             onMain { countdown.update() }
             assertEquals(expected, alarm)
             state = state.copy(records = mapOf(kind to record), scheduleAnalyses = listOf(record.analysis))
             onMain { countdown.update() }
             assertEquals(reason, countdown.state.value.cards.single().availability)
-            assertNull(alarm)
+            assertEquals(kept, alarm)
         }
-        reject(old.copy(digest = "other"), CountdownAvailability.analysisFailed)
-        reject(old.copy(analysis = old.analysis.copy(version = 34)), CountdownAvailability.analysisFailed)
+        reject(old.copy(digest = "other"), CountdownAvailability.analysisFailed, kept = expected)
+        reject(old.copy(analysis = old.analysis.copy(version = 34)), CountdownAvailability.analysisFailed, kept = expected)
         val future = old.analysis.copy(version = SpecialScheduleAnalysis.parserVersion + 1)
-        reject(old.copy(analysis = future), CountdownAvailability.analysisFailed)
+        reject(old.copy(analysis = future), CountdownAvailability.analysisFailed, kept = expected)
         reject(old.copy(acquiredAt = Instant.parse("2032-03-31T03:00:00Z")), CountdownAvailability.expired)
         state = reopened.specials.state.value
         onMain { countdown.update() }

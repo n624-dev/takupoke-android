@@ -286,7 +286,8 @@ class WidgetViews(
             later.size, width = width - left - gap * 2 - WidgetLine.thickness,
             head = { listOf(heading(NextLessonWidgetText.later, it.scale)) },
             beside = { style, list ->
-                val heading = heading(title, style.scale)
+                // A long heading takes a second line rather than place from the list.
+                val heading = heading(title, style.scale).copy(width = left, maxLines = if (style.isEnlarged) 1 else 2)
                 val pane = LargeRows(measure, LessonRows(measure, left, false, style.scale, style.isEnlarged)).pane(first, showsClass)
                 val rest = maxOf(0.0, height - roundingSpace - measure.measure(heading, left).height)
                 WidgetRow(listOf(
