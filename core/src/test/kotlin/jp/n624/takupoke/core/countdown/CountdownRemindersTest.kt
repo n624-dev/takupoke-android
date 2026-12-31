@@ -254,7 +254,7 @@ class CountdownRemindersTest {
             id = CountdownAutomatic.identity, expiry = at("2032-10-01", 0), classScope = scope, evidence = "fictional",
         )
         val keys = preferences.reminders.map { it.key }.toSet()
-        fun loading(scope: String) = CountdownNoticePlan(emptyList(), emptyMap(), scope, keys)
+        fun loading(scope: String) = CountdownNoticePlan(emptyList(), emptyMap(), keptClassScope = scope, activeReminderKeys = keys)
         reminders.reconcile(plan(exam))
         reminders.reconcile(loading(scope))
         assertEquals(at("2032-06-09", 20), alarm)
