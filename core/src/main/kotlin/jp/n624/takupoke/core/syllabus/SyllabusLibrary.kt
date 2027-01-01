@@ -80,11 +80,18 @@ fun SyllabusLookup.match(subject: String, className: String, library: SyllabusLi
     }
 }
 
-/** In the advanced course the grades 1 and 2 are 専1 and 専2, a school term that is not translated. */
+/** In the advanced course the grades 1 and 2 are its own years, not those of the regular course. */
+fun advancedCourseGrade(grade: Int): String = when (grade) {
+    1 -> tr("専1")
+    2 -> tr("専2")
+    else -> "専$grade"
+}
+
+/** In the advanced course the candidates name its own years. */
 private fun label(entry: SyllabusEntry, choice: SyllabusDestination.Candidate): String {
     val subject = entry.subject
     if (entry.departmentId != "38" || choice.label == choice.name) return choice.label
-    val grades = subject.grades.joinToString(tr("、")) { "専$it" }
+    val grades = subject.grades.joinToString(tr("、")) { advancedCourseGrade(it) }
     val code = if (subject.linkParameter == "subject_id") tr("科目ID %@", subject.subjectCode)
     else tr("科目コード %@", subject.subjectCode)
     return tr("%@（%@・%@年度・%@）", subject.name, grades, subject.linkYear.toString(), code)

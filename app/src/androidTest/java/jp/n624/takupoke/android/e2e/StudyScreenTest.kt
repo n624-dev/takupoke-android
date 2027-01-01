@@ -332,11 +332,11 @@ class StudyScreenTest : ScreenFlow() {
         openStudy("AI_1")
         openSyllabus()
         compose.await(subject(SampleSyllabus.firstYear))
-        for (grade in 1..2) tagged("syllabus-grade-$grade").assert(hasText("専$grade"))
+        for (grade in 1..2) tagged("syllabus-grade-$grade").assert(hasText(tr("専$grade")))
         tagged("syllabus-grade-1").assertIsSelected()
         compose.tap(subject(SampleSyllabus.firstYear))
         compose.await("syllabus-detail")
-        visible("専1")
+        visible(tr("専1"))
     }
 
     @Test fun firstYearOfTheClassIsNotTheFirstYearOfTheAdvancedCourse() {
@@ -346,7 +346,7 @@ class StudyScreenTest : ScreenFlow() {
         tagged("study-class").assertDoesNotExist()
         openSyllabus()
         compose.await("syllabus-grade-1")
-        for (grade in 1..2) tagged("syllabus-grade-$grade").assert(hasText("専$grade")).assertIsNotSelected()
+        for (grade in 1..2) tagged("syllabus-grade-$grade").assert(hasText(tr("専$grade"))).assertIsNotSelected()
         tagged("syllabus-grade-3").assertDoesNotExist()
         for (code in listOf(SampleSyllabus.firstYear, SampleSyllabus.full)) tagged(subject(code)).assertDoesNotExist()
 
@@ -357,14 +357,14 @@ class StudyScreenTest : ScreenFlow() {
         tagged(subject(SampleSyllabus.full)).assertDoesNotExist()
         compose.tap(subject(SampleSyllabus.firstYear))
         compose.await("syllabus-detail")
-        visible("専1")
+        visible(tr("専1"))
         compose.onNodeWithText(tr("%lld年", 1)).assertDoesNotExist()
         back()
 
         // A found subject names its year in the same way.
         search("syllabus-search", "架空一年科目")
         compose.await(subject(SampleSyllabus.firstYear))
-        tagged(subject(SampleSyllabus.firstYear)).assert(hasText("専1", substring = true))
+        tagged(subject(SampleSyllabus.firstYear)).assert(hasText(tr("専1"), substring = true))
             .assert(!hasText(tr("%lld年", 1), substring = true))
     }
 

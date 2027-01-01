@@ -46,6 +46,7 @@ import jp.n624.takupoke.core.syllabus.SyllabusDepartmentData
 import jp.n624.takupoke.core.syllabus.SyllabusEntry
 import jp.n624.takupoke.core.syllabus.SyllabusLibrary
 import jp.n624.takupoke.core.syllabus.SyllabusScope
+import jp.n624.takupoke.core.syllabus.advancedCourseGrade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -58,11 +59,11 @@ internal fun syllabusLibrary(scope: SyllabusScope): SyllabusLibrary? {
 }
 
 internal object SyllabusText {
-    /** In this department the grades 1 and 2 are the years of the advanced course, a school term that is not translated. */
+    /** In this department the grades 1 and 2 are the years of the advanced course. */
     private const val advancedDepartment = "38"
 
     fun grade(grade: Int, departmentID: String): String =
-        if (departmentID == advancedDepartment) "専$grade" else tr("%lld年", grade)
+        if (departmentID == advancedDepartment) advancedCourseGrade(grade) else tr("%lld年", grade)
 
     fun grades(entry: SyllabusEntry): String =
         entry.subject.grades.joinToString(tr("・")) { grade(it, entry.departmentId) }
