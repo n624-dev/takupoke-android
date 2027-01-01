@@ -12,7 +12,7 @@ import jp.n624.takupoke.core.notifications.ScheduleNotifications
 import jp.n624.takupoke.core.notifications.ScheduleUpdateNotice
 
 @Suppress("EnumEntryName")
-enum class AppTab { home, links, timetable, settings }
+enum class AppTab { home, study, timetable, settings }
 
 /** The selected tab and the open screens of every tab. It survives a rotation, but not the end of the process. */
 class AppNavigation : ViewModel() {

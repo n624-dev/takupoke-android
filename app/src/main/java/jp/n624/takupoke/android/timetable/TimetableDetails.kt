@@ -43,7 +43,9 @@ import jp.n624.takupoke.android.shell.FormContent
 import jp.n624.takupoke.android.shell.InlineWarning
 import jp.n624.takupoke.android.shell.LabeledContent
 import jp.n624.takupoke.android.shell.ListRow
+import jp.n624.takupoke.android.shell.NavigationHost
 import jp.n624.takupoke.android.shell.NavigationRow
+import jp.n624.takupoke.android.shell.Navigator
 import jp.n624.takupoke.android.shell.Section
 import jp.n624.takupoke.core.changes.ChangeTimestamp
 import jp.n624.takupoke.core.changes.ScheduleChange
@@ -81,7 +83,10 @@ fun TimetableDetailView(detail: TimetableDetail, content: TimetableContent, onCl
         IconButton(onClose, Modifier.testTag("timetable-detail-close")) { Icon(Icons.Default.Close, tr("閉じる")) }
     }
     when (detail) {
-        is TimetableDetail.Lesson -> DetailScreen(tr("授業詳細"), modifier, close) { LessonDetail(detail.selection, content) }
+        // The subject of the syllabus opens above the lesson, in the same sheet or pane.
+        is TimetableDetail.Lesson -> NavigationHost(remember(detail) { Navigator() }) {
+            DetailScreen(tr("授業詳細"), modifier, close) { LessonDetail(detail.selection, content) }
+        }
         is TimetableDetail.Special -> DetailScreen(tr("授業詳細"), modifier, close) { SpecialDetail(detail.selection, content) }
         is TimetableDetail.Change -> {
             // The same change as it applies to another class of its row.

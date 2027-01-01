@@ -75,7 +75,7 @@ fun LinksView(model: LinksModel) {
     LaunchedEffect(model) { model.refresh() }
 
     ScreenScaffold(
-        tr("一覧"),
+        tr("リンク"),
         actions = {
             IconButton(onClick = { navigator.push("links/hidden") { HiddenLinksView(model) } }) {
                 Icon(painterResource(R.drawable.ic_links_hidden), tr("非表示のリンク"))
@@ -83,7 +83,7 @@ fun LinksView(model: LinksModel) {
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            SearchField(query) { query = it }
+            SearchField(query, tr("リンクを検索")) { query = it }
             VerticalFoldReader(Modifier.weight(1f)) { fold ->
                 BoxWithConstraints {
                     val columns = AdaptiveLayout.linkColumns(horizontalSizeClass(), maxWidth.value.toDouble(), fold != null)
@@ -91,26 +91,26 @@ fun LinksView(model: LinksModel) {
                         item(key = "status") { LinksStatus(model, campus.message?.takeIf { campus.failed }) }
                         val list = state.current ?: return@LazyColumn
                         if (request.query.isNotEmpty()) {
-                            header(tr("検索結果"))
+                            listHeader(tr("検索結果"))
                             val hits = completed?.takeIf { it.request == request }?.hits
                             when {
                                 hits == null -> item { LoadingRow(tr("検索中⋯")) }
-                                hits.isEmpty() -> note(tr("該当するリンクがありません。"))
-                                else -> rows(hits.map { it.item to it.category }, columns, model)
+                                hits.isEmpty() -> listNote(tr("該当するリンクがありません。"))
+                                else -> linkRows(hits.map { it.item to it.category }, columns, model)
                             }
                         } else {
                             val categories = list.payload.categories.map { category ->
                                 category to category.buttons.filter { it.visible && !preferences.isHidden(it.id) }
                             }.filter { it.second.isNotEmpty() }
                             categories.forEach { (category, links) ->
-                                header(category.label)
-                                rows(links.map { it to null }, columns, model)
+                                listHeader(category.label)
+                                linkRows(links.map { it to null }, columns, model)
                             }
-                            if (categories.isEmpty()) note(tr("表示できるリンクがありません。"))
+                            if (categories.isEmpty()) listNote(tr("表示できるリンクがありません。"))
                             if (campus.current == null && model.needsSchoolNetwork) {
-                                note(tr("学内ネットワークに接続すると、学内限定のリンクも表示されます。"))
+                                listNote(tr("学内ネットワークに接続すると、学内限定のリンクも表示されます。"))
                             } else if (model.campusUnavailable) {
-                                note(tr("学内限定のリンクを取得できませんでした。"))
+                                listNote(tr("学内限定のリンクを取得できませんでした。"))
                             }
                         }
                     }
@@ -121,11 +121,13 @@ fun LinksView(model: LinksModel) {
 }
 
 @Composable
-private fun SearchField(query: String, change: (String) -> Unit) = OutlinedTextField(
+internal fun SearchField(
+    query: String, placeholder: String, modifier: Modifier = Modifier, change: (String) -> Unit,
+) = OutlinedTextField(
     query,
     change,
-    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-    placeholder = { Text(tr("リンクを検索")) },
+    modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    placeholder = { Text(placeholder) },
     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
     trailingIcon = {
         if (query.isNotEmpty()) {
@@ -160,7 +162,7 @@ private fun LinksStatus(model: LinksModel, campusError: String?) {
     }
 }
 
-private fun LazyListScope.header(title: String) = item(contentType = "header") {
+internal fun LazyListScope.listHeader(title: String) = item(contentType = "header") {
     Text(
         title,
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
@@ -169,12 +171,12 @@ private fun LazyListScope.header(title: String) = item(contentType = "header") {
     )
 }
 
-private fun LazyListScope.note(text: String) = item {
+internal fun LazyListScope.listNote(text: String) = item {
     Text(text, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Links with an optional subtitle in equal columns; only a single column can be swiped. */
-private fun LazyListScope.rows(links: List<Pair<LinkItem, String?>>, columns: Int, model: LinksModel) =
+internal fun LazyListScope.linkRows(links: List<Pair<LinkItem, String?>>, columns: Int, model: LinksModel) =
     items(links.chunked(columns), key = { "link:${it.first().first.id}" }, contentType = { "links" }) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             row.forEach { (item, subtitle) ->
@@ -192,7 +194,7 @@ private fun HiddenLinksView(model: LinksModel) {
         .filter { it.visible && preferences.isHidden(it.id) }
     ScreenScaffold(tr("非表示のリンク")) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            if (hidden.isEmpty()) note(tr("非表示のリンクはありません。"))
+            if (hidden.isEmpty()) listNote(tr("非表示のリンクはありません。"))
             items(hidden, key = { it.id }) { item ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(item.label, Modifier.weight(1f))

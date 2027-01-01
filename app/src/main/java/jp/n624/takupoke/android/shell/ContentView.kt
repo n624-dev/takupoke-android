@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
@@ -37,19 +36,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import jp.n624.takupoke.android.R
 import jp.n624.takupoke.android.countdown.CountdownHomeSection
 import jp.n624.takupoke.android.countdown.CountdownManagementView
 import jp.n624.takupoke.android.events.SchoolEventsSettingsView
 import jp.n624.takupoke.android.home.HomeDocumentActions
 import jp.n624.takupoke.android.home.HomeView
-import jp.n624.takupoke.android.links.LinksView
 import jp.n624.takupoke.android.settings.SettingsView
 import jp.n624.takupoke.android.settings.SetupView
+import jp.n624.takupoke.android.study.StudyView
 import jp.n624.takupoke.android.timetable.TimetableView
 import jp.n624.takupoke.android.timetable.TimetableWeekNotice
 import jp.n624.takupoke.android.timetable.rememberTimetableSources
@@ -124,15 +125,15 @@ private fun Tabs(navigation: AppNavigation) {
 private val AppTab.title: String
     get() = when (this) {
         AppTab.home -> tr("ホーム")
-        AppTab.links -> tr("一覧")
+        AppTab.study -> tr("学習")
         AppTab.timetable -> tr("時間割")
         AppTab.settings -> tr("設定")
     }
 
 private val AppTab.icon: ImageVector
-    get() = when (this) {
+    @Composable get() = when (this) {
         AppTab.home -> Icons.Default.Home
-        AppTab.links -> Icons.AutoMirrored.Default.List
+        AppTab.study -> ImageVector.vectorResource(R.drawable.ic_study_books)
         AppTab.timetable -> Icons.Default.DateRange
         AppTab.settings -> Icons.Default.Settings
     }
@@ -152,7 +153,7 @@ private fun TabContent(tab: AppTab, navigation: AppNavigation) {
             },
             data.personalEvents, navigation::openTimetable,
         ) { CountdownHomeSection() }
-        AppTab.links -> LinksView(data.links)
+        AppTab.study -> StudyView()
         AppTab.timetable -> TimetableView(
             timetableSources(data), data.personalEvents, data.materials::loadIfNeeded,
             open = { navigator.open(it, data) },
