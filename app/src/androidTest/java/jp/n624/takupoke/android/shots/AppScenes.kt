@@ -1,13 +1,26 @@
 package jp.n624.takupoke.android.shots
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso
 import jp.n624.takupoke.android.testing.LaunchedApp
 import jp.n624.takupoke.android.testing.SampleData
+import jp.n624.takupoke.android.testing.SampleSyllabus
+import jp.n624.takupoke.android.testing.SampleSyllabus.removeSyllabusDepartments
+import jp.n624.takupoke.android.testing.ScriptedNetwork
 import jp.n624.takupoke.android.testing.TestData
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.fill
 import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.openLinks
 import jp.n624.takupoke.android.testing.scrollList
 import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
@@ -52,8 +65,53 @@ class AppScenes {
         screenshots.takeAll("change-list", pages = 2)
     }
 
+    @Test fun study() = scene("study") {
+        openStudy("study-syllabus")
+        screenshots.takeAll("study")
+        compose.onNodeWithTag("study-search").performTextInput("リンク")
+        compose.await("syllabus-subject-${SampleSyllabus.thirdYear}")
+        compose.await(shows("架空リンク1"))
+        Espresso.closeSoftKeyboard()
+        screenshots.takeAll("study-search", pages = 2)
+    }
+
+    @Test fun studyWithoutClass() = scene("study-class", filled = false) {
+        openStudy("study-class")
+        screenshots.takeAll("study-class")
+    }
+
+    @Test fun studyWithHomeroomOnly() = scene("study-homeroom", filled = false, classes = "1_1") {
+        openStudy("study-class")
+        screenshots.takeAll("study-homeroom")
+    }
+
+    @Test fun studyWithoutSyllabus() =
+        scene("study-links-only", network = SampleData.network().apply { removeSyllabusDepartments() }) {
+            openStudy("study-links")
+            screenshots.takeAll("study-links-only")
+        }
+
+    @Test fun syllabus() = scene("syllabus") {
+        val subject = "syllabus-subject-${SampleSyllabus.full}"
+        openStudy("study-syllabus")
+        compose.tap("study-syllabus")
+        compose.await(subject)
+        screenshots.takeAll("syllabus", pages = 2)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(subject))
+        compose.tap(subject)
+        compose.await("syllabus-detail")
+        screenshots.takeAll("syllabus-subject", pages = 2)
+        for ((page, title) in listOf("plan" to "授業計画", "evaluation" to "評価", "method" to "進め方・注意点")) {
+            compose.tap("syllabus-$page")
+            compose.await(hasText(tr(title)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+            screenshots.takeAll("syllabus-$page", pages = 2)
+            compose.tap(hasContentDescription(tr("戻る")))
+            compose.await("syllabus-detail")
+        }
+    }
+
     @Test fun links() = scene("links") {
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(shows("架空リンク"))
         screenshots.takeAll("links")
     }
@@ -125,6 +183,11 @@ class AppScenes {
         screenshots.takeAll("empty-timetable", pages = 2)
     }
 
+    private fun openStudy(ready: String) {
+        compose.tap("tab-study")
+        compose.await(ready)
+    }
+
     private fun openTimetable() {
         compose.tap("tab-timetable")
         compose.await("timetable-week-grid")
@@ -135,10 +198,16 @@ class AppScenes {
         compose.await("countdown-settings")
     }
 
-    private fun scene(name: String, filled: Boolean = true, pictures: () -> Unit) {
+    private fun scene(
+        name: String, filled: Boolean = true, classes: String = "", network: ScriptedNetwork = SampleData.network(),
+        pictures: () -> Unit,
+    ) {
         screenshots.begin(name)
-        val test = TestData(SampleData.network()).also { open += it }
-        if (filled) SampleData.fill(test) else onMain { test.data.preferences.setupPresented.value = true }
+        val test = TestData(network).also { open += it }
+        if (filled) SampleData.fill(test) else onMain {
+            test.data.preferences.setupPresented.value = true
+            test.data.preferences.timetableSelectedClasses.value = classes
+        }
         open += LaunchedApp(test)
         pictures()
     }

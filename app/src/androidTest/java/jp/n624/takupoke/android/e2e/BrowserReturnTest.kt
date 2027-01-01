@@ -44,7 +44,7 @@ class BrowserReturnTest : ScreenFlow() {
             launch()
             val day = SampleData.today
             visible(JapaneseDateDisplay.monthDayWithWeekday(day))
-            compose.tap("tab-links")
+            compose.openLinks()
             val link = hasText("架空リンク2") and hasContentDescription(tr("お気に入り"))
             compose.tap(link)
             compose.onNode(link).assertIsDisplayed()
@@ -66,7 +66,11 @@ class BrowserReturnTest : ScreenFlow() {
                 "&subject_code=9001&year=${monday.schoolYear}&lang=ja"
             repeat(2) {
                 compose.tap("syllabus-open")
+                compose.await("syllabus-detail")
+                compose.tap("syllabus-site")
                 assertEquals(listOf("https://example.invalid/sample-2") + List(it + 1) { expected }, urls)
+                compose.onNodeWithTag("syllabus-detail").assertIsDisplayed()
+                back()
                 checkLesson()
             }
             compose.tap("timetable-detail-close")

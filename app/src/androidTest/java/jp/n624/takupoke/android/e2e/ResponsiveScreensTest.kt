@@ -73,11 +73,11 @@ class ResponsiveScreensTest {
             if (columns > 1) assertTrue(detail.left >= frame(pane).left && detail.right <= frame(pane).right)
             compose.onNodeWithTag("timetable-detail-close").performClick()
             compose.onNodeWithTag("timetable-detail").assertDoesNotExist()
-            compose.tap("tab-links")
+            compose.openLinks()
             val links = listOf("架空リンク1", "架空リンク2", "とても長い名前を持つ架空の学習支援サービスの入口").map {
                 compose.onNode(hasText(it) and hasClickAction()).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             }
-            val bar = frame("tab-links")
+            val bar = frame("tab-study")
             assertTrue(links.all { it.left >= available.left && it.right <= available.right && it.bottom <= bar.top })
             assertEquals(columns, links.map { it.left }.distinct().size)
             for ((index, link) in links.withIndex()) {

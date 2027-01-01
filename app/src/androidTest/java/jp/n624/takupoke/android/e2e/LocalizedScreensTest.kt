@@ -115,13 +115,18 @@ class LocalizedScreensTest {
             val home = compose.onNodeWithTag("home").fetchSemanticsNode()
             assertEquals(size.width > size.height, home.size.width > home.size.height)
             compose.onNodeWithText("架空の提出日").performScrollTo().assertIsDisplayed()
-            tab("links")
-            title("一覧")
+            tab("study")
+            title("学習")
+            compose.openLinks()
+            title("リンク")
             compose.onAllNodesWithText("架空リンク2").onFirst().assertExists()
             compose.onNodeWithContentDescription("Hidden Links").performClick()
             title("非表示のリンク")
             compose.onNodeWithText("架空の非表示リンク").assertExists()
             back()
+            title("リンク")
+            back()
+            title("学習")
             tab("timetable")
             title("時間割")
             val day = SampleData.monday
@@ -221,9 +226,9 @@ class LocalizedScreensTest {
         for (key in listOf("リンク一覧", "シラバス", "授業時刻")) {
             select(key)
             title(key)
-            val lists = if (key == "リンク一覧") 2 else 1
-            compose.onAllNodesWithText("Last Download").assertCountEquals(lists)
-            compose.onAllNodesWithText("Count").assertCountEquals(lists)
+            // The syllabus also names the download of the department in use.
+            compose.onAllNodesWithText("Last Download").assertCountEquals(if (key == "授業時刻") 1 else 2)
+            compose.onAllNodesWithText("Count").assertCountEquals(if (key == "リンク一覧") 2 else 1)
             back()
         }
         back()
@@ -292,7 +297,7 @@ class LocalizedScreensTest {
     @Test fun missingHandlerDocumentAndLicenseHaveDistinctMessages() {
         open(Locale.JAPAN)
         unavailable.value = true
-        tab("links")
+        compose.openLinks()
         compose.onAllNodesWithText("架空リンク2").onFirst().performClick()
         compose.onNodeWithText("リンクを開けませんでした").assertIsDisplayed()
         compose.onNodeWithText("対応するアプリが入っているか確認してください。").assertIsDisplayed()

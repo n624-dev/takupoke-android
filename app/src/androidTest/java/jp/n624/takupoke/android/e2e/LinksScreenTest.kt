@@ -19,7 +19,7 @@ class LinksScreenTest : ScreenFlow() {
     private fun openLinks() {
         onMain { data.preferences.setupPresented.value = true }
         launch()
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText("架空リンク1"))
         waitUntil("both link checks finished") { !data.links.state.value.busy }
     }

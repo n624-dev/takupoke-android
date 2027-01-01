@@ -63,7 +63,7 @@ class AccountRecoveryTest : ScreenFlow() {
         compose.tap("tab-timetable")
         compose.await("timetable-class-selection")
         compose.onNodeWithTag("timetable-list").performScrollToNode(hasText(tr("クラスを設定すると時間割を表示します。")))
-        compose.tap("tab-links")
+        compose.openLinks()
         visible(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。"))
         compose.tap(hasContentDescription(tr("非表示のリンク")))
         visible(tr("非表示のリンクはありません。"))
@@ -72,7 +72,7 @@ class AccountRecoveryTest : ScreenFlow() {
         tap("リンク・シラバス・授業時刻")
         rows("未取得", "要確認")
         back()
-        compose.tap("tab-links")
+        compose.openLinks()
         replies.offline = true
         runBlocking { data.links.refresh(force = true) }
         compose.await(shows(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")))
@@ -182,7 +182,7 @@ class AccountRecoveryTest : ScreenFlow() {
         val unchecked = tr("情報を更新できませんでした。現在の状況は未確認です。")
         visible(unchecked)
         assertNull(data.serviceStatus.state.value.cache.snapshot)
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText(linkFailure))
         val links = compose.onNode(hasScrollToNodeAction())
         links.performScrollToNode(hasText("架空リンク1"))
@@ -234,7 +234,7 @@ class AccountRecoveryTest : ScreenFlow() {
         onMain { data.preferences.put(key, JsonPrimitive("broken")) }
         reopen()
         launch()
-        compose.tap("tab-links")
+        compose.openLinks()
         val preferences = tr("一覧の設定を読み込めませんでした。保存済みの設定は変更していません。")
         val cache = tr("保存済みの一覧を読み込めませんでした。更新を試してください。")
         compose.await(shows(cache))

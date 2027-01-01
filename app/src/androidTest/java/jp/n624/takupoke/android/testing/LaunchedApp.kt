@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import jp.n624.takupoke.android.AppStartup
 import jp.n624.takupoke.android.MainActivity
 import jp.n624.takupoke.android.TakupokeApplication
+import jp.n624.takupoke.core.l10n.tr
 
 val targetContext: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
@@ -94,3 +95,13 @@ private fun ComposeTestRule.scrollToMiddle(node: SemanticsNode) {
 }
 
 fun ComposeTestRule.tap(tag: String) = tap(hasTestTag(tag))
+
+/** Opens the links of the Study tab. They stay open there while another tab is shown. */
+fun ComposeTestRule.openLinks() {
+    val entry = hasTestTag("study-links")
+    val list = hasContentDescription(tr("非表示のリンク"))
+    tap("tab-study")
+    await(entry or list)
+    if (onAllNodes(entry).fetchSemanticsNodes().isNotEmpty()) tap(entry)
+    await(list)
+}

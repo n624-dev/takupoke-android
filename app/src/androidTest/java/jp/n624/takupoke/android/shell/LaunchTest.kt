@@ -28,7 +28,7 @@ class LaunchTest {
 
     @Test fun everyTabOpensAndSurvivesRecreation() {
         compose.waitUntil(20_000) { compose.onAllNodesWithTag("tab-home").fetchSemanticsNodes().isNotEmpty() }
-        for (tab in listOf("links", "timetable", "settings")) {
+        for (tab in listOf("study", "timetable", "settings")) {
             compose.onNodeWithTag("tab-$tab").performClick()
             compose.waitForIdle()
             compose.onNodeWithTag("tab-$tab").assertIsSelected()

@@ -246,6 +246,7 @@ class SetupResumeTest : ScreenFlow() {
         assertTrue(data.state.value.readyForCurrentPeriod)
         assertNull(data.links.state.value.current)
         assertNull(data.syllabus.current)
+        assertNull(data.syllabusDepartment.state.value.current)
         assertTrue(data.database.school.keys("links/").isEmpty())
         assertTrue(data.database.school.keys("syllabus/").isEmpty())
         assertEquals("teal", data.links.preferences.value.preferences.colorOverrides["sample-2"])

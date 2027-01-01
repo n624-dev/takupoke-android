@@ -51,6 +51,7 @@ import jp.n624.takupoke.android.testing.answeringFileChooser
 import jp.n624.takupoke.android.testing.await
 import jp.n624.takupoke.android.testing.fill
 import jp.n624.takupoke.android.testing.onMain
+import jp.n624.takupoke.android.testing.openLinks
 import jp.n624.takupoke.android.testing.scrollList
 import jp.n624.takupoke.android.testing.shows
 import jp.n624.takupoke.android.testing.tap
@@ -107,7 +108,7 @@ class AppFlowTest {
         val test = testData()
         SampleData.fill(test, documents = false)
         launch(test)
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(shows("架空リンク1"))
         compose.onNode(hasSetTextAction()).performTextInput("sample1")
         compose.await(shows(tr("検索結果")))
@@ -119,7 +120,7 @@ class AppFlowTest {
         SampleData.fill(test, documents = false)
         val link = hasText("架空リンク2")
         fun toggle(expected: Boolean, action: String) {
-            compose.tap("tab-links")
+            compose.openLinks()
             val star = hasContentDescription(tr("お気に入り"))
             val row = link and if (expected) star else !star
             compose.await(row, unmerged = false)
@@ -146,7 +147,7 @@ class AppFlowTest {
         SampleData.fill(test, documents = false)
         onMain { listOf("sample-2", "sample-3", "sample-5").forEach(test.data.links::hide) }
         launch(test)
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText("架空リンク1"))
         val field = compose.onNode(hasSetTextAction())
         field.performTextReplacement("!")
@@ -170,7 +171,7 @@ class AppFlowTest {
         replies.offline = true
         onMain { test.data.preferences.setupPresented.value = true }
         launch(test)
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText(tr("一覧を取得できませんでした。通信状態を確認して再試行してください。")))
         compose.onNodeWithText("設定の「リンク・名称・授業時刻」から学校アカウントで取得してください。").assertDoesNotExist()
         replies.offline = false
@@ -194,7 +195,7 @@ class AppFlowTest {
             listOf("status", "sample-2", "sample-3", "sample-4").forEach(links::hide)
         }
         launch(test)
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText(label))
         fun menu(favorite: Boolean) {
             compose.onNodeWithText(label).performScrollTo().performTouchInput { longClick() }
@@ -219,7 +220,7 @@ class AppFlowTest {
         compose.tap(hasText(tr("お気に入りを解除")))
         assertEquals(SampleData.favoriteLinks.toSet() - id, preferences().favoriteIDs)
         compose.onNodeWithText(label).assertDoesNotExist()
-        compose.tap("tab-links")
+        compose.openLinks()
         menu(false)
         compose.tap(hasText(tr("非表示")))
         compose.await(hasText(tr("表示できるリンクがありません。")))
@@ -317,7 +318,7 @@ class AppFlowTest {
         visible("時間割を見る")
         compose.onNodeWithText("週間時間割を見る").assertDoesNotExist()
         compose.onNodeWithText("設定からクラスと時間割ファイルを選択してください。").assertDoesNotExist()
-        compose.tap("tab-links")
+        compose.openLinks()
         compose.await(hasText(tr("リンクを検索")))
         compose.tap("tab-timetable")
         compose.await("timetable-layer-changes")
@@ -1264,8 +1265,8 @@ class AppFlowTest {
         launch(test)
         L10n.language = AppLanguage.ENGLISH
         val left = sortedSetOf<String>()
-        for ((tab, ready) in listOf("links" to null, "timetable" to "timetable-week-grid", "settings" to "countdown-settings", "home" to "home")) {
-            compose.tap("tab-$tab")
+        for ((tab, ready) in listOf("study" to "study-syllabus", "links" to null, "timetable" to "timetable-week-grid", "settings" to "countdown-settings", "home" to "home")) {
+            if (tab == "links") compose.openLinks() else compose.tap("tab-$tab")
             if (ready != null) compose.await(ready)
             compose.waitForIdle()
             left += japaneseTexts().map { "$tab: $it" }

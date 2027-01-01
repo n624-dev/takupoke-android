@@ -3,6 +3,7 @@ package jp.n624.takupoke.android.testing
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
+import jp.n624.takupoke.android.testing.SampleSyllabus.addSyllabusDepartments
 import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.common.SchoolDataPeriod
@@ -202,7 +203,7 @@ object SampleData {
     }
 
     fun revision(name: String) = (name.filter(Char::isLetterOrDigit) + "0".repeat(43)).take(43)
-    private fun hash(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    internal fun hash(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
     private fun bytes(value: JsonElement) = value.toString().encodeToByteArray()
     private val json = mapOf("Content-Type" to "application/json")
 
@@ -273,6 +274,7 @@ object SampleData {
         }
         revisionAndBody("timetable-times-revision", "timetable-times", "X-Timetable-Times-Revision", timesJson())
         revisionAndBody("v2/syllabus/revision", "v2/syllabus", "X-Syllabus-Revision", syllabusJson())
+        addSyllabusDepartments()
     }
 
     private fun ScriptedNetwork.revisionAndBody(

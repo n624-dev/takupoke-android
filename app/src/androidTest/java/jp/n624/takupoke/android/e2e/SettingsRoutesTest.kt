@@ -88,9 +88,9 @@ class SettingsRoutesTest {
                 CompositionLocalProvider(LocalMaterialDocumentPicker provides {}) { ContentView(navigation) }
             }
         }
-        val labels = if (locale.language == "en") listOf("Home", "Links", "Timetable", "Settings")
-        else listOf("ホーム", "一覧", "時間割", "設定")
-        listOf("home", "links", "timetable", "settings").zip(labels).forEach { (tab, label) ->
+        val labels = if (locale.language == "en") listOf("Home", "Learning", "Timetable", "Settings")
+        else listOf("ホーム", "学習", "時間割", "設定")
+        listOf("home", "study", "timetable", "settings").zip(labels).forEach { (tab, label) ->
             compose.onNodeWithTag("tab-$tab").assertTextEquals(label).assertIsDisplayed()
         }
         if (locale == Locale.FRANCE) {
@@ -133,15 +133,21 @@ class SettingsRoutesTest {
                 }
             }
         }
-        val ids = listOf("home", "links", "timetable", "settings")
+        val ids = listOf("home", "study", "timetable", "settings")
         val english = locale.language == "en"
-        val labels = if (english) listOf("Home", "Links", "Timetable", "Settings") else listOf("ホーム", "一覧", "時間割", "設定")
-        for ((index, id) in ids.withIndex()) {
+        val labels = if (english) listOf("Home", "Learning", "Timetable", "Settings") else listOf("ホーム", "学習", "時間割", "設定")
+        val titles = listOf(
+            "home" to if (english) "Takupoke" else "たくポケ", "study" to labels[1],
+            "study" to if (english) "Links" else "リンク", "timetable" to labels[2], "settings" to labels[3],
+        )
+        for ((index, page) in titles.withIndex()) {
+            val (id, title) = page
             size.value = DpSize(390.dp, 844.dp)
-            compose.onNodeWithTag("tab-$id").performClick()
+            // The links are one step further on the same tab.
+            if (index == 2) compose.onNodeWithTag("study-links").performScrollTo().performClick()
+            else compose.onNodeWithTag("tab-$id").performClick()
             for ((w, h) in listOf(390 to 844, 844 to 390, 820 to 1180, 1180 to 820)) {
                 size.value = DpSize(w.dp, h.dp)
-                val title = if (index > 0) labels[index] else if (english) "Takupoke" else "たくポケ"
                 compose.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading), useUnmergedTree = true)
                     .assertIsDisplayed()
                 compose.onNodeWithTag("tab-$id").assertIsSelected()
@@ -316,7 +322,7 @@ class SettingsRoutesTest {
         val topics = mapOf(
             "はじめに" to listOf("1. データを取得する", "2. OneDriveを準備する", "3. 時間割ファイルを選ぶ", "4. クラスを選ぶ", "5. 通知をオンにする", "6. 学校行事を取得する"),
             "時間割を見る" to listOf("今日の予定", "週の時間割", "時間割変更", "個人予定"),
-            "リンクを使う" to listOf("リンクを開く", "お気に入り・色・非表示"),
+            "リンクを使う" to listOf("シラバス", "リンクを開く", "お気に入り・色・非表示"),
             "更新と通知" to listOf("ファイルと学校行事", "リンク・シラバス・授業時刻", "通知", "バックグラウンドの確認", "4月・10月の切り替え", "アプリの更新"),
             "困ったとき" to listOf("ファイルが更新されない", "解析に失敗する", "時間割変更の日付がおかしい", "ファイル選択が消えた", "通知が届かない"),
         )
@@ -426,9 +432,9 @@ class SettingsRoutesTest {
         heading("1. データを取得する")
         heading("2. OneDriveを準備する")
         val portal = if (locale == Locale.US) {
-            "Open the school’s file list from the Links tab, tap “⋯” to the right of Documents, and choose Add Shortcut to OneDrive. You can add it to either Shortcuts or My Files."
+            "Open the school’s file list from Links in the Learning tab, tap “⋯” to the right of Documents, and choose Add Shortcut to OneDrive. You can add it to either Shortcuts or My Files."
         } else {
-            "一覧タブの「デンパポータル ファイル一覧」を開き、「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。"
+            "学習タブの「リンク」で「デンパポータル ファイル一覧」を開き、「ドキュメント」の右にある「⋯」から「OneDrive へのショートカットの追加」を選びます。追加先は「ショートカット」と「マイ ファイル」のどちらでも構いません。"
         }
         compose.onNode(hasText(portal)).performScrollTo().assertIsDisplayed()
         for (text in instructions.takeLast(4)) compose.onNode(hasText(text)).performScrollTo().assertIsDisplayed()
@@ -491,7 +497,7 @@ class SettingsRoutesTest {
         compose.onNode(hasText(tr("初期設定"))).assertHasClickAction()
         select("リンク・シラバス・授業時刻")
         for (name in listOf("リンク一覧", "シラバス", "授業時刻")) {
-            compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable() and !hasTestTag("tab-links")).assertExists()
+            compose.onNode(hasText(tr(name)) and hasClickAction() and !isToggleable()).assertExists()
         }
         compose.onNode(hasText(tr("名称データ"))).assertDoesNotExist()
         compose.onAllNodes(isToggleable()).assertCountEquals(0)

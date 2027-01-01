@@ -32,6 +32,7 @@ fun SampleData.fill(test: TestData, documents: Boolean = true) {
     runBlocking {
         data.links.refresh(force = true)
         data.syllabus.refresh(force = true)
+        data.syllabusDepartment.refresh(force = true)
         data.times.download("sample-token", revision("timetable-times-revision"), test.network)
     }
 
