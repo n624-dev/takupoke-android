@@ -26,19 +26,26 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import jp.n624.takupoke.android.R
@@ -201,14 +208,38 @@ private fun SyllabusButton(entry: StudyEntry, scope: SyllabusScope, modifier: Mo
             )
         }
         if (scope.needs == SyllabusScope.Needs.department) {
-            Text(
-                tr("追加クラスで学科を選んでください"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            PhraseText(tr("追加クラスで学科を選んでください"), listOf("追加クラスで", "学科を", "選んでください"))
         }
     }
+}
+
+/**
+ * A small note whose lines end only between [phrases], on every Android version. The text itself stays
+ * as it is for screen readers. A text that does not consist of the phrases, as in English, wraps at its words.
+ */
+@Composable
+private fun PhraseText(text: String, phrases: List<String>) {
+    val style = MaterialTheme.typography.bodySmall
+    val measurer = rememberTextMeasurer()
+    var width by remember { mutableIntStateOf(0) }
+    val shown = remember(text, phrases, style, measurer, width) {
+        if (width == 0 || phrases.joinToString("") != text) return@remember AnnotatedString(text)
+        val lines = mutableListOf<String>()
+        for (phrase in phrases) {
+            val longer = lines.lastOrNull()?.plus(phrase)
+            if (longer != null && measurer.measure(longer, style, softWrap = false).size.width <= width) lines[lines.lastIndex] = longer
+            else lines += phrase
+        }
+        // Each paragraph starts a line without a character of its own.
+        buildAnnotatedString { lines.forEach { line -> withStyle(ParagraphStyle()) { append(line) } } }
+    }
+    Text(
+        shown,
+        Modifier.fillMaxWidth().onSizeChanged { width = it.width },
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        style = style,
+    )
 }
 
 @Composable
