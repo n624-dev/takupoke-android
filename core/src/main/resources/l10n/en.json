@@ -980,7 +980,7 @@
  "復旧処理の終了後にモデルを変更できます。": "You can change the model after recovery finishes.",
  "復旧結果を保存できませんでした。確認済みの内容を保持しています。もう一度採用をお試しください。": "Unable to save the recovery result. The verified contents are still available. Retry applying the result.",
  "復旧結果を採用しました。": "The recovery result was applied.",
- "必修・選択": "Compulsory / Elective",
+ "必修・選択": "Compulsory or Elective",
  "必要な年度の学校行事を取得・確認すると、起点日が表示されます。": "Download and check school events for the required years to see the start date.",
  "必要な年度の学校行事を確認できませんでした。学校行事の設定から再試行できます。": "Unable to check school events for the required years. Retry from School Events settings.",
  "必要な見出し（学 年・学科・クラス・月日）がないか、見出しが重複しています。": "The required headers (学 年, 学科, クラス, 月日) are missing or duplicated.",
