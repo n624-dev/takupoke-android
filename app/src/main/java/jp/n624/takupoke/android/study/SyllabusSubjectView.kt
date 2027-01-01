@@ -166,7 +166,7 @@ private fun EvaluationView(subject: SyllabusDepartmentData.Subject) = FormScreen
     SelectableText {
         TableSection(tr("割合"), subject.evaluation, subject, "evaluation")
         TextSection(tr("到達目標"), subject.goals, subject, "goals")
-        TableSection(tr("ルーブリック"), subject.rubric, subject, "rubric")
+        TableSection(tr("ルーブリック"), subject.rubric, subject, "rubric", valuesBelow = true)
     }
 }
 
@@ -226,9 +226,14 @@ private fun TextSection(title: String, text: String, subject: SyllabusDepartment
 private val SyllabusDepartmentData.Row.isShown get() = values.any { it.isNotBlank() }
 private val SyllabusDepartmentData.Table.isShown get() = rows.any { it.isShown }
 
-/** Every row of the table with its columns below each other, so nothing scrolls sideways. */
+/**
+ * Every row of the table with its columns below each other, so nothing scrolls sideways.
+ * With [valuesBelow] every value stands below its column name, for columns of sentences.
+ */
 @Composable
-private fun TableSection(title: String, table: SyllabusDepartmentData.Table, subject: SyllabusDepartmentData.Subject, field: String) {
+private fun TableSection(
+    title: String, table: SyllabusDepartmentData.Table, subject: SyllabusDepartmentData.Subject, field: String, valuesBelow: Boolean = false,
+) {
     if (!table.isShown && !subject.isAltered(field)) return
     Section(title) {
         table.rows.filter { it.isShown }.forEachIndexed { index, row ->
@@ -238,7 +243,7 @@ private fun TableSection(title: String, table: SyllabusDepartmentData.Table, sub
                     Text(row.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 }
                 row.values.forEachIndexed { column, value ->
-                    if (value.isNotBlank()) TitledValue(table.columns.getOrElse(column) { "" }, value)
+                    if (value.isNotBlank()) TitledValue(table.columns.getOrElse(column) { "" }, value, valuesBelow)
                 }
             }
         }
@@ -246,9 +251,9 @@ private fun TableSection(title: String, table: SyllabusDepartmentData.Table, sub
     }
 }
 
-/** A short value stands beside its title, any other below it. */
+/** A short value stands beside its title, any other below it. With [alwaysBelow] every value stands below. */
 @Composable
-private fun TitledValue(title: String, value: String) {
+private fun TitledValue(title: String, value: String, alwaysBelow: Boolean = false) {
     if (title.isBlank()) return Text(value)
     val singleLine = '\n' !in title && '\n' !in value
     Layout(
@@ -260,7 +265,7 @@ private fun TitledValue(title: String, value: String) {
     ) { (first, second), constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val needed = first.maxIntrinsicWidth(Constraints.Infinity) + 16.dp.roundToPx() + second.maxIntrinsicWidth(Constraints.Infinity)
-        val beside = singleLine && needed <= constraints.maxWidth
+        val beside = !alwaysBelow && singleLine && needed <= constraints.maxWidth
         val name = first.measure(loose)
         val text = second.measure(loose)
         layout(constraints.maxWidth, if (beside) maxOf(name.height, text.height) else name.height + text.height) {
