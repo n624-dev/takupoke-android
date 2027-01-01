@@ -138,7 +138,8 @@ private fun distributedDataState(): String? {
     val links by data.links.state.collectAsState()
     val times by data.times.state.collectAsState()
     val syllabus by data.syllabus.state.collectAsState()
-    val all = listOf(links, times, syllabus)
+    val department by data.syllabusDepartment.state.collectAsState()
+    val all = listOf(links, times, syllabus, department)
     return when {
         all.any { it.current != null && it.updateAvailable } -> tr("更新あり")
         all.any { it.failed } -> tr("要確認")

@@ -23,11 +23,13 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
     val links by data.links.state.collectAsStateWithLifecycle()
     val times by data.times.state.collectAsStateWithLifecycle()
     val syllabus by data.syllabus.state.collectAsStateWithLifecycle()
+    val department by data.syllabusDepartment.state.collectAsStateWithLifecycle()
     val accountBusy by data.account.busy.collectAsStateWithLifecycle()
     LaunchedEffect(data) {
         data.times.loadIfNeeded()
         launch { data.links.refresh() }
         launch { data.syllabus.refresh() }
+        launch { data.syllabusDepartment.refresh() }
     }
 
     FormScreen(if (setupMode) tr("データを取得") else tr("accountData.navigationTitle")) {
@@ -35,7 +37,9 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
             AcquisitionStatusRow(tr("リンク一覧"), links.acquisitionStatus) {
                 navigator.push("account/links") { LinksDataDetailView() }
             }
-            AcquisitionStatusRow(tr("シラバス"), syllabus.acquisitionStatus) {
+            // One row stands for both kinds of syllabus data.
+            val shown = if (!syllabus.failed && department.failed) department else syllabus
+            AcquisitionStatusRow(tr("シラバス"), shown.acquisitionStatus) {
                 navigator.push("account/syllabus") { SyllabusDetailView() }
             }
         }
@@ -55,7 +59,7 @@ fun AccountDataSettingsView(setupMode: Boolean = false) {
             ) { data.account.refresh(data.times) }
         }
         LinksPreferencesWarning(data.links)
-        val errors = listOf(links, times, syllabus).filter { it.failed }.mapNotNull { it.message }
+        val errors = listOf(links, times, syllabus, department).filter { it.failed }.mapNotNull { it.message }.distinct()
         if (errors.isNotEmpty()) {
             Section(tr("取得・確認のエラー")) { errors.forEach { ListRow { InlineWarning(it) } } }
         }

@@ -154,14 +154,21 @@ fun TimetableTimesDetailView() {
 /** The subjects of the public syllabus site, per department and opening year. */
 @Composable
 fun SyllabusDetailView() {
-    val model = LocalApplicationData.current.syllabus
+    val data = LocalApplicationData.current
+    val model = data.syllabus
     val state by model.state.collectAsStateWithLifecycle()
+    val syllabusScope by data.syllabusScope.collectAsStateWithLifecycle()
     FormScreen(tr("シラバス")) {
         val scope = rememberCoroutineScope()
-        LaunchedEffect(model) { model.refresh() }
+        LaunchedEffect(data) {
+            launch { model.refresh() }
+            launch { data.syllabusDepartment.refresh() }
+        }
         StateSection(tr("シラバス"), state, model::loadIfNeeded) {
             scope.launch { model.refresh(force = true) }
+            scope.launch { data.syllabusDepartment.refresh(force = true) }
         }
+        if (syllabusScope.departmentID != null) DepartmentSection()
         state.current?.let { saved ->
             val departments = saved.data.departments
             DownloadSection(saved.fetchedAt, departments.sumOf { it.subjects.size })
@@ -172,5 +179,19 @@ fun SyllabusDetailView() {
                 }
             }
         }
+    }
+}
+
+/** What the Study tab shows, for the department in use. */
+@Composable
+private fun DepartmentSection() {
+    val state by LocalApplicationData.current.syllabusDepartment.state.collectAsStateWithLifecycle()
+    Section(tr("シラバスの内容")) {
+        AcquisitionStatusRow(tr("シラバスの内容"), state.acquisitionStatus)
+        state.revisionConfirmation?.lastSuccess?.checkedAt?.let {
+            LabeledContent(tr("最終確認成功"), JapaneseDateDisplay.dateTime(it))
+        }
+        state.current?.let { LabeledContent(tr("最終取得"), JapaneseDateDisplay.dateTime(it.fetchedAt)) }
+        if (state.failed) state.message?.let { message -> ListRow { InlineWarning(message) } }
     }
 }

@@ -3,6 +3,7 @@ package jp.n624.takupoke.android.shell
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.staticCompositionLocalOf
+import java.time.LocalDate
 import java.util.UUID
 import jp.n624.takupoke.android.account.CustomTabBrowser
 import jp.n624.takupoke.android.countdown.countdownReminders
@@ -21,6 +22,7 @@ import jp.n624.takupoke.android.widget.WidgetSnapshotStore
 import jp.n624.takupoke.core.common.HttpNetwork
 import jp.n624.takupoke.core.common.SchoolDataPeriod
 import jp.n624.takupoke.core.common.SchoolDataRetention
+import jp.n624.takupoke.core.common.SchoolDate
 import jp.n624.takupoke.core.countdown.CountdownModel
 import jp.n624.takupoke.core.countdown.CountdownReminders
 import jp.n624.takupoke.core.countdown.CountdownStore
@@ -45,7 +47,9 @@ import jp.n624.takupoke.core.recovery.RecoveryDocumentKind
 import jp.n624.takupoke.core.recovery.SelectedFilesRecoveryTarget
 import jp.n624.takupoke.core.status.NetworkPathState
 import jp.n624.takupoke.core.status.ServiceStatusModel
+import jp.n624.takupoke.core.syllabus.SyllabusDepartmentModel
 import jp.n624.takupoke.core.syllabus.SyllabusModel
+import jp.n624.takupoke.core.syllabus.SyllabusScope
 import jp.n624.takupoke.core.times.TimetableTimesModel
 import jp.n624.takupoke.core.timetable.TimetableProjectionCache
 import jp.n624.takupoke.core.timetable.TimetableSchedule
@@ -66,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -74,6 +79,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,11 +111,17 @@ class ApplicationData(
     val times = TimetableTimesModel(database.school, scope, network)
     val links = LinksModel(database.school, preferences, scope, network)
     val syllabus = SyllabusModel(database.school, scope, network)
+    /** The syllabus itself, for the department in use; [syllabus] only has the subject names. */
+    val syllabusDepartment = SyllabusDepartmentModel(database.school, scope, network) { currentSyllabusScope() }
     val schoolEvents = SchoolEventsModel(
         context.noBackupFilesDir.toPath(), network, scope, legacy = legacySchoolEvents(context), startsActive = false,
     )
     val serviceStatus = ServiceStatusModel(network, preferences, scope)
     val homeClock = HomeScheduleClock(scope)
+    /** The department and grade of the user; follows the classes, the department in Settings and the day. */
+    val syllabusScope: StateFlow<SyllabusScope> = combine(
+        preferences.timetableSelectedClasses.flow, preferences.syllabusDepartmentID.flow, homeClock.epoch, state,
+    ) { _, _, _, _ -> currentSyllabusScope() }.stateIn(scope, SharingStarted.Eagerly, currentSyllabusScope())
     val account = AccountDataModel(scope, CustomTabBrowser(context), network)
 
     val notifications = ScheduleNotifications(
@@ -185,6 +197,17 @@ class ApplicationData(
         }
     }
 
+    private val selectedClasses get() = preferences.timetableSelectedClasses.value.split("|").filter { it.isNotEmpty() }
+
+    private fun currentSyllabusScope() = SyllabusScope.of(
+        selectedClasses.firstOrNull().orEmpty(), selectedClasses.drop(1), preferences.syllabusDepartmentID.value, SchoolDate.today(),
+    )
+
+    /** For a lesson of [className]; a screen also reads [syllabusScope] to follow the settings. */
+    fun syllabusScope(className: String, date: LocalDate): SyllabusScope = SyllabusScope.forLesson(
+        className, selectedClasses.firstOrNull().orEmpty(), selectedClasses.drop(1), preferences.syllabusDepartmentID.value, date,
+    )
+
     // region Observation
 
     private fun observe() {
@@ -220,6 +243,10 @@ class ApplicationData(
         val validYear = preferences.changeDefaultSchoolYear.flow.map { materials.automaticChangeSchoolYear != null }
         scope.launch {
             validYear.distinctUntilChanged().drop(1).collectLatest { valid -> if (valid && foreground) materials.resumePostponedUpgrade() }
+        }
+        // A changed class or department needs the syllabus of another department.
+        scope.launch {
+            syllabusScope.drop(1).collectLatest { if (foreground && readyForCurrentPeriod) syllabusDepartment.refresh() }
         }
         // After analysis or saving, edited countdowns, newly fetched events or names, and a new day.
         scope.launch {
@@ -427,6 +454,7 @@ class ApplicationData(
         mappings.resetForRetention()
         times.resetForRetention()
         syllabus.resetForRetention()
+        syllabusDepartment.resetForRetention()
         links.resetForRetention()
         val countdownCleared: Boolean
         if (resetNotifications) {
@@ -498,6 +526,7 @@ class ApplicationData(
         coroutineScope {
             launch { links.refresh() }
             launch { syllabus.refresh() }
+            launch { syllabusDepartment.refresh() }
             if (!account.busy.value) launch { times.check() }
         }
         if (foreground) checkNotifications()
@@ -508,6 +537,9 @@ class ApplicationData(
         mappings.resumeAfterRetention()
         times.resumeAfterRetention()
         syllabus.resumeAfterRetention()
+        syllabusDepartment.resumeAfterRetention()
+        // The screens open without waiting for this one; it appears once it is read.
+        syllabusDepartment.loadIfNeeded()
     }
 
     private suspend fun loadSavedData() {
@@ -568,6 +600,7 @@ class ApplicationData(
                 add(async { schoolEvents.refreshInBackground() })
                 add(async { links.refresh() })
                 add(async { syllabus.refresh() })
+                add(async { syllabusDepartment.refresh() })
                 if (!account.busy.value) add(async { times.check() })
             }.awaitAll()
         }
