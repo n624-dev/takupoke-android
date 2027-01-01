@@ -222,7 +222,8 @@ private fun TextSection(title: String, text: String, subject: SyllabusDepartment
     }
 }
 
-private val SyllabusDepartmentData.Row.isShown get() = name.isNotBlank() || values.any { it.isNotBlank() }
+/** A row with only a name says nothing. */
+private val SyllabusDepartmentData.Row.isShown get() = values.any { it.isNotBlank() }
 private val SyllabusDepartmentData.Table.isShown get() = rows.any { it.isShown }
 
 /** Every row of the table with its columns below each other, so nothing scrolls sideways. */
