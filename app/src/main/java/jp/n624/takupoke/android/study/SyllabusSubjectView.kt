@@ -67,11 +67,13 @@ fun SyllabusSubjectView(entry: SyllabusEntry) = FormScreen(tr("科目詳細"), M
         TextSection(tr("概要"), subject.overview, subject, "overview")
         TextSection(tr("教科書"), subject.textbook, subject, "textbook")
     }
-    val hasEvaluation = subject.evaluation.isShown || subject.goals.isNotBlank() || subject.rubric.isShown
-    val hasMethod = subject.method.isNotBlank() || subject.notes.isNotBlank()
-    if (subject.plan.isNotEmpty() || hasEvaluation || hasMethod) {
+    val hasPlan = subject.plan.isNotEmpty() || subject.isAltered("plan")
+    val hasEvaluation = subject.evaluation.isShown || subject.goals.isNotBlank() || subject.rubric.isShown ||
+        subject.isAltered("evaluation", "goals", "rubric")
+    val hasMethod = subject.method.isNotBlank() || subject.notes.isNotBlank() || subject.isAltered("method", "notes")
+    if (hasPlan || hasEvaluation || hasMethod) {
         Section {
-            if (subject.plan.isNotEmpty()) {
+            if (hasPlan) {
                 NavigationRow(tr("授業計画"), Modifier.testTag("syllabus-plan")) {
                     navigator.push("syllabus/plan") { PlanView(subject) }
                 }
@@ -196,22 +198,25 @@ internal fun AlteredNote(subject: SyllabusDepartmentData.Subject, vararg fields:
     )
 }
 
-/** Nothing when [value] is empty. */
+/** Whether one of [fields] differs from the public syllabus. Such a field is named even when nothing of it is left. */
+private fun SyllabusDepartmentData.Subject.isAltered(vararg fields: String) = fields.any { it in alteredFields }
+
+/** With an empty [value], only the title and the note. */
 @Composable
 private fun Field(title: String, value: String, subject: SyllabusDepartmentData.Subject, vararg fields: String) {
-    if (value.isBlank()) return
+    if (value.isBlank() && !subject.isAltered(*fields)) return
     ListRow {
-        TitledValue(title, value)
+        if (value.isBlank()) Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant) else TitledValue(title, value)
         AlteredNote(subject, *fields)
     }
 }
 
 @Composable
 private fun TextSection(title: String, text: String, subject: SyllabusDepartmentData.Subject, field: String) {
-    if (text.isBlank()) return
+    if (text.isBlank() && !subject.isAltered(field)) return
     Section(title) {
         ListRow {
-            Text(text)
+            if (text.isNotBlank()) Text(text)
             AlteredNote(subject, field)
         }
     }
@@ -223,7 +228,7 @@ private val SyllabusDepartmentData.Table.isShown get() = rows.any { it.isShown }
 /** Every row of the table with its columns below each other, so nothing scrolls sideways. */
 @Composable
 private fun TableSection(title: String, table: SyllabusDepartmentData.Table, subject: SyllabusDepartmentData.Subject, field: String) {
-    if (!table.isShown) return
+    if (!table.isShown && !subject.isAltered(field)) return
     Section(title) {
         table.rows.filter { it.isShown }.forEachIndexed { index, row ->
             if (index > 0) RowDivider()

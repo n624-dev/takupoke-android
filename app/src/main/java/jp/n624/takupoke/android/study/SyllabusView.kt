@@ -94,7 +94,7 @@ fun SyllabusView() {
         else CompletedSearch(normalized, library, withContext(Dispatchers.Default) { library.search(query) })
     }
     // A choice made for another class is forgotten.
-    var chosenGrade by rememberSaveable(scope.departmentID, scope.grade) { mutableStateOf<Int?>(null) }
+    var chosenGrade by rememberSaveable(scope.departmentID, scope.gradeInDepartment) { mutableStateOf<Int?>(null) }
 
     ScreenScaffold(tr("シラバス"), Modifier.testTag("syllabus-page")) { padding ->
         if (library == null) return@ScreenScaffold
@@ -102,7 +102,7 @@ fun SyllabusView() {
             SearchField(query, tr("科目を検索"), Modifier.testTag("syllabus-search")) { query = it }
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 if (normalized.isEmpty()) {
-                    val grade = listOf(chosenGrade, scope.grade).firstOrNull { it != null && it in library.grades }
+                    val grade = listOf(chosenGrade, scope.gradeInDepartment).firstOrNull { it != null && it in library.grades }
                     gradeSubjects(library, grade, scope) { chosenGrade = it }
                     return@LazyColumn
                 }
@@ -119,7 +119,7 @@ fun SyllabusView() {
 
 /** [grade] is null when the department has no subject of the user's grade: the user chooses one. */
 private fun LazyListScope.gradeSubjects(library: SyllabusLibrary, grade: Int?, scope: SyllabusScope, choose: (Int) -> Unit) {
-    if (library.grades.any { it != scope.grade }) {
+    if (library.grades.any { it != scope.gradeInDepartment }) {
         item(key = "grades") { GradeChips(library.grades, grade, scope.departmentID.orEmpty(), choose) }
     }
     if (grade == null) return
