@@ -90,7 +90,7 @@ private fun FileListButton() {
         refreshing = false
     }
 
-    // Match the published label even if the user hid the link on the Links tab.
+    // Match the published label even if the user hid the link in the Learning tab.
     val url = feed.current?.payload?.categories?.asSequence()?.flatMap { it.buttons }
         ?.firstOrNull { it.label == "デンパポータル ファイル一覧" }?.url
     when {
