@@ -115,7 +115,7 @@ def main():
     adb("logcat", "-c", "-b", "crash")
     start()
     tap("Set Up Later", "あとで設定")
-    for tab in (("Links", "一覧"), ("Timetable", "時間割"), ("Settings", "設定")):
+    for tab in (("Learning", "学習"), ("Timetable", "時間割"), ("Settings", "設定")):
         tap(*tab)
         print("Opened", tab[0], flush=True)
     # The row is below the first screen on small devices.
