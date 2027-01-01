@@ -94,9 +94,10 @@ class SyllabusDepartmentTest {
     }
 
     @Test fun aDepartmentOfTheOtherCourseHasNoGradeOfTheClass() {
-        for ((name, setting) in listOf("2_IT" to "38", "2_IT" to "27", "AI_2" to "51", "AI_2" to "37")) {
-            val found = scope(name, setting)
-            assertEquals(SyllabusScope(setting, 2, 2026, null, gradeInDepartment = null), found, "$name $setting")
+        for ((name, setting) in listOf("1_2" to "38", "2_IT" to "38", "2_IT" to "27", "AI_1" to "51", "AI_2" to "37")) {
+            val grade = SyllabusLookup.grade(name)
+            assertEquals(SyllabusScope(setting, grade, 2026, null, gradeInDepartment = null), scope(name, setting), "$name $setting")
+            assertEquals(scope(name, setting), lesson(name, name, setting), "$name $setting")
         }
         assertEquals(2, scope("AI_2").gradeInDepartment)
         assertEquals(2, scope("2_IT", setting = "49").gradeInDepartment)
@@ -240,8 +241,18 @@ class SyllabusDepartmentTest {
         assertEquals(
             listOf("架空特論（専1・2032年度・科目コード A）", "架空特論（専1、専2・2032年度・科目ID B）"), match.candidates.map { it.label },
         )
-        // Grade 2 of the main course is not 専2, so neither subject is preferred.
-        assertEquals(match, SyllabusLookup.match("架空特論", "2_IT", library))
+    }
+
+    @Test fun aLessonPrefersNoGradeOfTheOtherCourse() {
+        for ((department, own, other) in listOf(Triple("38", "AI_1", "1_2"), Triple("27", "AI_1", "1_2"), Triple("51", "1_2", "AI_1"))) {
+            val library = library(
+                departmentSubject("A", "架空科目", listOf(1)), departmentSubject("B", "架空科目", listOf(2)), department = department,
+            )
+            val found = assertIs<SyllabusLessonMatch.Subject>(SyllabusLookup.match("架空科目", own, library))
+            assertEquals("A", found.entry.subject.subjectCode, department)
+            val both = assertIs<SyllabusLessonMatch.Candidates>(SyllabusLookup.match("架空科目", other, library))
+            assertEquals(listOf("A", "B"), codes(both.candidates.map { it.entry }), department)
+        }
     }
 
     // endregion

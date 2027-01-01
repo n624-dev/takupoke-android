@@ -5,6 +5,7 @@ import jp.n624.takupoke.core.common.HttpRequest
 import jp.n624.takupoke.core.common.HttpResponse
 import jp.n624.takupoke.core.common.MemoryDocumentStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -22,6 +23,7 @@ import kotlin.test.assertTrue
 
 private const val SAVED = "syllabus/department/saved"
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SyllabusDepartmentModelTest {
     private class Published(val revision: String, val year: String?, val body: ByteArray)
 
