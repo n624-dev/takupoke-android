@@ -10,7 +10,11 @@ import java.time.LocalDate
  * Whose syllabus is shown. The department chosen in Settings always comes first; without one it follows from the
  * class, and from the additional class in the first year. The grade always comes from the class.
  */
-data class SyllabusScope(val departmentID: String?, val grade: Int?, val schoolYear: Int, val needs: Needs?) {
+data class SyllabusScope(
+    val departmentID: String?, val grade: Int?, val schoolYear: Int, val needs: Needs?,
+    /** [grade] in the list of [departmentID]; null when the class belongs to the other course. */
+    val gradeInDepartment: Int? = grade,
+) {
     /** [department]: a first-year homeroom alone does not tell the department. */
     enum class Needs { primaryClass, department }
 
@@ -24,7 +28,8 @@ data class SyllabusScope(val departmentID: String?, val grade: Int?, val schoolY
                 department != null -> null
                 else -> if (grade == 1) Needs.department else Needs.primaryClass
             }
-            return SyllabusScope(department, grade, year, needs)
+            val own = if (department == null) grade else SyllabusLookup.grade(primaryClass, department)
+            return SyllabusScope(department, grade, year, needs, own)
         }
 
         /** The same rules for a lesson's own class and school year. The other chosen class explains only the user's own homeroom. */

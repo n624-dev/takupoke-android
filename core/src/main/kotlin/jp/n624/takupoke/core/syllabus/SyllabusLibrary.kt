@@ -62,13 +62,14 @@ sealed interface SyllabusLessonMatch {
     data class SubjectList(val url: URI) : SyllabusLessonMatch
 }
 
-/** Matches as [SyllabusLookup.destination] does. */
+/** Matches as [SyllabusLookup.destination] does; a class of the other course prefers no grade. */
 fun SyllabusLookup.match(subject: String, className: String, library: SyllabusLibrary): SyllabusLessonMatch {
     val listed = SyllabusData.Department(library.departmentId, library.openingYear, library.entries.map { it.subject.listed })
     val data = SyllabusData(2, library.schoolId, listOf(listed))
     val entries = library.entries.associateBy { it.url }
     val list = SyllabusLessonMatch.SubjectList(subjectListURL(library.schoolId, library.departmentId, library.openingYear))
-    return when (val found = destination(subject, className, library.departmentId, library.openingYear, data)) {
+    val own = if (grade(className, library.departmentId) != null) className else ""
+    return when (val found = destination(subject, own, library.departmentId, library.openingYear, data)) {
         is SyllabusDestination.Subject -> entries[found.url]?.let { SyllabusLessonMatch.Subject(it) } ?: list
         is SyllabusDestination.Candidates -> SyllabusLessonMatch.Candidates(
             found.candidates.mapNotNull { choice ->

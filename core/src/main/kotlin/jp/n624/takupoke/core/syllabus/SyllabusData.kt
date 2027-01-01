@@ -129,6 +129,10 @@ object SyllabusLookup {
         return if (parts[0] == "AI") parts[1].toIntOrNull()?.takeIf { it in 1..2 } else null
     }
 
+    /** The grade in the list of a department. Grade 2 of the main course and of the advanced course are different years. */
+    fun grade(className: String, departmentID: String): Int? =
+        if (className.startsWith("AI_") == (departmentID in setOf("38", "27"))) grade(className) else null
+
     fun destination(
         subject: String, className: String, departmentID: String, schoolYear: Int, data: SyllabusData?, schoolID: Int = 39,
     ): SyllabusDestination {
