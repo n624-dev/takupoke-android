@@ -102,7 +102,7 @@ object LinkSearch {
         return if (normalized.isEmpty()) -1 else score(prepareTerms(terms), normalized)
     }
 
-    private fun prepareTerms(terms: String): List<String> =
+    internal fun prepareTerms(terms: String): List<String> =
         terms.split('|').filter { it.isNotEmpty() }.flatMap { term ->
             if (hiragana(term).none { it in '\u3041'..'\u3096' }) return@flatMap listOf(normalize(term))
             val value = normalize(romaji(term))
@@ -110,7 +110,7 @@ object LinkSearch {
         }
 
     /** The kind of match outranks the position of the term, even for a late term. */
-    private fun score(prepared: List<String>, query: String): Int {
+    internal fun score(prepared: List<String>, query: String): Int {
         var best = -1
         prepared.forEachIndexed { index, term ->
             val penalty = minOf(index, 199)

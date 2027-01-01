@@ -63,7 +63,7 @@ data class SyllabusData(val schemaVersion: Int, val schoolId: Int, val departmen
         const val maximumBytes = 1024 * 1024
         internal val linkParameters = setOf("subject_code", "subject_id")
         private val quarterNames = listOf("1Q", "2Q", "3Q", "4Q")
-        private val years = 1990..2100
+        internal val years = 1990..2100
 
         fun decode(data: ByteArray): SyllabusData = try {
             if (data.size > maximumBytes) throw SyllabusError(SyllabusError.Code.invalidData)
